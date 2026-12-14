@@ -1,14 +1,19 @@
 import SwiftUI
 
-/// Flush dual usage rings + outer speed ticks + red burn needle.
+/// Text hierarchy shared by the notch and the dashboard rail.
+enum DialText {
+    static let account = Color(white: 0.91)
+    static let detail = Color(red: 0.64, green: 0.69, blue: 0.75)
+    static let period = Color(red: 0.56, green: 0.61, blue: 0.68)
+}
+
+/// Usage rings, outer speed ticks and a burn needle.
 ///
-/// Geometry matches design brainstorm v5 (viewBox 96, center 48):
-/// - Outer brand ring r≈31 stroke 5.5; inner cool steel r≈25 (flush).
-/// - Speed ticks outside rings; rest 7:30 → cruise 1:00 → redline 4:30.
+/// Geometry uses a 96-unit dial with concentric rings and a fixed hub at (48, 48).
+/// - Speed ticks outside rings; rest 8:30 → cruise 1:00 → redline 3:30.
 ///
-/// Burn motion (Apple-instrument language via `BurnMotion`):
-/// quiet at rest → soft trail + micro-wobble at cruise → warm bloom past cruise.
-/// No strobe, bounce, or rainbow — continuous energy only.
+/// The outer arc follows the readout. Finer inner arcs are the other limits.
+/// The independent speed scale stays outside the arcs.
 struct GaugeRingView: View, Animatable {
     var primaryFraction: Double
     /// Estimated end of the primary ring between API samples. Drawn as a faint,
@@ -21,91 +26,127 @@ struct GaugeRingView: View, Animatable {
     var burnRatio: Double
     var tint: VendorTint
     var size: CGFloat = 96
-    /// Desyncs Timeline breath/jitter across widgets (≥0.2s).
+    /// Desyncs needle motion across widgets (≥0.2s).
     var phaseOffset: TimeInterval = 0
+    var centerLabel: String? = nil
+    var dashboard = false
+    var activity: DialActivity = .quiet
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.islandMotion) private var islandMotion
 
-    /// Ring fills interpolate when the caller animates a new reading. A ring
-    /// that is absent in the new reading stays absent.
-    var animatableData: AnimatablePair<Double, AnimatablePair<Double, Double>> {
-        get { AnimatablePair(primaryFraction, AnimatablePair(secondaryFraction ?? 0, tertiaryFraction ?? 0)) }
+    /// Interpolate measured arcs and the hand from the values already on screen.
+    /// Never manufacture a zero reading when an optional limit disappears.
+    typealias Pair = AnimatablePair<Double, Double>
+    var animatableData: AnimatablePair<Pair, Pair> {
+        get { .init(.init(primaryFraction, burnRatio), .init(secondaryFraction ?? 0, tertiaryFraction ?? 0)) }
         set {
-            primaryFraction = newValue.first
+            primaryFraction = newValue.first.first
+            burnRatio = newValue.first.second
             if secondaryFraction != nil { secondaryFraction = newValue.second.first }
             if tertiaryFraction != nil { tertiaryFraction = newValue.second.second }
         }
     }
 
     private var brand: Color { tint.brandColor }
-    private var steel: Color { Color(red: 0.23, green: 0.40, blue: 0.50) } // ~#3a6580
-    /// Innermost scoped ring (Fable / Spark) — warm amber, distinct from brand + steel.
-    private var amber: Color { Color(red: 0.92, green: 0.68, blue: 0.28) }
-    private static let burnRed = Color(red: 0.937, green: 0.267, blue: 0.267) // #ef4444
+    private var steel: Color { Color(red: 0.46, green: 0.64, blue: 0.76) }
+    /// Third visible limit.
+    private var amber: Color { Color(red: 0.85, green: 0.70, blue: 0.44) }
+    private static let burnRed = Color(red: 1, green: 0.39, blue: 0.31)
     private static let restNeedle = Color(white: 0.62)
-    private static let burnSoft = Color(red: 0.97, green: 0.44, blue: 0.42)
 
-    /// Breath / jitter frames; `nil` = one static frame (rest, Reduce Motion, hidden, Low Power).
+    // The pivot and all arcs share the canvas center. Keep the digital
+    // readout in the lower sector below both stops.
+    private static let restAngle = 165.0
+    private static let cruiseAngle = 300.0
+    private static let limitAngle = 375.0
+
+    /// Needle frames; `nil` = one static frame (rest, Reduce Motion, hidden, Low Power).
     private var frameInterval: TimeInterval? {
+        if dashboard || activity == .quiet { return nil }
         var motion = islandMotion
         motion.reduceMotion = motion.reduceMotion || reduceMotion
         return MotionPolicy.gaugeFrameInterval(motion, burnRatio: burnRatio)
     }
 
     var body: some View {
-        // Draw the current inputs directly. Canvas is not Animatable: the old
-        // "drawn" springs never interpolated — they only blanked the rings for
-        // 80ms on every expand, then snapped (measured 2026-09-23).
+        // Draw interpolated readings immediately, including the first frame.
         let rings = DrawnRings(
             primary: primaryFraction,
             projected: projectedPrimaryFraction,
             secondary: secondaryFraction,
             tertiary: tertiaryFraction
         )
-        Group {
-            if let frameInterval {
-                TimelineView(.animation(minimumInterval: frameInterval)) { timeline in
-                    dial(rings: rings, date: timeline.date)
-                }
-            } else {
-                dial(rings: rings, date: nil)
-            }
-        }
-        .frame(width: size, height: size)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(centerPercent) percent")
+        dial(rings: rings)
+            .frame(width: size, height: size)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(centerPercent) percent")
     }
 
-    /// `date == nil`: still frame — no jitter, bloom at mid-breath.
-    private func dial(rings: DrawnRings, date: Date?) -> some View {
+    private func dial(rings: DrawnRings) -> some View {
         ZStack {
-            Canvas { context, canvasSize in
+            DashboardCanvas { context, canvasSize in
                 let s = min(canvasSize.width, canvasSize.height)
                 let c = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
                 let scale = s / 96
 
-                drawAmbientBloom(context: context, center: c, scale: scale, date: date)
-                drawSpeedTrack(context: context, center: c, scale: scale)
-                drawEnergyTrail(context: context, center: c, scale: scale)
+                if activity != .quiet && burnRatio > 0.05 {
+                    // Keep the light inside the dial. No blurred backing layer
+                    // or extra animation clock, even with multiple active accounts.
+                    let strength = BurnMotion.energy(ratio: burnRatio)
+                    if let glow = DashboardCanvas.gradient([
+                        Self.burnRed.opacity(0.045 + 0.075 * strength),
+                        Self.burnRed.opacity(0.02 + 0.03 * strength), Self.burnRed.opacity(0)
+                    ]) {
+                        context.drawRadialGradient(glow, startCenter: c, startRadius: 0,
+                                                   endCenter: c, endRadius: 39 * scale, options: [])
+                    }
+                }
                 drawTicks(context: context, center: c, scale: scale)
                 drawUsageRings(context: context, center: c, scale: scale, rings: rings)
-                drawNeedle(context: context, center: c, scale: scale, date: date)
+            }
+            // Keep the dial and hand out of the timeline. During the opening
+            // sweep only the transform changes, about the original center.
+            let angle = Self.needleAngleDegrees(unit: BurnRate.needleUnit(ratio: burnRatio))
+            let hand = DashboardCanvas { context, canvasSize in
+                let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
+                drawNeedle(context: context, center: center, scale: min(canvasSize.width, canvasSize.height) / 96,
+                           angle: angle)
+            }
+            if let frameInterval {
+                TimelineView(.animation(minimumInterval: frameInterval)) { timeline in
+                    let jitter = BurnMotion.needleJitterDegrees(ratio: burnRatio, at: timeline.date, phaseOffset: phaseOffset)
+                    let position = min(Self.limitAngle, max(Self.restAngle, angle + jitter * 0.45))
+                    hand.rotationEffect(.degrees(position - angle))
+                }
+            } else {
+                hand
             }
 
-            VStack(spacing: 1) {
+            // Keep the readout fixed even as the hand sweeps across the dial.
+            HStack(alignment: .firstTextBaseline, spacing: 1) {
                 Text("\(centerPercent)")
                     .modifier(NumericRoll(value: centerPercent))
-                    .font(.system(size: size * 0.177, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Color(white: 0.96))
-                    .tracking(-0.4)
+                    .font(.system(size: size * (centerPercent >= 100 ? 0.15 : 0.198), weight: .semibold, design: .rounded))
                 Text("%")
-                    .font(.system(size: size * 0.11, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.55))
-                    .tracking(0.6)
+                    .font(.system(size: size * 0.108, weight: .medium, design: .rounded))
+                    .foregroundStyle(.white.opacity(0.75))
             }
-            .offset(y: 1)
+            .foregroundStyle(.white)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: true)
+            .frame(height: size * 0.20)
+            .offset(y: size * 0.17)
             .allowsHitTesting(false)
+            if let centerLabel {
+                Text(centerLabel)
+                    .font(.system(size: size * 0.116, weight: .medium))
+                    .lineLimit(1).minimumScaleFactor(0.8)
+                    .foregroundStyle(DialText.period)
+                    .frame(width: size * 0.49, height: size * 0.13)
+                    .offset(y: size * 0.377)
+                    .allowsHitTesting(false)
+            }
         }
     }
 
@@ -118,333 +159,121 @@ struct GaugeRingView: View, Animatable {
 
     // MARK: - Drawing
 
-    /// Warm center haze past light activity — breath modulates, never blinks off.
-    private func drawAmbientBloom(
-        context: GraphicsContext,
-        center: CGPoint,
-        scale: CGFloat,
-        date: Date?
-    ) {
-        let base = BurnMotion.bloomOpacity(ratio: burnRatio)
-        guard base > 0.004 else { return }
-        let breath = date.map { BurnMotion.breath(at: $0, ratio: burnRatio, phaseOffset: phaseOffset) } ?? 0.85
-        let op = base * breath
-        let r: CGFloat = (22 + BurnMotion.overdrive(ratio: burnRatio) * 6) * scale
-        let rect = CGRect(x: center.x - r, y: center.y - r, width: r * 2, height: r * 2)
-        var ctx = context
-        // Blur only past cruise — rest/cruise stay cheap hairline chrome.
-        if BurnMotion.energy(ratio: burnRatio) >= 0.35 {
-            ctx.addFilter(.blur(radius: 6 * scale))
+    /// One engraved scale. The longer silver index marks sustainable pace.
+    private func drawTicks(context: CGContext, center: CGPoint, scale: CGFloat) {
+        var fine = Path(), major = Path()
+        for index in 0...28 {
+            let angle = Self.restAngle + Double(index) * 7.5
+            let large = index % 4 == 2 || index == 0 || index == 28
+            let start = point(center: center, angleDeg: angle, radius: (large ? 39.5 : 41.5) * scale)
+            let end = point(center: center, angleDeg: angle, radius: 43.5 * scale)
+            if angle == Self.cruiseAngle {
+                strokeTick(context: context, center: center, angleDeg: angle,
+                           innerR: 38.5 * scale, outerR: 44 * scale,
+                           color: .white.opacity(0.9), width: 1.55 * scale)
+            } else if large {
+                major.move(to: start)
+                major.addLine(to: end)
+            } else {
+                fine.move(to: start)
+                fine.addLine(to: end)
+            }
         }
-        ctx.fill(
-            Path(ellipseIn: rect),
-            with: .color(Self.burnSoft.opacity(op))
-        )
-    }
-
-    private func drawSpeedTrack(context: GraphicsContext, center: CGPoint, scale: CGFloat) {
-        let r: CGFloat = 42 * scale
-        // Arc rest (7:30) → redline (4:30) the long way (270° clockwise).
-        var path = Path()
-        path.addArc(
-            center: center,
-            radius: r,
-            startAngle: .degrees(135),
-            endAngle: .degrees(45),
-            clockwise: false // screen y-down: false = clockwise visually
-        )
-        context.stroke(
-            path,
-            with: .color(Color.white.opacity(0.08)),
-            style: StrokeStyle(lineWidth: 0.9 * scale, lineCap: .round)
-        )
-
-        // Active sector highlight: rest → current needle base (no jitter).
-        let highlight = BurnMotion.trackHighlightOpacity(ratio: burnRatio)
-        guard highlight > 0.01 else { return }
-        let unit = BurnRate.needleUnit(ratio: burnRatio)
-        let endDeg = Self.needleAngleDegrees(unit: unit)
-        var lit = Path()
-        lit.addArc(
-            center: center,
-            radius: r,
-            startAngle: .degrees(135),
-            endAngle: .degrees(endDeg),
-            clockwise: false
-        )
-        context.stroke(
-            lit,
-            with: .color(Self.burnSoft.opacity(highlight)),
-            style: StrokeStyle(lineWidth: 1.15 * scale, lineCap: .round)
-        )
-    }
-
-    /// Soft fan under the needle from rest → tip — reads as swept energy, not a progress bar.
-    private func drawEnergyTrail(context: GraphicsContext, center: CGPoint, scale: CGFloat) {
-        let op = BurnMotion.trailOpacity(ratio: burnRatio)
-        guard op > 0.01 else { return }
-        let unit = BurnRate.needleUnit(ratio: burnRatio)
-        let endDeg = Self.needleAngleDegrees(unit: unit)
-        // Don't draw a full loop artifact when near rest.
-        guard unit > 0.02 else { return }
-
-        let innerR: CGFloat = 34 * scale
-        let outerR: CGFloat = 41 * scale
-
-        var ring = Path()
-        ring.addArc(
-            center: center,
-            radius: (innerR + outerR) / 2,
-            startAngle: .degrees(135),
-            endAngle: .degrees(endDeg),
-            clockwise: false
-        )
-
-        let outer = context
-        outer.stroke(
-            ring,
-            with: .color(Self.burnSoft.opacity(BurnMotion.trailOuterOpacity(ratio: burnRatio))),
-            style: StrokeStyle(lineWidth: (outerR - innerR) * 0.85, lineCap: .round)
-        )
-
-        var core = context
-        core.addFilter(.blur(radius: 0.8 * scale))
-        core.stroke(
-            ring,
-            with: .color(Self.burnRed.opacity(op)),
-            style: StrokeStyle(lineWidth: 2.2 * scale, lineCap: .round)
-        )
-    }
-
-    private func drawTicks(context: GraphicsContext, center: CGPoint, scale: CGFloat) {
-        let innerR: CGFloat = 40 * scale
-        let outerR: CGFloat = 44 * scale
-        let majorOuterR: CGFloat = 44.5 * scale
-        let e = BurnMotion.energy(ratio: burnRatio)
-
-        // Quiet ticks along rest → cruise (7:30, 9, 10:30, 12).
-        let quietAngles: [Double] = [135, 180, 225, 270]
-        for deg in quietAngles {
-            strokeTick(
-                context: context,
-                center: center,
-                angleDeg: deg,
-                innerR: innerR,
-                outerR: outerR,
-                color: Color.white.opacity(0.34 + e * 0.06),
-                width: 1.05 * scale
-            )
-        }
-
-        // Cruise pip (~1 o'clock) — brightens when near cruise pace.
-        let cruise: Double = 300 // 1:00
-        let pipBoost = BurnMotion.cruisePipBoost(ratio: burnRatio)
-        let pipOp = 0.52 + pipBoost
-        strokeTick(
-            context: context,
-            center: center,
-            angleDeg: cruise,
-            innerR: innerR,
-            outerR: majorOuterR,
-            color: Color.white.opacity(pipOp),
-            width: 1.15 * scale
-        )
-        let pip = point(center: center, angleDeg: cruise, radius: majorOuterR + 1.2 * scale)
-        let pipR: CGFloat = (1.55 + pipBoost * 0.35) * scale
-        let pipRect = CGRect(x: pip.x - pipR, y: pip.y - pipR, width: pipR * 2, height: pipR * 2)
-        context.fill(Path(ellipseIn: pipRect), with: .color(Color.white.opacity(pipOp)))
-        if pipBoost > 0.05 {
-            var glow = context
-            glow.addFilter(.blur(radius: 1.2 * scale))
-            let gR = pipR * 1.8
-            let gRect = CGRect(x: pip.x - gR, y: pip.y - gR, width: gR * 2, height: gR * 2)
-            glow.fill(Path(ellipseIn: gRect), with: .color(Color.white.opacity(pipBoost * 0.35)))
-        }
-
-        // Redline ticks (3, 4, 4:30) — slightly more present in overdrive.
-        let od = BurnMotion.overdrive(ratio: burnRatio)
-        let redAngles: [Double] = [0, 30, 45]
-        for deg in redAngles {
-            strokeTick(
-                context: context,
-                center: center,
-                angleDeg: deg,
-                innerR: innerR,
-                outerR: outerR,
-                color: IslandColor.critical.opacity(0.38 + od * 0.18),
-                width: 1.05 * scale
-            )
-        }
+        context.stroke(fine, color: .white.opacity(0.32), width: 0.85 * scale)
+        context.stroke(major, color: .white.opacity(0.58), width: 1.15 * scale)
     }
 
     private func drawUsageRings(
-        context: GraphicsContext,
-        center: CGPoint,
-        scale: CGFloat,
-        rings: DrawnRings
+        context: CGContext, center: CGPoint, scale: CGFloat, rings: DrawnRings
     ) {
-        // Triple-ring geometry: outer brand · mid steel · inner amber (scoped).
-        // Slightly tighter stroke when tertiary is present so the core stays readable.
-        let triple = (rings.tertiary != nil)
-        let stroke: CGFloat = (triple ? 4.6 : 5.5) * scale
-        let outerR: CGFloat = (triple ? 32 : 31) * scale
-        let midR: CGFloat = (triple ? 26.5 : 25) * scale
-        let coreR: CGFloat = 21 * scale
-        let glowBoost = BurnMotion.brandRingGlowBoost(ratio: burnRatio)
-
-        // Track underlays (tertiary uses amber ghost so 0% Fable/Spark still reads).
-        strokeRing(context: context, center: center, radius: outerR, fraction: 1,
-                   color: Color.white.opacity(0.07), lineWidth: stroke)
-        if (rings.secondary != nil) {
-            strokeRing(context: context, center: center, radius: midR, fraction: 1,
-                       color: Color.white.opacity(0.045), lineWidth: stroke)
+        // Open the lower sector for the number and its period. Both ends of
+        // every track use the same angles, including partial projections.
+        func arc(_ radius: CGFloat, _ width: CGFloat, _ value: Double, _ color: Color) {
+            strokeArc(context: context, center: center, radius: radius * scale, from: 0, to: 1,
+                      color: .white.opacity(radius == 34 ? 0.115 : 0.065), lineWidth: width * scale)
+            strokeArc(context: context, center: center, radius: radius * scale, from: 0, to: value,
+                      color: color, lineWidth: width * scale)
         }
-        if (rings.tertiary != nil) {
-            strokeRing(context: context, center: center, radius: coreR, fraction: 1,
-                       color: amber.opacity(0.22), lineWidth: stroke)
-        }
-
-        // Outer brand (primary — 5h / main window).
         let p = clamped(rings.primary)
-        if p > 0.0005 {
-            var ctx = context
-            ctx.addFilter(.shadow(
-                color: brand.opacity(0.35 + glowBoost),
-                radius: (2 + glowBoost * 4) * scale,
-                x: 0,
-                y: 0
-            ))
-            strokeRing(context: ctx, center: center, radius: outerR, fraction: p,
-                       color: brand, lineWidth: stroke)
-        }
-
-        // Estimated segment (local captured calls, not a vendor reading). A thinner,
-        // translucent stroke keeps it visibly subordinate to the measured arc.
-        // Used mode grows the ring, so the estimate is a faint extension past it.
-        // Remaining mode shrinks it, so the same faint brand over an already solid
-        // brand arc would be invisible — paint that direction as erosion instead.
+        arc(34, 4.2, p, brand)
         if let projected = rings.projected {
             let q = clamped(projected)
             if abs(q - p) > 0.0005 {
-                let eroding = q < p
-                strokeArc(context: context, center: center, radius: outerR,
+                strokeArc(context: context, center: center, radius: 34 * scale,
                           from: min(p, q), to: max(p, q),
-                          color: eroding ? Color.black.opacity(0.42) : brand.opacity(0.34),
-                          lineWidth: stroke * 0.62)
+                          color: q < p ? Color.black.opacity(0.52) : brand.opacity(0.45),
+                          lineWidth: 2 * scale, cap: .butt)
             }
         }
-
-        // Mid cool steel (secondary — weekly).
-        if (rings.secondary != nil) {
-            let s = clamped((rings.secondary ?? 0))
-            if s > 0.0005 {
-                strokeRing(context: context, center: center, radius: midR, fraction: s,
-                           color: steel, lineWidth: stroke)
-            }
-        }
-
-        // Inner amber (tertiary — Fable / Codex Spark / scoped model).
-        // Always paint at least a hairline so 0–1% usage still registers.
-        if (rings.tertiary != nil) {
-            let t = max(clamped((rings.tertiary ?? 0)), 0.015)
-            strokeRing(context: context, center: center, radius: coreR, fraction: t,
-                       color: amber.opacity((rings.tertiary ?? 0) < 0.02 ? 0.55 : 1), lineWidth: stroke)
-        }
+        if let secondary = rings.secondary { arc(29.1, 2.25, secondary, steel) }
+        if let tertiary = rings.tertiary { arc(rings.secondary == nil ? 29.1 : 25.1, 1.8, tertiary, amber) }
     }
 
     private func drawNeedle(
-        context: GraphicsContext,
+        context: CGContext,
         center: CGPoint,
         scale: CGFloat,
-        date: Date?
+        angle: Double
     ) {
-        let unit = BurnRate.needleUnit(ratio: burnRatio)
-        let baseAngle = Self.needleAngleDegrees(unit: unit)
-        let jitter = date.map {
-            BurnMotion.needleJitterDegrees(ratio: burnRatio, at: $0, phaseOffset: phaseOffset)
-        } ?? 0
-        let angle = baseAngle + jitter
-        let tipR: CGFloat = 38 * scale
+        let tipR: CGFloat = 43.5 * scale
         let tip = point(center: center, angleDeg: angle, radius: tipR)
         // At rest a red needle read as an alarm; grey until there is real burn.
         let red = burnRatio < 0.05 ? Self.restNeedle : Self.burnRed
         let widthScale = BurnMotion.needleWidthScale(ratio: burnRatio)
-        let lineW = 1.35 * scale * CGFloat(widthScale)
-
+        let dx = tip.x - center.x, dy = tip.y - center.y
+        guard tipR > 0 else { return }
+        let lit = activity != .quiet && burnRatio >= 0.05
+        let halfWidth = (lit ? 1.55 : 1.13) * scale * CGFloat(widthScale)
+        let nx = -dy / tipR * halfWidth, ny = dx / tipR * halfWidth
         var path = Path()
-        path.move(to: center)
-        path.addLine(to: tip)
+        path.move(to: CGPoint(x: center.x + nx, y: center.y + ny))
+        path.addLine(to: CGPoint(x: tip.x + nx * 0.24, y: tip.y + ny * 0.24))
+        path.addLine(to: CGPoint(x: tip.x - nx * 0.24, y: tip.y - ny * 0.24))
+        path.addLine(to: CGPoint(x: center.x - nx, y: center.y - ny))
+        path.closeSubpath()
 
-        // Tip halo only deep overdrive — amp-first; avoid stacking FX past hot.
-        let od = BurnMotion.overdrive(ratio: burnRatio)
-        if od > 0.55 {
-            let tipHaloR: CGFloat = (1.6 + od * 0.9) * scale
-            var halo = context
-            halo.addFilter(.blur(radius: 1.2 * scale))
-            let hRect = CGRect(
-                x: tip.x - tipHaloR,
-                y: tip.y - tipHaloR,
-                width: tipHaloR * 2,
-                height: tipHaloR * 2
-            )
-            halo.fill(Path(ellipseIn: hRect), with: .color(red.opacity(0.12 + od * 0.10)))
+        if lit {
+            context.stroke(path, color: red.opacity(0.12), width: 3 * scale)
+            context.fill(Path(ellipseIn: CGRect(x: tip.x - 2 * scale, y: tip.y - 2 * scale,
+                                                width: 4 * scale, height: 4 * scale)), color: red)
         }
+        context.stroke(path, color: .black.opacity(0.76), width: 1.35 * scale)
+        context.fill(path, colors: [red, red, burnRatio < 0.05 ? .white.opacity(0.78) : Color(red: 1, green: 0.67, blue: 0.54)],
+            from: center, to: tip)
 
-        let glowα = BurnMotion.needleGlowOpacity(ratio: burnRatio)
-        if glowα > 0.02 {
-            var glow = context
-            glow.addFilter(.shadow(
-                color: red.opacity(glowα),
-                radius: BurnMotion.needleGlowRadius(ratio: burnRatio) * scale,
-                x: 0,
-                y: 0
-            ))
-            glow.stroke(
-                path,
-                with: .color(red.opacity(BurnMotion.needleStrokeOpacity(ratio: burnRatio))),
-                style: StrokeStyle(lineWidth: lineW, lineCap: .round)
-            )
-        } else {
-            context.stroke(
-                path,
-                with: .color(red.opacity(BurnMotion.needleStrokeOpacity(ratio: burnRatio))),
-                style: StrokeStyle(lineWidth: lineW, lineCap: .round)
-            )
+        // A machined cap sits over the wide end of the hand.
+        func disc(_ radius: CGFloat) -> Path {
+            let r = radius * scale
+            return Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r))
         }
-
-        // Hub.
-        let hubR: CGFloat = (2.25 + BurnMotion.energy(ratio: burnRatio) * 0.25) * scale
-        let hubRect = CGRect(x: center.x - hubR, y: center.y - hubR, width: hubR * 2, height: hubR * 2)
-        context.fill(Path(ellipseIn: hubRect), with: .color(red))
-        let coreR: CGFloat = 0.95 * scale
-        let coreRect = CGRect(x: center.x - coreR, y: center.y - coreR, width: coreR * 2, height: coreR * 2)
-        context.fill(Path(ellipseIn: coreRect), with: .color(Color(red: 0.10, green: 0.02, blue: 0.02)))
+        context.fill(disc(4.0), color: .black.opacity(0.72))
+        context.fill(disc(3.3), colors: [Color(white: 0.84), Color(white: 0.31)],
+            from: CGPoint(x: center.x, y: center.y - 3.6 * scale),
+            to: CGPoint(x: center.x, y: center.y + 3.6 * scale))
+        context.fill(disc(2.5), color: Color(white: 0.10))
+        context.fill(disc(1.5), color: red)
     }
 
     // MARK: - Helpers
 
-    /// Piecewise map of needle unit 0...1 → screen degrees (0 = east, CW via y-down sin/cos).
-    /// unit 0 → 7:30 (135°), unit 0.5 → 1:00 (300°), unit 1 → 4:30 (45°).
     static func needleAngleDegrees(unit: Double) -> Double {
         let u = min(1, max(0, unit))
         if u <= 0.5 {
-            let t = u / 0.5
-            return 135 + t * 165 // 135 → 300
-        } else {
-            let t = (u - 0.5) / 0.5
-            return 300 + t * 105 // 300 → 405 ≡ 45
+            return restAngle + 2 * u * (cruiseAngle - restAngle)
         }
+        return cruiseAngle + 2 * (u - 0.5) * (limitAngle - cruiseAngle)
     }
 
-    /// Partial arc between two fractions of the same ring (12 o'clock origin).
+    /// A 240° sweep leaves 120° between the ends of each arc.
     private func strokeArc(
-        context: GraphicsContext,
+        context: CGContext,
         center: CGPoint,
         radius: CGFloat,
         from: Double,
         to: Double,
         color: Color,
-        lineWidth: CGFloat
+        lineWidth: CGFloat,
+        cap: CGLineCap = .round
     ) {
         let a = clamped(from)
         let b = clamped(to)
@@ -453,41 +282,15 @@ struct GaugeRingView: View, Animatable {
         path.addArc(
             center: center,
             radius: radius,
-            startAngle: Angle.degrees(-90 + 360 * a),
-            endAngle: Angle.degrees(-90 + 360 * b),
+            startAngle: Angle.degrees(150 + 240 * a),
+            endAngle: Angle.degrees(150 + 240 * b),
             clockwise: false
         )
-        context.stroke(
-            path,
-            with: .color(color),
-            style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt)
-        )
-    }
-
-    private func strokeRing(
-        context: GraphicsContext,
-        center: CGPoint,
-        radius: CGFloat,
-        fraction: Double,
-        color: Color,
-        lineWidth: CGFloat
-    ) {
-        let f = clamped(fraction)
-        guard f > 0 else { return }
-        // Start at 12 o'clock, sweep clockwise (screen: start -90°, end -90° + 360*f).
-        var path = Path()
-        let start = Angle.degrees(-90)
-        let end = Angle.degrees(-90 + 360 * f)
-        path.addArc(center: center, radius: radius, startAngle: start, endAngle: end, clockwise: false)
-        context.stroke(
-            path,
-            with: .color(color),
-            style: StrokeStyle(lineWidth: lineWidth, lineCap: .butt)
-        )
+        context.stroke(path, color: color, width: lineWidth, cap: cap)
     }
 
     private func strokeTick(
-        context: GraphicsContext,
+        context: CGContext,
         center: CGPoint,
         angleDeg: Double,
         innerR: CGFloat,
@@ -498,7 +301,7 @@ struct GaugeRingView: View, Animatable {
         var path = Path()
         path.move(to: point(center: center, angleDeg: angleDeg, radius: innerR))
         path.addLine(to: point(center: center, angleDeg: angleDeg, radius: outerR))
-        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: width, lineCap: .round))
+        context.stroke(path, color: color, width: width, cap: .round)
     }
 
     private func point(center: CGPoint, angleDeg: Double, radius: CGFloat) -> CGPoint {
@@ -519,13 +322,7 @@ struct GaugeRingView: View, Animatable {
 extension VendorTint {
     /// Brand hue for outer usage ring + decorative marks.
     var brandColor: Color {
-        switch self {
-        case .claude: return IslandColor.claude
-        case .codex: return IslandColor.codex
-        case .grok: return IslandColor.grok
-        case .agy: return IslandColor.agy
-        case .neutral: return Color(red: 0.75, green: 0.72, blue: 0.68)
-        }
+        self == .neutral ? Color(white: 0.75) : VendorLogoView.markTint(for: rawValue)
     }
 }
 
@@ -539,5 +336,47 @@ private struct NumericRoll: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+struct DialActivityMark: View {
+    let activity: DialActivity
+    var body: some View {
+        if activity != .quiet {
+            Image(systemName: activity == .call ? "waveform" : "chart.line.uptrend.xyaxis")
+                .font(.system(size: 11, weight: .bold))
+                .modifier(ActivityInk())
+                .frame(width: 18, height: 14)
+                .accessibilityLabel(Text(activity.label ?? ""))
+                .allowsHitTesting(false)
+        }
+    }
+}
+
+struct DialSurface: View {
+    @Environment(\.islandTheme) private var theme
+    let selected: Bool
+    let highlighted: Bool
+    let radius: CGFloat
+    var activity: DialActivity = .quiet
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let base = theme.base.dial
+        let lit = activity != .quiet
+        let accent = theme.accent.color
+        shape.fill(base)
+            .overlay(shape.fill(LinearGradient(
+                colors: [lit && !selected ? accent.opacity(highlighted ? 0.085 : 0.045) :
+                            (selected ? accent : .white).opacity(selected ? 0.08 : highlighted ? 0.075 : 0.025),
+                         .black.opacity(0.32)], startPoint: .top, endPoint: .bottom)))
+            .overlay(shape.strokeBorder(selected ? accent.opacity(0.83) : lit ? accent.opacity(highlighted ? 0.46 : 0.28) : .white.opacity(highlighted ? 0.27 : 0.095),
+                                        lineWidth: selected ? 1.5 : lit ? 0.85 : 0.65))
+            .overlay(alignment: .top) {
+                if lit {
+                    Capsule().fill(accent).overlay(Capsule().fill(.white.opacity(0.16)))
+                        .frame(width: 22, height: 2).padding(.top, 1)
+                }
+            }
     }
 }

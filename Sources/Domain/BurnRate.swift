@@ -9,6 +9,7 @@ struct BurnSample: Equatable, Sendable {
     /// Absolute counters when the vendor exposes them (Grok monthly `used`/`limit`).
     var usedTokens: Int64? = nil
     var limitTokens: Int64? = nil
+    var model: String? = nil
 
     var hasAbsoluteCounters: Bool {
         guard let usedTokens, let limitTokens, limitTokens > 0, usedTokens >= 0 else {
@@ -171,6 +172,10 @@ struct BurnSmoother: Equatable, Sendable {
     private(set) var longRatio: Double = 0
     private(set) var lastUpdateAt: Date?
     private(set) var lastPositiveAt: Date?
+    /// Only the immediately preceding comparable reading can establish a
+    /// new increase. The smoothing baseline may reach across many flat polls.
+    private(set) var lastIncreaseAt: Date?
+    private(set) var lastLocalCallAt: Date?
     private(set) var lastSampleAt: Date?
     private var seeded = false
     private var lastQuantized = false
@@ -187,6 +192,7 @@ struct BurnSmoother: Equatable, Sendable {
             longRatio = 0
             lastUpdateAt = nil
             lastPositiveAt = nil
+            lastIncreaseAt = nil
             lastSampleAt = nil
             seeded = false
             lastQuantized = false
@@ -200,6 +206,12 @@ struct BurnSmoother: Equatable, Sendable {
             return current
         }
 
+        if let prior = samples.last, prior.kind == sample.kind,
+           prior.hasAbsoluteCounters == sample.hasAbsoluteCounters, sample.at > prior.at {
+            let change = BurnRate.deltaUsedFraction(from: prior, to: sample)
+            if change > 1e-12 { lastIncreaseAt = sample.at }
+            if change < -1e-12 { lastIncreaseAt = nil }
+        }
         samples.append(sample)
         trim(now: sample.at)
         lastSampleAt = sample.at
@@ -239,10 +251,12 @@ struct BurnSmoother: Equatable, Sendable {
     mutating func noteLiveActivity(
         ratio: Double,
         at: Date,
+        lastCall: Date? = nil,
         tau: TimeInterval = BurnRate.defaultTau
     ) -> BurnRate {
         let r = min(3, max(0, ratio))
         guard r > 0 else { return current }
+        if let lastCall, lastCall <= at { lastLocalCallAt = lastCall }
         let dt: TimeInterval
         if let lastUpdateAt {
             dt = max(1, at.timeIntervalSince(lastUpdateAt))
@@ -271,6 +285,8 @@ struct BurnSmoother: Equatable, Sendable {
         longRatio = 0
         lastUpdateAt = nil
         lastPositiveAt = nil
+        lastIncreaseAt = nil
+        lastLocalCallAt = nil
         lastSampleAt = nil
         seeded = false
         lastQuantized = false
@@ -365,6 +381,8 @@ struct BurnSmoother: Equatable, Sendable {
 
     private func shouldReset(for sample: BurnSample) -> Bool {
         guard let last = samples.last else { return false }
+        // The most constrained model can change without either quota moving.
+        if last.model != sample.model { return true }
 
         // Absolute counters dropped hard → new billing period / window.
         if let u0 = last.usedTokens, let u1 = sample.usedTokens, u1 + 500 < u0 {

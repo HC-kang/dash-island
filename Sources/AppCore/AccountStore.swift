@@ -4,6 +4,7 @@ import Foundation
 enum AccountStoreError: Error, Equatable {
     /// Cap is `maxAccounts` (island shows `maxVisibleSlots` at once, rest scroll).
     case maxAccountsReached
+    case duplicateAccount
 }
 
 /// Loaded account list + add/remove. Caps at `maxAccounts`.
@@ -16,6 +17,11 @@ final class AccountStore: ObservableObject {
     static let shared = AccountStore()
     /// Registration limit; the island uses this same cap and scrolls past 5 slots.
     static let maxAccounts = 20
+    #if ISLAND_PREVIEW
+    private static let preview = true
+    #else
+    private static let preview = false
+    #endif
 
     @Published private(set) var accounts: [Account] = []
 
@@ -32,7 +38,13 @@ final class AccountStore: ObservableObject {
             var loaded = try persistence.load().sorted { $0.sortIndex < $1.sortIndex }
             // Only scan the live Application Support tree when this store owns it.
             // (Unit tests use temp `accounts.json` paths — never pull real orphans in.)
-            if isLivePersistence {
+            if isLivePersistence && Self.preview {
+                for account in loaded where account.vendorID == "codex" {
+                    let home = CredentialStore.directoryURL(for: account.credentialRef)
+                    CodexAppServer.recoverLogin(in: home)
+                }
+            }
+            if isLivePersistence && !Self.preview {
                 let priorFixed = CredentialStore.recoverPriorFiles()
                 if priorFixed > 0 { Log.accounts.warn("prior credentials recovered files=\(priorFixed)") }
                 let tightened = CredentialStore.tightenPermissions()
@@ -58,7 +70,7 @@ final class AccountStore: ObservableObject {
             // Corrupt list: keep empty in-memory but do **not** overwrite the file.
             accounts = []
             Log.accounts.error("load failed error=\(error) path=\(path) file=kept")
-            if isLivePersistence {
+            if isLivePersistence && !Self.preview {
                 let recovered = recoverOrphans(existing: [])
                 if !recovered.isEmpty {
                     var loaded = recovered
@@ -97,6 +109,14 @@ final class AccountStore: ObservableObject {
         guard accounts.count < Self.maxAccounts else {
             throw AccountStoreError.maxAccountsReached
         }
+        #if ISLAND_PREVIEW
+        let home = CredentialStore.directoryURL(for: result.credentialRef)
+        guard result.vendorID == "codex", let identity = CodexAppServer.boundID(home),
+              CodexAppServer.localID(home) == identity else { throw CodexAppServer.Failure.identity }
+        guard !accounts.contains(where: {
+                  CodexAppServer.boundID(CredentialStore.directoryURL(for: $0.credentialRef)) == identity
+              }) else { throw AccountStoreError.duplicateAccount }
+        #endif
         let id = UUID(uuidString: result.credentialRef) ?? UUID()
         let account = Account(
             id: id,
@@ -138,6 +158,9 @@ final class AccountStore: ObservableObject {
         }
         try? CredentialStore.removeDirectory(for: removed.credentialRef)
         QuotaHistoryStore.shared.remove(accountID: removed.id)
+        if isLivePersistence {
+            PreferencesStore.shared.comparisonIDs.remove(id)
+        }
     }
 
     func rename(id: AccountID, label: String) throws {

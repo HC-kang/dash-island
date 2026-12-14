@@ -19,12 +19,8 @@ struct IslandGlance: Equatable, Sendable {
         /// Short window name ("5h", "wk", "Fable") of `used`.
         var window: String? = nil
         var vendor: String = ""
-        /// The account's shortest reported window, for the total across accounts.
-        var shortUsed: Double? = nil
-        var shortResetAt: Date? = nil
-        /// Highest of the account's own windows (5h / wk / mo), without
-        /// model-scoped extras such as Fable; nil falls back to `used`.
-        var longUsed: Double? = nil
+        var needsSignIn = false
+        var unavailable = false
     }
 
     static let warnAt = 0.80
@@ -50,55 +46,59 @@ struct IslandGlance: Equatable, Sendable {
     var trailing: String?
     var accessibility: String
 
-    /// `totalVendors` non-empty: the leading ear sums the shortest window of every
-    /// reporting account of those vendors ("212/500%") and the trailing ear shows
-    /// the earliest reset among them. The level still follows the worst account,
-    /// so one exhausted account cannot hide inside the total.
+    /// Keep the limiting percentage and its reset together. Never sum
+    /// percentages across different subscription allowances.
     static func make(accounts: [Account], now: Date, totalVendors: Set<String> = []) -> IslandGlance {
         let worst = accounts.filter { $0.used != nil }.max { ($0.used ?? 0) < ($1.used ?? 0) }
-        let broken = accounts.filter { $0.health == .error }.count
+        let broken = accounts.filter(\.needsSignIn).count
 
         var level = Level.normal
         for a in accounts {
             if a.health == .error { level = max(level, .critical) }
-            if a.health == .warn && !a.awaiting { level = max(level, .warning) }
+            if (a.health == .warn || a.unavailable) && !a.awaiting { level = max(level, .warning) }
             if let u = a.used, u >= criticalAt { level = max(level, .critical) }
             else if let u = a.used, u >= warnAt { level = max(level, .warning) }
         }
 
-        let counted = accounts.filter { totalVendors.contains($0.vendor) && $0.shortUsed != nil }
+        let counted = accounts.filter { totalVendors.contains($0.vendor) }
         let total = !counted.isEmpty
-        let sum = counted.reduce(0) { $0 + percent(effectiveShort($1)) }
-        let leading = total ? "\(sum)/\(counted.count * 100)%" : worst.map(label)
-        let reset = total ? counted.compactMap(\.shortResetAt).filter { $0 > now }.min() : worst?.resetAt
+        let known = counted.filter { $0.used != nil && !$0.unavailable }
+        let available = known.filter { ($0.used ?? 1) < 1 }.count
+        let unknown = counted.count - known.count
+        let fallback = accounts.first { $0.needsSignIn || $0.health == .error || ($0.unavailable && !$0.awaiting) }
+        let leading = total ? String(localized: "\(available)/\(counted.count) available") : (worst.map(label) ?? fallback?.title)
+        let reset = total ? nil : worst?.resetAt
         let trailing: String?
-        if broken > 0 {
+        if broken > 0, total, unknown > broken, counted.filter(\.needsSignIn).count == broken {
+            trailing = String(localized: "\(unknown) unknown, \(broken) sign-in")
+        } else if broken > 0 {
             trailing = broken == 1 ? String(localized: "needs sign-in") : String(localized: "\(broken) need sign-in")
+        } else if accounts.contains(where: { $0.health == .error }) {
+            trailing = String(localized: "Reading failed")
+        } else if unknown > 0 {
+            trailing = String(localized: "\(unknown) unknown")
+        } else if !total && accounts.contains(where: { $0.unavailable && !$0.awaiting }) {
+            trailing = String(localized: "Check status")
         } else if let reset {
             trailing = "↻ " + countdown(reset.timeIntervalSince(now))
         } else {
             trailing = nil
         }
-        var spoken = total ? String(localized: "\(sum) of \(counted.count * 100) percent used across \(counted.count) accounts")
-            : worst.map { String(localized: "\(label($0)) used") } ?? String(localized: "No usage reported")
-        if broken > 0 { spoken += String(localized: ", \(broken) need sign-in") }
-        return IslandGlance(level: level, leading: leading, trailing: trailing, accessibility: spoken)
-    }
-
-    /// Shortest window, unless a longer window is nearly full: wk 100% with 5h 0%
-    /// still means the account cannot be used now. (Units differ between windows,
-    /// so only a blocking long window overrides.)
-    private static func effectiveShort(_ a: Account) -> Double {
-        let short = a.shortUsed ?? 0
-        guard let top = a.longUsed ?? a.used, top >= criticalAt else { return short }
-        return max(short, top)
+        let spoken = [leading, trailing].compactMap { $0 }.joined(separator: ", ")
+        return IslandGlance(level: level, leading: leading, trailing: trailing,
+                            accessibility: spoken.isEmpty ? String(localized: "No usage reported") : spoken)
     }
 
     private static func label(_ a: Account) -> String {
         [a.title, a.window, "\(percent(a.used ?? 0))%"].compactMap { $0 }.joined(separator: " ")
     }
 
-    static func percent(_ f: Double) -> Int { Int((min(max(f, 0), 1) * 100).rounded()) }
+    static func percent(_ f: Double) -> Int {
+        // Preserve real empty and full endpoints after rounding.
+        guard f.isFinite, f > 0 else { return 0 }
+        guard f < 1 else { return 100 }
+        return min(99, max(1, Int((f * 100).rounded())))
+    }
 
     static func countdown(_ seconds: TimeInterval) -> String {
         guard seconds > 0 else { return String(localized: "now") }
@@ -111,19 +111,22 @@ struct IslandGlance: Equatable, Sendable {
 }
 
 extension WidgetViewModel {
-    /// Glance input: the highest reported window, not the display-mapped ring.
     var glanceAccount: IslandGlance.Account {
-        let windows = usageSnapshot.map { s in
-            ([s.primary] + [s.secondary, s.tertiary].compactMap { $0 } + s.extras).filter(\.isReported)
-        } ?? []
-        let top = windows.max { $0.usedFraction < $1.usedFraction }
-        // The total uses the account's own windows only; model-scoped extras
-        // (Fable, reserve) limit one model, not the account.
-        let own = usageSnapshot.map { s in [s.primary, s.secondary].compactMap { $0 }.filter(\.isReported) } ?? []
-        let shortest = own.min { $0.kind.nominalDuration < $1.kind.nominalDuration }
-        return .init(title: title, used: top?.usedFraction, resetAt: top?.resetAt,
-                     health: health, awaiting: isAwaitingFirstSample, window: top?.displayLabel,
-                     vendor: vendorID, shortUsed: shortest?.usedFraction, shortResetAt: shortest?.resetAt,
-                     longUsed: own.map(\.usedFraction).max())
+        let own = usageSnapshot?.ownWindows.filter(\.isReported) ?? []
+        let full = own.filter { $0.usedFraction >= 1 }
+        let top = own.max { $0.usedFraction < $1.usedFraction }
+        let reset = full.isEmpty ? top?.resetAt : (full.contains { $0.resetAt == nil } ? nil : full.compactMap(\.resetAt).max())
+        let required = usageSnapshot?.requiredCommonWindows(vendor: vendorID) ?? []
+        let missing = !Set(own.map(\.kind)).isSuperset(of: required)
+        #if ISLAND_PREVIEW
+        let denied = vendorID == "codex" && usageSnapshot?.ordinaryUsageAllowed != true
+        #else
+        let denied = usageSnapshot?.ordinaryUsageAllowed == false
+        #endif
+        let invalid = staleAtBuild || missing || own.isEmpty || own.contains { $0.accessBlocked == true } || usageSnapshot?.monthlyLookupFailed == true || denied || vendorID == "agy" || own.contains { $0.resetAt == nil || $0.cached == true }
+        return .init(title: title, used: staleAtBuild ? nil : top?.usedFraction,
+                     resetAt: invalid ? nil : reset, health: health, awaiting: isAwaitingFirstSample,
+                     window: full.count > 1 ? full.map(\.displayLabel).joined(separator: "/") : top?.displayLabel,
+                     vendor: vendorID, needsSignIn: needsReauth, unavailable: invalid)
     }
 }

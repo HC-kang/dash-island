@@ -7,7 +7,37 @@ import SwiftUI
 struct CenteredAddButton: View {
     var onSelectVendor: (any VendorAdapter) -> Void
 
+    @State private var example = false
+    @State private var exampleWidget = WidgetViewModel.example()
+
     var body: some View {
+        VStack(spacing: 7) {
+            Text("Check your limits before you start")
+                .font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+            Text("Review limits and reset times for each account.")
+                .font(.system(size: 11)).foregroundStyle(.white.opacity(0.8))
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 12) {
+                addMenu
+                Button("Try example") {
+                    exampleWidget = .example()
+                    example = true
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(red: 0.63, green: 0.8, blue: 1))
+                .popover(isPresented: $example) {
+                    WorkPlannerView(widget: exampleWidget, peers: [], example: true)
+                        .frame(width: 350).colorScheme(.dark)
+                        .onAppear { NotificationCenter.default.post(name: .dashIslandDetailsOpenChanged, object: true) }
+                        .onDisappear { NotificationCenter.default.post(name: .dashIslandDetailsOpenChanged, object: UsageDetailPanel.shared.isOpen) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: AccountWidget.cellHeight)
+    }
+
+    private var addMenu: some View {
         Menu {
             VendorMenuItems(onSelect: onSelectVendor)
         } label: {
@@ -18,9 +48,10 @@ struct CenteredAddButton: View {
                 .foregroundStyle(Color.white.opacity(0.85))
         }
         .menuStyle(.borderlessButton)
-        .frame(maxWidth: .infinity, minHeight: AccountWidget.cellHeight)
+        .frame(width: 148, height: 30)
+        .background(Capsule().fill(.white.opacity(0.12)))
         .accessibilityLabel("Add account")
-        .help("Add a Claude, Codex, Grok, or Antigravity account")
+        .help("Add an account")
     }
 }
 
@@ -54,6 +85,18 @@ enum AccountChromeActions {
     /// and Anthropic rejects it for usage with 403.
     static func beginAdd(adapter: any VendorAdapter) {
         activateForUI()
+        guard AccountStore.shared.accounts.count < AccountStore.maxAccounts else { return }
+        #if ISLAND_PREVIEW
+        guard CodexAdapter.locateCodexBinary() != nil else {
+            presentAlert(title: "Codex CLI", message: String(localized: "Install the Codex CLI, then try again."))
+            return
+        }
+        guard IslandDialogController.shared.runConfirm(
+            title: String(localized: "Connect Codex?"),
+            message: String(localized: "Codex CLI stores its login separately. Dash reads limits without tracking calls. Forecasts require a matching account ID and usage permission from the CLI."),
+            confirmTitle: "Continue", isDestructive: false
+        ) else { return }
+        #endif
         beginAddBrowserLogin(adapter: adapter)
     }
 
@@ -93,7 +136,7 @@ enum AccountChromeActions {
             var createdRef: CredentialRef?
             defer {
                 IslandDialogController.shared.hideProgress()
-                if Task.isCancelled, let ref = createdRef {
+                if let ref = createdRef {
                     discardManagedFolder(ref: ref, vendorID: adapter.id)
                 }
             }
@@ -102,7 +145,6 @@ enum AccountChromeActions {
                 let result = try await adapter.beginAdd()
                 createdRef = result.credentialRef
                 if Task.isCancelled {
-                    discardManagedFolder(ref: result.credentialRef, vendorID: adapter.id)
                     return
                 }
 
@@ -117,13 +159,16 @@ enum AccountChromeActions {
                 )
 
                 guard let named else {
-                    discardManagedFolder(ref: result.credentialRef, vendorID: adapter.id)
                     return
                 }
 
                 var final = result
                 final.label = named
+                try Task.checkCancellation()
                 try AccountStore.shared.add(from: final)
+                createdRef = nil
+            } catch AccountStoreError.duplicateAccount {
+                presentAlert(title: "Codex", message: String(localized: "This account is already connected."))
             } catch is CancellationError {
             } catch let error as AccountStoreError where error == .maxAccountsReached {
                 presentAlert(

@@ -30,6 +30,21 @@ enum ClaudeActivitySuite {
         }
         let host = fm.temporaryDirectory.appendingPathComponent("di-activity-nohost-\(UUID().uuidString)")
 
+        failures += check("log activity uses the newest valid event, not scan time, file order or future timestamps") {
+            let (dir, log) = try makeDir()
+            defer { try? fm.removeItem(at: dir) }
+            let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+            for t in [-5, -180, -70, 60] {
+                try append(line(now.addingTimeInterval(Double(t)), output: 100), to: log)
+            }
+            let signal = ClaudeActivity.recentSignal(now: now, configDir: dir, hostHome: host, cache: .init())
+            try assertEqual(signal.tokens, 200)
+            try assertEqual(signal.lastCall, now.addingTimeInterval(-5))
+            let signedIn = ClaudeActivity.recentSignal(now: now, configDir: dir, hostHome: host, cache: .init(),
+                                                      since: now.addingTimeInterval(-10))
+            try assertEqual(signedIn.tokens, 100)
+            try assertEqual(signedIn.lastCall, now.addingTimeInterval(-5))
+        }
         failures += check("unchanged log is not read again; appended bytes only") {
             let (dir, log) = try makeDir()
             defer { try? fm.removeItem(at: dir) }
@@ -104,6 +119,72 @@ enum ClaudeActivitySuite {
                 ClaudeActivity.recentWeightedTokens(now: now, configDir: dir, hostHome: host, cache: ClaudeActivity.LogCache()),
                 700
             )
+        }
+
+        failures += check("quiet project trees reuse paths but keep reading new calls and age out old calls") {
+            let (dir, log) = try makeDir()
+            defer { try? fm.removeItem(at: dir) }
+            let now = Date()
+            try append(line(now.addingTimeInterval(-30), output: 130), to: log)
+            let discovery = ClaudeLogDiscovery()
+            let cache = ClaudeActivity.LogCache(discovery: discovery)
+            func tokens(_ at: Date) -> Int {
+                ClaudeActivity.recentWeightedTokens(now: at, configDir: dir, hostHome: host, cache: cache)
+            }
+            try assertEqual(tokens(now), 130)
+            try assertEqual(tokens(now), 130)
+            try assertEqual(discovery.scanCount, 1)
+            try append(line(now.addingTimeInterval(-10), output: 90), to: log)
+            try assertEqual(tokens(now), 220)
+            try assertEqual(tokens(now.addingTimeInterval(200)), 0)
+            let before = discovery.scanCount
+            try assertEqual(tokens(now.addingTimeInterval(901)), 0)
+            try assertEqual(discovery.scanCount, before + 1)
+            cache.evict(unseenSince: now.addingTimeInterval(902))
+            try assertEqual(tokens(now.addingTimeInterval(903)), 0)
+            try assertEqual(discovery.scanCount, before + 2)
+        }
+
+        failures += check("new nested sessions and resumed archival logs invalidate a quiet tree") {
+            let (dir, log) = try makeDir()
+            defer { try? fm.removeItem(at: dir) }
+            let now = Date()
+            try append(line(now.addingTimeInterval(-7200), output: 1), to: log)
+            try fm.setAttributes([.modificationDate: now.addingTimeInterval(-7200)], ofItemAtPath: log.path)
+            let discovery = ClaudeLogDiscovery()
+            let cache = ClaudeActivity.LogCache(discovery: discovery)
+            func tokens() -> Int {
+                ClaudeActivity.recentWeightedTokens(now: now, configDir: dir, hostHome: host, cache: cache)
+            }
+            try assertEqual(tokens(), 0)
+            let nested = dir.appendingPathComponent("projects/new/subagents")
+            try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+            try append(line(now.addingTimeInterval(-3), output: 23), to: nested.appendingPathComponent("new.jsonl"))
+            try append(line(now.addingTimeInterval(-5), output: 17), to: log)
+            // Real FSEvents delivery is asynchronous. Production samples every minute.
+            let deadline = Date().addingTimeInterval(5)
+            while tokens() != 40 && Date() < deadline { Thread.sleep(forTimeInterval: 0.05) }
+            try assertEqual(tokens(), 40)
+            try assertEqual(discovery.scanCount, 1)
+            try fm.removeItem(at: log)
+            try assertEqual(tokens(), 23)
+        }
+
+        failures += check("ignore hidden trees and links even when a cached project becomes a link") {
+            let (dir, log) = try makeDir()
+            defer { try? fm.removeItem(at: dir) }
+            let now = Date()
+            let hidden = dir.appendingPathComponent("projects/.hidden")
+            try fm.createDirectory(at: hidden, withIntermediateDirectories: true)
+            try append(line(now.addingTimeInterval(-5), output: 9), to: hidden.appendingPathComponent("s.jsonl"))
+            try append(line(now.addingTimeInterval(-5), output: 31), to: log)
+            try fm.createSymbolicLink(at: dir.appendingPathComponent("projects/link.jsonl"), withDestinationURL: log)
+            let cache = ClaudeActivity.LogCache(discovery: ClaudeLogDiscovery())
+            try assertEqual(ClaudeActivity.recentWeightedTokens(now: now, configDir: dir, hostHome: host, cache: cache), 31)
+            let project = log.deletingLastPathComponent()
+            try fm.removeItem(at: project)
+            try fm.createSymbolicLink(at: project, withDestinationURL: hidden)
+            try assertEqual(ClaudeActivity.recentWeightedTokens(now: now, configDir: dir, hostHome: host, cache: cache), 0)
         }
 
         return failures

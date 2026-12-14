@@ -103,6 +103,8 @@ final class UsageOrchestrator: ObservableObject {
     private let preferences: PreferencesStore
 
     /// Last successful (error-free) snapshot per account — drives rings + burn.
+    private var workHistory: [AccountID: WorkHistory] = [:]
+    private var restored: Set<AccountID> = []
     private var lastGood: [AccountID: UsageSnapshot] = [:]
     /// Per-account EWMA burn smoother (sample ring + smoothed needle ratio).
     private var burnByAccount: [AccountID: BurnSmoother] = [:]
@@ -129,6 +131,8 @@ final class UsageOrchestrator: ObservableObject {
     private var projectionByAccount: [AccountID: UsageProjection] = [:]
     /// Cached collector identity per account (file read, not per tick).
     private var projectionIdentity: [AccountID: String] = [:]
+    private var recentCalls: [AccountID: AccountUsageReader.Activity] = [:]
+    private var checkingCalls = false
     /// Primary-window movement between the last two API samples. Keeps a burning
     /// account fast even when the collector never saw its calls.
     private var lastPrimaryDelta: [AccountID: Double] = [:]
@@ -137,7 +141,7 @@ final class UsageOrchestrator: ObservableObject {
     /// Local-only Claude needle tick (no network).
     private var burnTimer: Timer?
     /// Read positions for local Claude logs; lives as long as the orchestrator.
-    private let claudeLogCache = ClaudeActivity.LogCache()
+    private let claudeLogCache = ClaudeActivity.LogCache(discovery: ClaudeLogDiscovery())
     /// One local log scan at a time (it runs off the main actor).
     private var burnScanInFlight = false
     private var cancellables = Set<AnyCancellable>()
@@ -207,11 +211,16 @@ final class UsageOrchestrator: ObservableObject {
 
         installPowerObservers()
         rescheduleTimer()
+        #if !ISLAND_PREVIEW
         rescheduleBurnTimer()
+        #endif
         VendorStatusStore.shared.start()
         rebuildWidgets()
-        // Launch seed — one background pass so rings aren't empty.
-        Task { await pollDueAccounts(mode: .background, forceActive: true) }
+        // Seed both rings and recent local activity without waiting for the first API delta.
+        Task {
+            await pollDueAccounts(mode: .background, forceActive: true)
+            await refreshRecentCalls()
+        }
     }
 
     func stopAutoRefresh() {
@@ -237,7 +246,7 @@ final class UsageOrchestrator: ObservableObject {
     }
 
     /// Force a poll. Optionally mark one account immediately due (e.g. after reauth).
-    /// Clears cooldown for the target account (or all when nil).
+    /// Only a completed sign-in or reset invalidates the per-account gates.
     func refresh(accountID: AccountID? = nil) {
         if let accountID {
             lastFetchAt[accountID] = nil
@@ -246,12 +255,6 @@ final class UsageOrchestrator: ObservableObject {
             // Reauth: a fetch still running used the old credentials; drop its result.
             generations.bump(accountID)
             resetIdentityState(accountID)
-        } else {
-            for id in accountStore.accounts.map(\.id) {
-                lastFetchAt[id] = nil
-                cooldownUntil[id] = nil
-                retryDueAt[id] = nil
-            }
         }
         rebuildWidgets()
         Task { await pollDueAccounts(mode: .force, forceActive: true) }
@@ -263,8 +266,10 @@ final class UsageOrchestrator: ObservableObject {
     /// when both identities are known and differ; otherwise the forced poll
     /// replaces them.
     private func resetIdentityState(_ id: AccountID) {
+        workHistory[id] = nil
         let old = projectionIdentity[id]
         projectionIdentity[id] = nil
+        recentCalls[id] = nil
         projectionByAccount[id] = nil
         lastPrimaryDelta[id] = nil
         burnByAccount[id] = nil
@@ -354,6 +359,7 @@ final class UsageOrchestrator: ObservableObject {
             beginWakeGrace(now: now)
             return
         }
+        Task { await refreshRecentCalls() }
         await pollDueAccounts(mode: .background)
     }
 
@@ -456,17 +462,18 @@ final class UsageOrchestrator: ObservableObject {
     private func sampleLocalBurnActivity() async {
         guard !burnScanInFlight, !systemAsleep else { return }
         let targets = accountStore.accounts
-            .filter { $0.vendorID == "claude" }
-            .map { (id: $0.id, dir: CredentialStore.directoryURL(for: $0.credentialRef)) }
+            .filter { $0.vendorID == "claude" && !generations.isHeld($0.id) }
+            .map { (id: $0.id, dir: CredentialStore.directoryURL(for: $0.credentialRef),
+                    generation: generations.current($0.id), since: $0.lastAuthenticatedAt ?? $0.createdAt) }
         guard !targets.isEmpty else { return }
         burnScanInFlight = true
         defer { burnScanInFlight = false }
 
         let now = Date()
         let cache = claudeLogCache
-        let ratios = await Task.detached(priority: .utility) { () -> [(id: AccountID, ratio: Double)] in
+        let signals = await Task.detached(priority: .utility) {
             let out = targets.map {
-                (id: $0.id, ratio: ClaudeActivity.liveBurnRatio(now: now, configDir: $0.dir, cache: cache))
+                ClaudeActivity.liveBurn(now: now, configDir: $0.dir, cache: cache, since: $0.since)
             }
             cache.evict(unseenSince: now.addingTimeInterval(-3600))
             return out
@@ -474,10 +481,14 @@ final class UsageOrchestrator: ObservableObject {
 
         let live = Set(accountStore.accounts.map(\.id))
         var changed = false
-        for (id, ratio) in ratios where ratio > 0 && live.contains(id) {
+        for (target, signal) in zip(targets, signals) {
+            let id = target.id
+            guard signal.ratio > 0, let lastCall = signal.lastCall, lastCall >= target.since,
+                  generations.accepts(id, generation: target.generation, live: live) else { continue }
             var smoother = burnByAccount[id] ?? BurnSmoother()
             let before = smoother.current.ratio
-            _ = smoother.noteLiveActivity(ratio: ratio, at: now)
+            if smoother.lastLocalCallAt != lastCall { changed = true }
+            _ = smoother.noteLiveActivity(ratio: signal.ratio, at: now, lastCall: lastCall)
             burnByAccount[id] = smoother
             mergeBurnSource(accountID: id, local: true)
             if abs(smoother.current.ratio - before) > 1e-6 { changed = true }
@@ -501,6 +512,7 @@ final class UsageOrchestrator: ObservableObject {
 
     private func pushBurn(accountID: AccountID, snapshot: UsageSnapshot) {
         let burnWin = snapshot.preferredBurnWindow
+        guard burnWin.isReported, burnWin.cached != true else { return }
         // Observation time = now (not fetch-start). Micro-polls 60s apart need real Δt.
         let observedAt = Date()
         var smoother = burnByAccount[accountID] ?? BurnSmoother()
@@ -512,7 +524,8 @@ final class UsageOrchestrator: ObservableObject {
                 resetAt: burnWin.resetAt,
                 kind: burnWin.kind,
                 usedTokens: burnWin.usedTokens,
-                limitTokens: burnWin.limitTokens
+                limitTokens: burnWin.limitTokens,
+                model: burnWin.burnModelID ?? burnWin.modelScope ?? burnWin.labelOverride
             )
         )
         burnByAccount[accountID] = smoother
@@ -527,6 +540,8 @@ final class UsageOrchestrator: ObservableObject {
 
     private func pruneState() {
         let live = Set(accountStore.accounts.map(\.id))
+        workHistory = workHistory.filter { live.contains($0.key) }
+        restored.formIntersection(live)
         lastGood = lastGood.filter { live.contains($0.key) }
         burnByAccount = burnByAccount.filter { live.contains($0.key) }
         burnSourceByAccount = burnSourceByAccount.filter { live.contains($0.key) }
@@ -540,6 +555,7 @@ final class UsageOrchestrator: ObservableObject {
         networkFailureStreak = networkFailureStreak.filter { live.contains($0.key) }
         projectionByAccount = projectionByAccount.filter { live.contains($0.key) }
         projectionIdentity = projectionIdentity.filter { live.contains($0.key) }
+        recentCalls = recentCalls.filter { live.contains($0.key) }
         lastPrimaryDelta = lastPrimaryDelta.filter { live.contains($0.key) }
         generations.prune(live: live)
     }
@@ -548,9 +564,14 @@ final class UsageOrchestrator: ObservableObject {
     private func restoreLastGoodSnapshots() {
         var restored = 0
         for account in accountStore.accounts where lastGood[account.id] == nil {
+            #if ISLAND_PREVIEW
+            let home = CredentialStore.directoryURL(for: account.credentialRef)
+            guard let bound = CodexAppServer.boundID(home), CodexAppServer.localID(home) == bound else { continue }
+            #endif
             let url = CredentialStore.lastGoodUsageURL(for: account.credentialRef)
             guard let snapshot = Self.loadLastGood(from: url) else { continue }
-            lastGood[account.id] = snapshot
+            self.restored.insert(account.id)
+            lastGood[account.id] = snapshot.restoredForDisplay(vendor: account.vendorID)
             lastSuccessAt[account.id] = snapshot.fetchedAt
             lastNotice[account.id] = String(localized: "saved last-good · checking live usage")
             lastUpdated = max(lastUpdated ?? .distantPast, snapshot.fetchedAt)
@@ -569,7 +590,34 @@ final class UsageOrchestrator: ObservableObject {
         }
     }
 
-    private func pollDueAccounts(mode: PollMode = .background, forceActive: Bool = false) async {
+    /// Dashboard reads never invalidate an auth or rate-limit gate. Wait for
+    /// unrelated work without changing the scope of an already queued poll.
+    func refreshDashboard(scope: Set<String>, manual: Bool) async -> Bool {
+        guard !scope.isEmpty, !systemAsleep, !screenLocked else { return false }
+        if manual {
+            for _ in 0..<200 where polling {
+                do { try await Task.sleep(for: .milliseconds(100)) } catch { return false }
+            }
+        }
+        guard !Task.isCancelled, !polling, !systemAsleep, !screenLocked,
+              !WakeScheduling.holdsPoll(now: Date(), graceUntil: wakeGraceUntil, manual: manual) else { return false }
+        let ids = Self.dashboardTargets(accountStore.accounts, scope: scope, attempts: lastFetchAt,
+                                        now: Date(), manual: manual)
+        guard !ids.isEmpty else { return false }
+        // The window may close or move to another group during a request.
+        // Keep the network batch alive so UI cancellation cannot look like a vendor error.
+        return await Task { @MainActor in
+            guard !self.polling, !self.systemAsleep, !self.screenLocked else { return false }
+            let previous = self.lastFetchAt
+            await self.pollDueAccounts(mode: manual ? .force : .expand, forceActive: true, scope: ids)
+            let changed = ids.contains { self.lastFetchAt[$0] != previous[$0] }
+            if changed || manual { StatusFile.shared.publish(self.widgets) }
+            return changed
+        }.value
+    }
+
+    private func pollDueAccounts(mode: PollMode = .background, forceActive: Bool = false,
+                                 scope: Set<AccountID>? = nil) async {
         // Coalesce overlapping ticks (timer may fire while a slow adapter runs).
         // A user or event request is queued and runs right after, never dropped.
         guard !polling else {
@@ -595,7 +643,7 @@ final class UsageOrchestrator: ObservableObject {
 
         polling = true
         defer { polling = false }
-        await runPoll(mode: mode, forceActive: forceActive)
+        await runPoll(mode: mode, forceActive: forceActive, scope: scope)
         while let next = pendingPoll {
             pendingPoll = nil
             if WakeScheduling.holdsPoll(now: Date(), graceUntil: wakeGraceUntil, manual: next == .force) {
@@ -605,7 +653,7 @@ final class UsageOrchestrator: ObservableObject {
         }
     }
 
-    private func runPoll(mode: PollMode, forceActive: Bool) async {
+    private func runPoll(mode: PollMode, forceActive: Bool, scope: Set<AccountID>? = nil) async {
         let accounts = accountStore.accounts
         guard !accounts.isEmpty else {
             if !widgets.isEmpty { widgets = [] }
@@ -621,19 +669,13 @@ final class UsageOrchestrator: ObservableObject {
         let inactive = screenLocked && !forceActive && mode == .background
         var due: [Account] = []
         for account in accounts {
+            if let scope, !scope.contains(account.id) { continue }
             if generations.isHeld(account.id) {
                 Log.poll.debug("skip account=\(account.id.short) reason=reauth")
                 continue
             }
             if let until = cooldownUntil[account.id], now < until {
-                // 20h-stale last-good + 4h 429 lock looked dead. Expand/force
-                // retry when the last *success* is older than 2h.
-                let lastOK = lastSuccessAt[account.id]
-                let veryStale = lastOK.map { now.timeIntervalSince($0) >= 2 * 3600 } ?? true
-                if !(mode == .expand && veryStale) {
-                    Log.poll.debug("skip account=\(account.id.short) reason=cooldown in=\(Int(until.timeIntervalSince(now)))s")
-                    continue
-                }
+                continue
             }
             let minPoll = TimeInterval(
                 VendorRegistry.adapter(for: account.vendorID)?.minPollSeconds ?? 300
@@ -647,12 +689,10 @@ final class UsageOrchestrator: ObservableObject {
                 // (do not let hover thrash OAuth token endpoints).
                 interval = Self.expandInterval(minPoll: minPoll)
             case .force:
-                // Manual refresh already cleared lastFetch; still floor minPoll
-                // if we didn't clear (shouldn't happen).
                 interval = minPoll
             }
 
-            if Self.isDue(
+            if (lastFetchAt[account.id].map { now.timeIntervalSince($0) >= minPoll } ?? true), Self.isDue(
                 lastFetch: lastFetchAt[account.id],
                 now: now,
                 userInterval: interval,
@@ -762,10 +802,13 @@ final class UsageOrchestrator: ObservableObject {
     /// Run `work` for each item with at most `limit` jobs in flight. `start`
     /// runs on the caller's actor right before an item starts (nil skips it);
     /// `finish` runs there as soon as that job's result lands.
+    /// Main actor on purpose: `isolated (any Actor)? = #isolation` let `finish`
+    /// run on a cooperative thread, and two threads publishing at once
+    /// deadlocked Combine's lock (hang 2026-11-23, sampled).
+    @MainActor
     static func forEachBounded<Item, Job: Sendable, Result: Sendable>(
         _ items: [Item],
         limit: Int,
-        isolation: isolated (any Actor)? = #isolation,
         start: (Item) -> Job?,
         work: @escaping @Sendable (Job) async -> Result,
         finish: (Job, Result) -> Void
@@ -799,12 +842,21 @@ final class UsageOrchestrator: ObservableObject {
             let vendor = accountStore.accounts.first { $0.id == accountID }?.vendorID ?? ""
             let minPoll = TimeInterval(VendorRegistry.adapter(for: vendor)?.minPollSeconds ?? 300)
             let wait = max(Self.transientRetryWait(streak: streak), minPoll)
+            cooldownUntil[accountID] = now.addingTimeInterval(wait)
             Log.poll.info("retry account=\(accountID.short) kind=network streak=\(streak) in=\(Int(wait))s")
         } else {
             networkFailureStreak[accountID] = nil
         }
 
         if let error = snapshot.error {
+            workHistory[accountID] = nil
+            if error == .parse(CodexAppServer.mismatch) {
+                lastGood[accountID] = nil
+                lastSuccessAt[accountID] = nil
+                if let account = accountStore.accounts.first(where: { $0.id == accountID }) {
+                    CredentialStore.removeLastGoodUsage(inDirectory: CredentialStore.directoryURL(for: account.credentialRef))
+                }
+            }
             lastError[accountID] = error
             let kind = UsageSnapshotMerge.failureKind(error)
 
@@ -854,15 +906,19 @@ final class UsageOrchestrator: ObservableObject {
         lastError[accountID] = nil
         cooldownUntil[accountID] = nil
         rateLimitStreak[accountID] = nil
-        lastSuccessAt[accountID] = now
         lastNotice[accountID] = snapshot.notice
         // Placeholder sample (vendor reported no windows): never replace real rings,
         // never persist it, never push its fake 0% into the burn smoother.
         guard snapshot.primary.isReported else {
-            if lastGood[accountID] == nil { lastGood[accountID] = snapshot }
+            lastError[accountID] = .parse(String(localized: "Incomplete limits"))
+            workHistory[accountID] = nil
             return
         }
+        if lastGood[accountID]?.primary.kind != snapshot.primary.kind {
+            projectionByAccount[accountID] = nil
+        }
         if let previous = lastGood[accountID],
+           previous.primary.kind == snapshot.primary.kind,
            previous.primary.resetAt == snapshot.primary.resetAt
         {
             lastPrimaryDelta[accountID] = max(
@@ -872,9 +928,12 @@ final class UsageOrchestrator: ObservableObject {
         } else {
             lastPrimaryDelta[accountID] = 0
         }
+        lastSuccessAt[accountID] = snapshot.fetchedAt
+        restored.remove(accountID)
+        workHistory[accountID, default: WorkHistory()].record(snapshot)
         lastGood[accountID] = snapshot
         persistLastGood(accountID: accountID, snapshot: snapshot)
-        QuotaHistoryStore.shared.record(accountID: accountID, snapshot: snapshot, at: now)
+        QuotaHistoryStore.shared.record(accountID: accountID, snapshot: snapshot, at: snapshot.fetchedAt)
         pushBurn(accountID: accountID, snapshot: snapshot)
         anchorProjection(accountID: accountID, snapshot: snapshot, now: now)
     }
@@ -894,7 +953,11 @@ final class UsageOrchestrator: ObservableObject {
 
     /// Vendors whose completed calls the collector records per account identity.
     /// Grok and Antigravity have folder scopes only — never project from those.
+    #if ISLAND_PREVIEW
+    nonisolated static let projectableVendors: Set<VendorID> = []
+    #else
     nonisolated static let projectableVendors: Set<VendorID> = ["claude", "codex"]
+    #endif
 
     /// A fresh API sample is the truth. Re-anchor on it and drop whatever we drew.
     private func anchorProjection(accountID: AccountID, snapshot: UsageSnapshot, now: Date) {
@@ -908,6 +971,57 @@ final class UsageOrchestrator: ObservableObject {
             at: now
         )
         projectionByAccount[accountID] = projection
+    }
+
+    /// Independent of spend projection: a completed call can move the needle
+    /// even when the provider has not reported the next integer percent yet.
+    private func refreshRecentCalls() async {
+        guard started, !systemAsleep, !checkingCalls, !Self.projectableVendors.isEmpty else { return }
+        let targets = accountStore.accounts.filter {
+            Self.projectableVendors.contains($0.vendorID) && projectionByAccount[$0.id] != nil &&
+                !generations.isHeld($0.id)
+        }
+        guard !targets.isEmpty else { return }
+        checkingCalls = true
+        defer { checkingCalls = false }
+        let versions = targets.map { generations.current($0.id) }
+        let cached = projectionIdentity
+        let now = Date()
+        let (signals, identities) = await Task.detached(priority: .utility) {
+            // Normally all accounts share one indexed scan. During the first
+            // three minutes of a login, exclude older rows before summing.
+            let cutoff = now.addingTimeInterval(-180)
+            var scans = [Date: [String: AccountUsageReader.Activity]]()
+            var signals = [AccountID: AccountUsageReader.Activity]()
+            var identities = [AccountID: String]()
+            for account in targets {
+                identities[account.id] = cached[account.id] ?? AccountUsageReader.identity(
+                    provider: account.vendorID, home: CredentialStore.directoryURL(for: account.credentialRef))
+                if let identity = identities[account.id] {
+                    let start = max(cutoff, account.lastAuthenticatedAt ?? account.createdAt)
+                    if scans[start] == nil {
+                        scans[start] = AccountUsageReader.recentActivity(now: now, since: start)
+                    }
+                    signals[account.id] = scans[start]?[identity]
+                    DashboardActivity.publishMatch(account: account, identity: identity)
+                }
+            }
+            return (signals, identities)
+        }.value
+        guard started, !systemAsleep else { return }
+        let live = Set(accountStore.accounts.map(\.id))
+        var next = [AccountID: AccountUsageReader.Activity]()
+        for (account, version) in zip(targets, versions) {
+            let id = account.id
+            guard generations.accepts(id, generation: version, live: live), !generations.isHeld(id),
+                  let key = identities[id], projectionIdentity[id].map({ $0 == key }) ?? true else { continue }
+            projectionIdentity[id] = key
+            next[id] = signals[id]
+        }
+        if next != recentCalls {
+            recentCalls = next
+            rebuildWidgets()
+        }
     }
 
     /// Fit any pending rate, then extend each ring by the spend captured since its
@@ -1101,7 +1215,12 @@ final class UsageOrchestrator: ObservableObject {
         // No good sample → skeleton (not fake 0%), even when a soft error caption shows.
         let awaiting = snap == nil || snap?.primary.isReported == false
         let notice = lastNotice[account.id] ?? snap?.notice
-        let burnSource = burnSourceByAccount[account.id] ?? .none
+        var burnSource = burnSourceByAccount[account.id] ?? .none
+        let captured = recentCalls[account.id].flatMap { activity in
+            activity.isRecent(at: Date()) && !generations.isHeld(account.id) && err != .parse(CodexAppServer.mismatch)
+                ? activity : nil
+        }
+        if captured != nil { burnSource = burnSource == .api || burnSource == .both ? .both : .local }
         let service = VendorStatusStore.shared.snapshot(for: account.vendorID)
         let healthPair = AccountHealth.resolve(
             error: err,
@@ -1125,7 +1244,7 @@ final class UsageOrchestrator: ObservableObject {
         let projected = (awaiting ? nil : projectionByAccount[account.id]?.projected)
             .map { Self.displayFraction(used: $0, mode: mode) }
 
-        return WidgetViewModel(
+        var widget = WidgetViewModel(
             usageSnapshot: snap,
             id: account.id,
             title: account.label,
@@ -1135,8 +1254,8 @@ final class UsageOrchestrator: ObservableObject {
             secondaryFraction: awaiting ? nil : secondaryFraction,
             tertiaryFraction: awaiting ? nil : tertiaryFraction,
             usedPrimaryFraction: usedPrimary,
-            centerPercent: awaiting ? 0 : Int((primaryFraction * 100).rounded()),
-            burnRatio: awaiting ? 0 : burn.ratio,
+            centerPercent: awaiting ? 0 : IslandGlance.percent(primaryFraction),
+            burnRatio: awaiting ? 0 : max(burn.ratio, captured?.ratio ?? 0),
             burnSource: awaiting ? .none : burnSource,
             burnLongRatio: awaiting ? 0 : burn.longRatio,
             burnSampleAt: awaiting ? nil : burn.lastSampleAt,
@@ -1154,7 +1273,23 @@ final class UsageOrchestrator: ObservableObject {
             health: healthPair.health,
             healthTooltip: healthPair.tooltip,
             projectedPrimaryFraction: projected,
-            needsReauth: err == .authRequired
+            needsReauth: err == .authRequired || err?.unavailableReason == .needsLogin,
+            workHistory: workHistory[account.id] ?? WorkHistory(),
+            latestFailed: err != nil,
+            restoredReading: restored.contains(account.id),
+            identityMismatch: err == .parse(CodexAppServer.mismatch)
         )
+        widget.recentCallAt = captured?.lastCall
+        if !awaiting, !generations.isHeld(account.id), !widget.identityMismatch, !widget.needsReauth {
+            widget.lastIncreaseAt = burnByAccount[account.id]?.lastIncreaseAt
+            if let local = burnByAccount[account.id]?.lastLocalCallAt,
+               (0..<180).contains(Date().timeIntervalSince(local)) {
+                widget.recentCallAt = max(local, widget.recentCallAt ?? local)
+            }
+        }
+        let checked = Date()
+        widget.staleAtBuild = widget.readingIssue(at: checked, maxAge: WorkForecast.displayAge) != nil
+        if widget.readingIssue(at: checked) != nil { widget.projectedPrimaryFraction = nil }
+        return widget
     }
 }

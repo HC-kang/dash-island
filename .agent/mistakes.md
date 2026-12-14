@@ -244,3 +244,12 @@ Fixes:
 - E2E runs failed when the user moved the mouse mid-run (tips missing, island not expanded). Wait for 15 s of pointer stillness, and check the pointer is still where the driver put it before trusting a screenshot.
 - `screencapture -v` starts late (up to ~2 s); start it well before the action, or the recording misses the transition.
 - In zsh, `$VAR` holding "x y" is one argument (no word split): pass it through `xargs`. Never name a shell function `end`.
+
+## Main-thread hang and dialog re-entrancy (2026-11-24)
+
+- Hang: the island froze for 13 h while the process stayed alive (logs stopped, `sample` showed main + a cooperative thread both in `ObservableObjectPublisher.Inner.send` → `os_unfair_lock`). Root cause: `forEachBounded(isolation: isolated (any Actor)? = #isolation)` ran its `finish` closure off the main thread, so `rebuildWidgets()` published `@Published` state from two threads. Fix: `@MainActor` on `forEachBounded`; the test `bounded fetch: finish runs on the main thread` fails on the old signature. Swift 5 mode and `-strict-concurrency=complete` did not flag it.
+- "The island is drawn at the left edge of its window" was the same hang (window resized, SwiftUI frozen), not a layout bug.
+- `MainThreadWatchdog` relaunches the app after 60 s without a main-thread answer. Its pong must be `CFRunLoopPerformBlock(main, commonModes)`: a modal opened inside a main-queue block or a MainActor Task does NOT drain `DispatchQueue.main`, so a dispatch pong killed the app behind any long-open Remove/name dialog (tested in a scratch harness).
+- `IslandDialogController` reused one panel for a dialog opened while another was up: the inner one swapped the outer content, then hid the panel while the outer modal kept running → invisible modal, clicks ignored, the watchdog cannot see it (run loop alive). Now each nested dialog gets its own panel, `present()` returns its own outcome, and the outer panel becomes key again.
+- `AlertCenter` sign-in alert used `health == .error`, which outages and parse errors also set; use `needsReauth`.
+- macOS VSZ ≈ 415 GB for every process (Dock, Finder too). Judge leaks by Activity Monitor "Memory" / `footprint`, never virtual size.

@@ -52,6 +52,13 @@ struct WindowUsage: Codable, Equatable, Sendable {
     var kind: UsageWindowKind
     /// Optional hover label override (e.g. Claude scoped model name "Fable").
     var labelOverride: String? = nil
+    var modelScope: String? = nil
+    /// Provider identity for comparing samples when display names collide.
+    var burnModelID: String? = nil
+    var accessBlocked: Bool? = nil
+    /// Reused vendor data is not a new observation for rate calculations.
+    var cached: Bool? = nil
+    var scopeName: String { modelScope ?? displayLabel }
 
     init(
         usedFraction: Double,
@@ -100,6 +107,28 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
 
     /// Codex reset credits, nil when the separate endpoint is unavailable.
     var resetCreditsAvailable: Int? = nil
+    var resetPasses: [ResetPass]? = nil
+    /// App Server can block ordinary use even with quota left.
+    var ordinaryUsageAllowed: Bool? = nil
+    /// Grok can still report weekly usage when the separate monthly request fails.
+    var monthlyLookupFailed: Bool? = nil
+    /// This Claude response reported a week without a session. Never infer
+    /// this from the subscription name or a missing field in an old export.
+    var claudeWeeklyOnly: Bool? = nil
+    var codexWeeklyOnly: Bool? = nil
+
+    /// Legacy snapshots synthesized an indistinguishable idle session.
+    /// Prefer its measured week for display until the next successful poll.
+    func restoredForDisplay(vendor: VendorID) -> Self {
+        guard vendor == "claude", primary.kind == .fiveHour, primary.reported == nil,
+              primary.usedFraction == 0, primary.resetAt == nil,
+              primary.usedTokens == nil, primary.limitTokens == nil,
+              let week = secondary, week.kind == .weekly, week.isReported else { return self }
+        var copy = self
+        copy.primary = week
+        copy.secondary = nil
+        return copy
+    }
 
     /// Window used for burn / needle.
     ///
@@ -140,7 +169,12 @@ extension UsageSnapshot {
             error: try c.decodeIfPresent(UsageError.self, forKey: .error),
             notice: try c.decodeIfPresent(String.self, forKey: .notice),
             retryAt: try c.decodeIfPresent(Date.self, forKey: .retryAt),
-            resetCreditsAvailable: try c.decodeIfPresent(Int.self, forKey: .resetCreditsAvailable)
+            resetCreditsAvailable: try c.decodeIfPresent(Int.self, forKey: .resetCreditsAvailable),
+            resetPasses: try c.decodeIfPresent([ResetPass].self, forKey: .resetPasses),
+            ordinaryUsageAllowed: try c.decodeIfPresent(Bool.self, forKey: .ordinaryUsageAllowed),
+            monthlyLookupFailed: try c.decodeIfPresent(Bool.self, forKey: .monthlyLookupFailed),
+            claudeWeeklyOnly: try c.decodeIfPresent(Bool.self, forKey: .claudeWeeklyOnly),
+            codexWeeklyOnly: try c.decodeIfPresent(Bool.self, forKey: .codexWeeklyOnly)
         )
     }
 }

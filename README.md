@@ -21,6 +21,15 @@ macOS 노치·메뉴바 아일랜드 — **여러 벤더·여러 계정** AI 사
 
 ## English
 
+### Dashboard and forecasts
+
+Build with `bash build.sh --dashboard` and open `build-dashboard/DashIslandDashboard.app`. When Dash Island is running, the launcher opens its dashboard and exits. Press ⌘R to refresh limits for the filtered accounts, subject to provider cooldowns. When Dash Island is closed, the standalone dashboard reads saved usage and history without starting provider sessions.
+
+**My accounts** reads Claude, Codex, Grok and Antigravity quotas from the running Dash Island app’s local status report every 15 seconds. Manage connections in the main island. **Example** works offline. Pick a limit. Dash Island estimates usage from recent local readings and marks the forecast with a dashed line. The chart never sends requests or switches accounts. The main app also opens the overview from Preferences.
+
+Drag a gauge to a group or use **Organize accounts** to move several at once. Pick a period or model on the dashboard to see the next resets and track expiring passes. Group usage is weighted by reported limits or published Claude session ratios for unambiguous tiers. The optional Codex Reset alert reads the public tracker every 15 minutes. It never changes individual quotas.
+
+
 ### Requirements
 
 | | |
@@ -155,6 +164,10 @@ Credentials stay in `~/Library/Application Support/DashIsland/accounts/` (folder
 
 ### Tests
 
+With the app running, use `python3 scripts/measure-resources.py --seconds 60` to measure CPU and combined physical footprint once per second. Short spikes can fall between samples. Compare the same account filters and time range.
+
+To compare repeated opens and closes, run `bash scripts/check-memory-cycles.sh 100 > cycles.csv`. Two isolated processes render the dashboard with alternating account and group charts and the notch with 20 sample accounts. Each records physical memory after opening, after closing and three seconds after the last close. The peak column covers the process lifetime. This accelerated check does not measure background polling.
+
 ```bash
 ./scripts/run-tests.sh
 # Native rendering + drag regression (briefly opens an isolated fake-widget window).
@@ -192,6 +205,15 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 <a id="한국어"></a>
 
 ## 한국어
+
+### 계기판과 사용량 예측
+
+`bash build.sh --dashboard`로 빌드한 `build-dashboard/DashIslandDashboard.app`을 연다. Dash Island가 실행 중이면 실행기가 기존 앱의 계기판을 열고 종료한다. ⌘R을 누르면 필터에 맞는 계정 중 서비스별 대기 시간이 지난 계정의 한도를 다시 조회한다. Dash Island가 꺼져 있으면 계기판은 서비스에 로그인하지 않고 저장된 사용량과 추이를 보여 준다.
+
+**내 계정**은 기본 앱이 저장한 Claude, Codex, Grok, Antigravity 사용량을 15초마다 읽는다. 연결은 기본 앱의 노치에서 관리한다. **예시**는 로그인 없이 사용할 수 있다. 한도를 선택하면 최근 기록에서 사용 속도를 구하고 20분, 90분, 180분 뒤의 사용량을 예측한다. 그래프는 서비스에 요청을 보내거나 계정을 바꾸지 않는다. 기본 앱에서도 환경설정의 **전체 사용량**을 누르면 같은 창이 열린다.
+
+계기판에서 계정을 그룹으로 끌어 옮긴다. **계정 정리**에서 여러 계정을 한 번에 옮길 수 있다. 기간이나 모델을 고르면 계정별 초기화 순서와 초기화권 만료일을 볼 수 있다. 그룹 사용률은 서비스가 알려 준 한도 크기나 Claude가 공개한 5시간 한도 비율로 계산한다. **Codex Reset** 알림을 켜면 15분마다 공개 사이트를 조회한다. [검증 방법과 제한 사항](docs/notes/work-planner-preview.md)을 참고한다.
+
 
 ### 요구 사항
 
@@ -322,6 +344,10 @@ Dash Island는 텔레메트리를 보내지 않고, 자체 서버도 없습니�
 `~/Library/Application Support/DashIsland/status.json`에는 island가 보여 주는 값이 기록됩니다. sketchybar, tmux, Raycast 같은 스크립트가 이 파일을 읽을 수 있습니다. 갱신할 때마다 다시 쓰고, 권한은 소유자 전용(0600)입니다. 계정 ID(8자), 라벨, 벤더, 상태, 창별 사용률, 리셋 시각, 갱신 여부만 담고, 토큰은 담지 않습니다.
 
 ### 테스트
+
+앱을 실행한 상태에서 `python3 scripts/measure-resources.py --seconds 60`으로 평균 CPU 사용률과 노치, 계기판의 물리 메모리 합계를 측정한다. 메모리는 1초마다 측정하므로 짧은 순간의 최댓값을 놓칠 수 있다. 두 버전을 비교할 때는 계정 필터와 조회 기간을 같게 맞춘다.
+
+`bash scripts/check-memory-cycles.sh 100 > cycles.csv`를 실행하면 대시보드와 노치를 각각 100번 열고 닫는다. 대시보드에서는 계정별 차트와 그룹별 차트를 번갈아 표시한다. 노치에는 예시 계정 20개를 표시한다. 두 화면은 별도 프로세스에서 실행한다. 각 프로세스는 화면을 열 때와 닫을 때, 마지막으로 닫고 3초가 지났을 때 물리 메모리를 기록한다. 최댓값은 각 프로세스를 시작한 뒤부터 측정한다. 이 검사는 백그라운드에서 사용량을 조회할 때의 메모리를 측정하지 않는다.
 
 ```bash
 ./scripts/run-tests.sh

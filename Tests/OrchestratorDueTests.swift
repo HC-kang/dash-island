@@ -5,6 +5,21 @@ enum OrchestratorDueSuite {
         print("UsageOrchestrator.due")
         var failures = 0
 
+        failures += check("dashboard polls only the visible vendor/account pairs and keeps fresh accounts idle") {
+            let now = Date()
+            let a = Account(id: UUID(), vendorID: "codex", label: "A", credentialRef: "", sortIndex: 0, createdAt: now)
+            let b = Account(id: UUID(), vendorID: "claude", label: "A", credentialRef: "", sortIndex: 1, createdAt: now)
+            let scope: Set<String> = ["codex/" + a.id.short, "grok/" + b.id.short]
+            func targets(_ elapsed: Double, manual: Bool, accounts: [Account]) -> Set<AccountID> {
+                UsageOrchestrator.dashboardTargets(accounts, scope: scope, attempts: [a.id: now.addingTimeInterval(-elapsed)],
+                                                   now: now, manual: manual)
+            }
+            try assertTrue(targets(269, manual: false, accounts: [a,b]).isEmpty)
+            try assertEqual(targets(270, manual: false, accounts: [a,b]), [a.id])
+            try assertEqual(targets(0, manual: true, accounts: [a,b]), [a.id])
+            try assertTrue(targets(600, manual: true, accounts: [a,a,b]).isEmpty)
+            try assertTrue(UsageOrchestrator.dashboardTargets([a,b], scope: [], attempts: [:], now: now, manual: true).isEmpty)
+        }
         failures += check("usage soft vs hard failure kinds") {
             try assertEqual(
                 UsageSnapshotMerge.failureKind(.rateLimited(retryAfter: nil)),
@@ -305,7 +320,7 @@ enum OrchestratorDueSuite {
             )
             try assertEqual(
                 UsageOrchestrator.rateLimitWait(streak: 10, retryAfter: nil, now: now),
-                4 * 3600,
+                6 * 3600,
                 accuracy: 0.001
             )
             // A first 429 that names its own window is taken at face value, even

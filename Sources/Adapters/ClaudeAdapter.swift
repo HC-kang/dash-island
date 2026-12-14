@@ -601,12 +601,13 @@ struct ClaudeAdapter: VendorAdapter {
     /// Success detail only; the orchestrator logs every failure once, at warn.
     private static func logUsage(_ snap: UsageSnapshot, ref: CredentialRef) -> UsageSnapshot {
         if snap.error == nil {
-            let p = Int((snap.primary.usedFraction * 100).rounded())
-            let w = Int(((snap.secondary?.usedFraction ?? 0) * 100).rounded())
+            let common = snap.ownWindows.filter(\.isReported).map {
+                $0.kind.shortLabel + "=" + String(IslandGlance.percent($0.usedFraction)) + "%"
+            }.joined(separator: " ")
             let t = snap.tertiary.map { Int(($0.usedFraction * 100).rounded()) }
             let tLabel = snap.tertiary?.displayLabel ?? "-"
             let extraN = snap.extras.count
-            Log.fetch.debug("usage vendor=claude outcome=ok ref=\(String(ref.prefix(8))) 5h=\(p)% wk=\(w)% tert=\(tLabel) \(t ?? -1)% extras=\(extraN)")
+            Log.fetch.debug("usage vendor=claude outcome=ok ref=\(String(ref.prefix(8))) \(common) tert=\(tLabel) \(t ?? -1)% extras=\(extraN)")
         }
         return snap
     }
@@ -1349,12 +1350,25 @@ struct ClaudeAdapter: VendorAdapter {
         }
         // JSON null / no reading is "not reported", never a real 0% (a null
         // `seven_day` used to paint a 0% week and overwrite last-good).
-        let fiveHour = parseWindow(obj["five_hour"], kind: .fiveHour)
-        let secondary = parseWindow(obj["seven_day"], kind: .weekly)
-        var primary = fiveHour ?? WindowUsage(usedFraction: 0, kind: .fiveHour)
-        // No 5h beside a live week is an idle 5h window: keep 0%. No window at
-        // all is a placeholder that never replaces real rings.
-        if fiveHour == nil, secondary == nil { primary.reported = false }
+        // A numeric zero is a real reading. Null is not. Some responses
+        // also carry the session in limits[] instead of the legacy field.
+        let sessions = (obj["limits"] as? [[String: Any]] ?? []).filter { $0["kind"] as? String == "session" }
+        var fiveHour = parseWindow(obj["five_hour"], kind: .fiveHour)
+        if fiveHour == nil, sessions.count == 1 {
+            var session = sessions[0]
+            if session["utilization"] == nil { session["utilization"] = session["percent"] }
+            fiveHour = parseWindow(session, kind: .fiveHour)
+        }
+        let week = parseWindow(obj["seven_day"], kind: .weekly)
+        // Mark real zeros so a future restore can distinguish them from
+        // synthetic zero placeholders persisted by earlier versions.
+        if fiveHour?.usedFraction == 0 { fiveHour?.reported = true }
+        var primary = fiveHour ?? week ?? WindowUsage(usedFraction: 0, kind: .fiveHour)
+        if fiveHour == nil, week == nil { primary.reported = false }
+        let secondary = fiveHour == nil ? nil : week
+        // Malformed session fields must not authorize a weekly-only work plan.
+        let weeklyOnly = week != nil && sessions.isEmpty &&
+            (obj["five_hour"] == nil || obj["five_hour"] is NSNull)
         let scoped = parseScopedLimitExtras(obj["limits"])
         let tertiary = UsageRingLayout.preferredTertiary(from: scoped)
         let extras = UsageRingLayout.remainingExtras(extras: scoped, tertiary: tertiary)
@@ -1365,7 +1379,9 @@ struct ClaudeAdapter: VendorAdapter {
             extras: extras,
             plan: plan,
             fetchedAt: fetchedAt,
-            error: nil
+            error: nil,
+            resetPasses: parsePasses(obj["cedar_ember"]),
+            claudeWeeklyOnly: weeklyOnly ? true : nil
         )
     }
 

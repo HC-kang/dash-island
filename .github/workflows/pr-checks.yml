@@ -30,3 +30,11 @@ jobs:
           kill -0 "$pid"  # still running
           kill "$pid"
           grep -q '\[app\] launch' "$home/Library/Application Support/DashIsland/logs/dashisland.log"
+      - name: Check preview policy, response ordering and native views
+        run: bash scripts/check-preview.sh
+      - name: Build isolated preview and verify bundle integrity
+        run: |
+          bash build.sh --preview
+          bash scripts/verify-preview.sh
+      - name: Launch preview with an empty home
+        run: bash scripts/smoke-preview.sh

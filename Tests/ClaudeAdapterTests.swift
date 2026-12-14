@@ -75,13 +75,42 @@ enum ClaudeAdapterSuite {
             let noNumber = #"{"five_hour":{"utilization":12},"seven_day":{"resets_at":null}}"#
             try assertTrue(ClaudeAdapter.parseUsageResponse(data: Data(noNumber.utf8), plan: nil).secondary == nil)
         }
-        failures += check("idle 5h window next to a real week reads 0% (reported)") {
-            // Ambiguous on purpose: a null five_hour beside a live week is an idle window.
-            let json = #"{"five_hour":null,"seven_day":{"utilization":30}}"#
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
-            try assertTrue(snap.primary.isReported)
-            try assertEqual(snap.primary.usedFraction, 0, accuracy: 0.0001)
-            try assertEqual(snap.secondary?.usedFraction ?? -1, 0.30, accuracy: 0.0001)
+        failures += check("null or absent Claude session promotes weekly and keeps Fable separate") {
+            for session in ["", #""five_hour":null,"#] {
+                let json = """
+                {\(session)"seven_day":{"utilization":10,"resets_at":1800500000},
+                 "limits":[{"kind":"weekly_scoped","percent":1,"scope":{"model":{"display_name":"Fable"}}}]}
+                """
+                let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: "Max")
+                try assertTrue(snap.claudeWeeklyOnly == true && snap.secondary == nil)
+                try assertEqual(snap.primary.kind, .weekly)
+                try assertEqual(snap.primary.usedFraction, 0.10, accuracy: 0.0001)
+                try assertEqual(snap.preferredBurnWindow, snap.primary)
+                try assertEqual(snap.modelWindows.map(\.displayLabel), ["Fable"])
+                try assertEqual(UsageOrchestrator.hoverWindows(snapshot: snap, mode: .used).map(\.label), ["wk", "Fable"])
+                let data = try JSONEncoder().encode(snap)
+                try assertEqual(try JSONDecoder().decode(UsageSnapshot.self, from: data), snap)
+            }
+        }
+        failures += check("reported zero stays a session regardless of plan and after cache restore") {
+            for session in [#""five_hour":{"utilization":0}"#, #""limits":[{"kind":"session","percent":0}]"#] {
+                let json = "{\(session),\"seven_day\":{\"utilization\":30}}"
+                let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: "Max")
+                try assertTrue(snap.primary.isReported && snap.claudeWeeklyOnly != true)
+                try assertEqual(snap.primary.kind, .fiveHour)
+                try assertEqual(snap.primary.usedFraction, 0, accuracy: 0.0001)
+                try assertEqual(snap.restoredForDisplay(vendor: "claude"), snap)
+                var legacy = snap
+                legacy.primary.reported = nil
+                try assertEqual(legacy.restoredForDisplay(vendor: "claude").primary.kind, .weekly)
+                try assertEqual(legacy.restoredForDisplay(vendor: "codex"), legacy)
+            }
+        }
+        failures += check("malformed Claude session never authorizes a weekly-only plan") {
+            let json = #"{"five_hour":{"resets_at":1800000001},"seven_day":{"utilization":30}}"#
+            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: "Max")
+            try assertEqual(snap.primary.kind, .weekly)
+            try assertTrue(snap.claudeWeeklyOnly != true)
         }
         failures += check("invalid JSON → parse error") {
             let snap = ClaudeAdapter.parseUsageResponse(data: Data("not-json".utf8), plan: nil)

@@ -196,6 +196,14 @@ struct WidgetViewModel: Identifiable, Equatable, Sendable {
     /// Credentials were rejected; the caption becomes a "Sign in ›" action.
     var needsReauth: Bool = false
 
+    var workHistory = WorkHistory()
+    var latestFailed = false
+    var restoredReading = false
+    var identityMismatch = false
+    var staleAtBuild = false
+    var recentCallAt: Date? = nil
+    var lastIncreaseAt: Date? = nil
+
     /// Flat strings for accessibility / demos.
     var hoverLines: [String] {
         var lines: [String] = []

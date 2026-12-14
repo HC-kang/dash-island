@@ -21,12 +21,16 @@ final class QuotaHistoryStore: ObservableObject {
         return loaded
     }
 
-    /// Record the account's own windows (not model-scoped extras) from a clean poll.
+    /// Only persist unambiguous measured windows, never cached or placeholder values.
     func record(accountID: AccountID, snapshot: UsageSnapshot, at: Date) {
         var h = history(for: accountID)
-        for window in [snapshot.primary, snapshot.secondary].compactMap({ $0 }) where window.isReported {
-            h.record(window: window.displayLabel, used: window.usedFraction, at: at)
+        let windows = snapshot.allWindows.filter(\.isReported)
+        for window in windows.prefix(6) where window.cached != true && window.accessBlocked != true &&
+            windows.filter({ $0.displayLabel == window.displayLabel }).count == 1 {
+            h.record(window: window.displayLabel, used: window.usedFraction, at: at, resetAt: window.resetAt)
         }
+        h.samples = h.samples.mapValues { $0.filter { $0.at >= at.addingTimeInterval(-QuotaHistory.retention) } }
+            .filter { !$0.value.isEmpty }
         byAccount[accountID] = h
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,

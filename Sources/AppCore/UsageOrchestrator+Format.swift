@@ -37,6 +37,7 @@ extension UsageOrchestrator {
         case .network(let message):
             return message.isEmpty ? String(localized: "network error") : message
         case .parse(let message):
+            if message == CodexAppServer.mismatch { return CodexAppServer.Failure.identity.localizedDescription }
             return message.isEmpty ? String(localized: "parse error") : message
         case .unavailable:
             // One classification (UnavailableReason) for severity and copy (core-10).
@@ -113,6 +114,7 @@ extension UsageOrchestrator {
                 ? String(localized: "Network error — will retry on next poll. Last-good rings stay if present.")
                 : message
         case .parse(let message):
+            if message == CodexAppServer.mismatch { return CodexAppServer.Failure.identity.localizedDescription }
             return message.isEmpty ? String(localized: "Could not parse vendor response.") : message
         case .unavailable(let message):
             switch error.unavailableReason ?? .temporary {
@@ -238,7 +240,7 @@ extension UsageOrchestrator {
             usage = "\(formatTokens(used)) / \(formatTokens(limit))"
         } else {
             let fraction = displayFraction(used: window.usedFraction, mode: mode)
-            let pct = Int((fraction * 100).rounded())
+            let pct = IslandGlance.percent(fraction)
             usage = "\(pct)%"
         }
         return HoverWindowLine(label: label, usage: usage, resetAt: window.resetAt)

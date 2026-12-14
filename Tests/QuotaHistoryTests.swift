@@ -12,10 +12,12 @@ enum QuotaHistorySuite {
             h.record(window: "5h", used: 0.20, at: t0.addingTimeInterval(16 * 60))
             try assertEqual(h.samples["5h"]?.map(\.used), [0.12, 0.20])
         }
-        f += check("drops samples older than 8 days") {
+        f += check("keeps 30 days and drops samples older than 31 days") {
             var h = QuotaHistory()
             h.record(window: "wk", used: 0.5, at: t0)
-            h.record(window: "wk", used: 0.6, at: t0.addingTimeInterval(9 * 86_400))
+            h.record(window: "wk", used: 0.6, at: t0.addingTimeInterval(30 * 86_400))
+            try assertEqual(h.samples["wk"]?.count, 2)
+            h.record(window: "wk", used: 0.7, at: t0.addingTimeInterval(62 * 86_400))
             try assertEqual(h.samples["wk"]?.count, 1)
         }
         f += check("series returns the last 7 days in time order") {
@@ -42,6 +44,15 @@ enum QuotaHistorySuite {
             // 45 minutes from both neighbours: beyond the 30-minute tolerance.
             try assertTrue(QuotaHistory.nearest(samples, to: t0.addingTimeInterval(900 + 2700)) == nil)
             try assertTrue(QuotaHistory.nearest([], to: t0) == nil)
+        }
+        f += check("bucket updates keep the actual time and split on an early reset") {
+            var h = QuotaHistory()
+            let reset = t0.addingTimeInterval(500)
+            h.record(window: "wk", used: 0.5, at: t0, resetAt: reset)
+            h.record(window: "wk", used: 0.6, at: t0.addingTimeInterval(100), resetAt: reset)
+            h.record(window: "wk", used: 0.1, at: t0.addingTimeInterval(200), resetAt: reset)
+            try assertEqual(h.samples["wk"]?.count, 2)
+            try assertEqual(h.samples["wk"]?.first?.at, t0.addingTimeInterval(100))
         }
         return f
     }

@@ -26,10 +26,18 @@ final class LimitResetCenter: ObservableObject {
     /// Request id of an attempt whose outcome is unknown.
     /// ponytail: memory only; an app quit loses it. Persist if that bites.
     private var pendingRequestID: [AccountID: String] = [:]
-    private static let reloadGap: TimeInterval = 60
+    private nonisolated static let reloadGap: TimeInterval = 60
 
     nonisolated static func resetter(for vendorID: VendorID) -> (any LimitResetting)? {
         VendorRegistry.adapter(for: vendorID) as? any LimitResetting
+    }
+
+    /// Reuse only recent, settled lookups. Never fetch or redeem from the dashboard.
+    func dashboardPasses(_ id: AccountID, now: Date) -> [ResetPass]? {
+        guard case .ready(let offer) = offers[id], let at = loadedAt[id],
+              (0...WorkForecast.maxAge).contains(now.timeIntervalSince(at)),
+              !inFlight.contains(id), pendingRequestID[id] == nil else { return nil }
+        return offer.passes
     }
 
     /// Loads the offer unless one is younger than `maxAge` (default a minute:
@@ -39,7 +47,8 @@ final class LimitResetCenter: ObservableObject {
         let id = account.id
         if !force, let at = loadedAt[id], Date().timeIntervalSince(at) < maxAge { return }
         loadedAt[id] = Date()
-        if offers[id] == nil { offers[id] = .loading }
+        offers[id] = .loading
+
         Task {
             let result = await resetter.limitResetOffer(account.credentialRef)
             switch result {
@@ -55,8 +64,11 @@ final class LimitResetCenter: ObservableObject {
 
     /// Spends one credit. The caller has already asked the user to confirm.
     func use(_ account: Account, offer: LimitResetOffer) {
-        guard let resetter = Self.resetter(for: account.vendorID), !inFlight.contains(account.id) else { return }
         let id = account.id
+        guard let resetter = Self.resetter(for: account.vendorID), !inFlight.contains(id) else {
+            Log.accounts.warn("reset use account=\(id.short) skipped in_flight=\(inFlight.contains(id))")
+            return
+        }
         let requestID = pendingRequestID[id] ?? UUID().uuidString
         pendingRequestID[id] = requestID
         inFlight.insert(id)

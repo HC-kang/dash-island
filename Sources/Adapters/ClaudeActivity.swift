@@ -20,25 +20,26 @@ enum ClaudeActivity {
     ///
     /// Ratio mapping (window-even 5h cruise is ~2% of limit per 5 min):
     /// ~25k weighted tokens / 3 min ≈ cruise (1.0); scales up to 3.
-    static func liveBurnRatio(
+    static func liveBurn(
         window: TimeInterval = defaultWindow,
         now: Date = Date(),
         configDir: URL? = nil,
-        cache: LogCache = LogCache()
-    ) -> Double {
-        let tokens = recentWeightedTokens(window: window, now: now, configDir: configDir, cache: cache)
-        guard tokens > 0 else { return 0 }
+        cache: LogCache = LogCache(),
+        since: Date = .distantPast
+    ) -> (ratio: Double, lastCall: Date?) {
+        let signal = recentSignal(window: window, now: now, configDir: configDir, cache: cache, since: since)
+        guard signal.tokens > 0 else { return (0, nil) }
         // Tuned so a normal assistant turn with a few k new tokens moves the needle,
         // while a heavy burst pegs toward redline.
         let cruiseTokens = 25_000.0 * (window / 180.0)
-        let ratio = Double(tokens) / cruiseTokens
-        return min(3, max(0, ratio))
+        let ratio = Double(signal.tokens) / cruiseTokens
+        return (min(3, max(0, ratio)), signal.lastCall)
     }
 
     /// Whether the last signal used managed-folder logs (vs host-wide fallback).
     static func usedScopedLogs(configDir: URL?, window: TimeInterval = defaultWindow, now: Date = Date()) -> Bool {
         guard let configDir else { return false }
-        return recentWeightedTokens(window: window, now: now, roots: projectRoots(for: configDir), cache: LogCache()) > 0
+        return recentSignal(window: window, now: now, roots: projectRoots(for: configDir), cache: LogCache()).tokens > 0
     }
 
     static func recentWeightedTokens(
@@ -48,21 +49,38 @@ enum ClaudeActivity {
         hostHome: URL = FileManager.default.homeDirectoryForCurrentUser,
         cache: LogCache = LogCache()
     ) -> Int {
+        recentSignal(window: window, now: now, configDir: configDir, hostHome: hostHome, cache: cache).tokens
+    }
+
+    struct Signal {
+        var tokens = 0
+        var lastCall: Date?
+        mutating func add(_ amount: Int, at date: Date) {
+            guard amount > 0 else { return }
+            tokens += amount
+            lastCall = max(lastCall ?? date, date)
+        }
+    }
+
+    static func recentSignal(
+        window: TimeInterval = defaultWindow, now: Date, configDir: URL?,
+        hostHome: URL = FileManager.default.homeDirectoryForCurrentUser, cache: LogCache, since: Date = .distantPast
+    ) -> Signal {
         if let configDir {
-            let scoped = recentWeightedTokens(
+            let scoped = recentSignal(
                 window: window,
                 now: now,
                 roots: projectRoots(for: configDir),
-                cache: cache
+                cache: cache, since: since
             )
-            if scoped > 0 { return scoped }
+            if scoped.tokens > 0 { return scoped }
             // Host logs belong to the host login only — never lift every account's needle.
             guard let id = AccountUsageReader.identity(provider: "claude", home: configDir),
                   id == AccountUsageReader.identity(provider: "claude", home: hostHome)
-            else { return 0 }
+            else { return Signal() }
         }
         // Host-wide fallback (user's normal `claude` without CLAUDE_CONFIG_DIR).
-        return recentWeightedTokens(window: window, now: now, roots: hostProjectRoots(home: hostHome), cache: cache)
+        return recentSignal(window: window, now: now, roots: hostProjectRoots(home: hostHome), cache: cache, since: since)
     }
 
     /// Per-file read position plus the recent events already parsed from it.
@@ -85,7 +103,16 @@ enum ClaudeActivity {
         private var entries: [String: Entry] = [:]
         private var readCount = 0
 
-        init() {}
+        private let discovery: ClaudeLogDiscovery?
+
+        init(discovery: ClaudeLogDiscovery? = nil) {
+            self.discovery = discovery
+        }
+
+        func recentFiles(in root: URL, modifiedSince oldest: Date, now: Date) -> [URL] {
+            discovery?.files(in: root, modifiedSince: oldest, now: now)
+                ?? ClaudeLogDiscovery.scan(root.path, modifiedSince: oldest).files
+        }
 
         /// Total bytes read from disk so far. For tests.
         var bytesRead: Int {
@@ -93,20 +120,19 @@ enum ClaudeActivity {
             return readCount
         }
 
-        func forget(_ url: URL) {
-            lock.lock(); defer { lock.unlock() }
-            entries[url.path] = nil
-        }
-
         /// Drop files not seen since `date` (deleted or moved while warm).
         func evict(unseenSince date: Date) {
+            discovery?.evict(unseenSince: date)
             lock.lock(); defer { lock.unlock() }
             entries = entries.filter { $0.value.lastSeen >= date }
         }
 
-        func weightedTokens(in url: URL, since cutoff: Date, now: Date) -> Int {
+        func collect(in url: URL, after cutoff: Date, since: Date, now: Date, into signal: inout Signal) {
             var st = stat()
-            guard stat(url.path, &st) == 0 else { return 0 }
+            // A cached name may have been replaced between samples.
+            guard lstat(url.path, &st) == 0, st.st_mode & S_IFMT == S_IFREG,
+                  Double(st.st_mtimespec.tv_sec) + Double(st.st_mtimespec.tv_nsec) / 1e9 >= cutoff.timeIntervalSince1970 - 3600
+            else { return }
             let inode = UInt64(st.st_ino)
             let size = UInt64(max(0, st.st_size))
 
@@ -134,45 +160,37 @@ enum ClaudeActivity {
             entry.events.removeAll { $0.at < keepFrom }
             entry.lastSeen = now
             entries[url.path] = entry
-            return entry.events.reduce(0) { $1.at >= cutoff ? $0 + $1.weight : $0 }
+            for event in entry.events where event.at > cutoff && event.at >= since && event.at <= now {
+                signal.add(event.weight, at: event.at)
+            }
         }
 
         private static func read(url: URL, from offset: UInt64) -> Data? {
             guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
             defer { try? handle.close() }
-            try? handle.seek(toOffset: offset)
-            return try? handle.readToEnd()
+            do {
+                try handle.seek(toOffset: offset)
+                return try handle.read(upToCount: Int(maxTailBytes))
+            } catch { return nil }
         }
     }
 
     // MARK: - Internals
 
-    private static func recentWeightedTokens(
+    private static func recentSignal(
         window: TimeInterval,
         now: Date,
         roots: [URL],
-        cache: LogCache
-    ) -> Int {
+        cache: LogCache, since: Date = .distantPast
+    ) -> Signal {
         let cutoff = now.addingTimeInterval(-window)
-        var total = 0
-        let fm = FileManager.default
+        var total = Signal()
         for root in roots {
-            guard let enumerator = fm.enumerator(
-                at: root,
-                includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
-                options: [.skipsHiddenFiles]
-            ) else { continue }
-
-            while let item = enumerator.nextObject() as? URL {
-                guard item.pathExtension == "jsonl" else { continue }
-                let vals = try? item.resourceValues(forKeys: [.contentModificationDateKey, .isRegularFileKey])
-                guard vals?.isRegularFile == true else { continue }
-                // Skip cold files (no writes in lookback + 1h slack).
-                if let m = vals?.contentModificationDate, m < cutoff.addingTimeInterval(-3600) {
-                    cache.forget(item)
-                    continue
+            let files = cache.recentFiles(in: root, modifiedSince: cutoff.addingTimeInterval(-3600), now: now)
+            for item in files {
+                autoreleasepool {
+                    cache.collect(in: item, after: cutoff, since: since, now: now, into: &total)
                 }
-                total += cache.weightedTokens(in: item, since: cutoff, now: now)
             }
         }
         return total

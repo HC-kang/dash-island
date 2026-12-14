@@ -490,6 +490,7 @@ struct GrokAdapter: VendorAdapter {
     private struct MonthlyEntry: Sendable {
         let at: Date
         let window: WindowUsage?
+        let failed: Bool
     }
 
     /// Thrift cache, one entry per account. Two accounts fetch in parallel,
@@ -525,10 +526,11 @@ struct GrokAdapter: VendorAdapter {
                 let monthly = await fetchMonthlyThrottled(session: session, cacheKey: cacheKey, now: fetchedAt)
                 return UsageSnapshot(
                     primary: weekly,
-                    secondary: monthly,
+                    secondary: monthly.window,
                     plan: plan,
                     fetchedAt: fetchedAt,
-                    error: nil
+                    error: nil,
+                    monthlyLookupFailed: monthly.failed
                 )
             }
 
@@ -559,27 +561,31 @@ struct GrokAdapter: VendorAdapter {
         session: GrokSession,
         cacheKey: String,
         now: Date
-    ) async -> WindowUsage? {
+    ) async -> (window: WindowUsage?, failed: Bool) {
         let cached = monthlyCache.withLock { $0[cacheKey] }
+        var prior = cached?.window
+        prior?.cached = true
         if let cached, now.timeIntervalSince(cached.at) < monthlyFetchMinInterval {
-            return cached.window
+            return (prior, cached.failed)
         }
-
-        let monthlyResult = await fetchBilling(url: defaultBillingURL, session: session)
-        let window: WindowUsage?
-        if case .data(let monthlyData) = monthlyResult {
-            let monthlyRoot = (try? JSONSerialization.jsonObject(with: monthlyData) as? [String: Any]) ?? [:]
-            let monthlyConfig = resolveBillingConfig(monthlyRoot) ?? monthlyRoot
-            window = mapMonthlyUsage(monthlyConfig)
-        } else {
-            window = cached?.window
+        let response = await fetchBilling(url: defaultBillingURL, session: session)
+        if case .data(let data) = response,
+           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let config = resolveBillingConfig(root) {
+            let window = mapMonthlyUsage(config)
+            // A valid weekly-only plan need not have a monthly limit. A
+            // malformed limit or failed request cannot establish that absence.
+            if window != nil || config["monthlyLimit"] == nil || moneyVal(config["monthlyLimit"]) == 0 {
+                storeMonthlyCache(key: cacheKey, window: window, at: now)
+                return (window, false)
+            }
         }
-        storeMonthlyCache(key: cacheKey, window: window, at: now)
-        return window
+        storeMonthlyCache(key: cacheKey, window: prior, at: now, failed: true)
+        return (prior, true)
     }
 
-    private static func storeMonthlyCache(key: String, window: WindowUsage?, at: Date) {
-        monthlyCache.withLock { $0[key] = MonthlyEntry(at: at, window: window) }
+    private static func storeMonthlyCache(key: String, window: WindowUsage?, at: Date, failed: Bool = false) {
+        monthlyCache.withLock { $0[key] = MonthlyEntry(at: at, window: window, failed: failed) }
     }
 
     private enum BillingFetch {

@@ -1,0 +1,404 @@
+import Foundation
+
+enum DashboardSuite {
+    @MainActor static func run() -> Int {
+        var failures = 0
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let sample = UsageOverview.examples(at: now)
+        let book = DashboardBook.demo(sample)
+        let anchor = sample.accounts[0]
+        let peer = sample.accounts[1]
+
+        func plan(_ data: StatusExport = sample, _ settings: DashboardBook = book, _ period: String = "wk") -> DashboardPlan {
+            DashboardPlan(book: settings, export: data, anchor: data.accounts[0], label: period, now: now)
+        }
+
+        failures += check("job fit beats a nearer reset, risk on either window rejects an account") {
+            var x = sample
+            x.accounts[1].windows[1].usedPercent = 99
+            var history = [String: QuotaHistory]()
+            for account in x.accounts.prefix(2) {
+                var log = QuotaHistory()
+                for w in account.windows {
+                    log.samples[w.label] = [2,1,0].map { n in
+                        .init(at: now.addingTimeInterval(-300 * Double(n)), used: Double(w.usedPercent - n)/100, resetAt: w.resetAt)
+                    }
+                }
+                history[account.dashboardID] = log
+            }
+            func task(_ minutes: Int) -> DashboardPlan {
+                DashboardPlan(book: book, export: x, anchor: anchor, label: "wk", now: now, minutes: minutes, history: history)
+            }
+            let p = task(90)
+            try assertEqual(p.recommendation?.id, anchor.id)
+            if case .likely(let label, _) = p.recommendation?.fit {
+                try assertEqual(label, "5h")
+            } else { try assertTrue(false) }
+            try assertEqual(p.entries.last?.id, peer.id)
+            guard case .interruption("wk", let at) = p.entries.last?.fit else { try assertTrue(false); return }
+            try assertEqual(at.timeIntervalSince(now), 300, accuracy: 1)
+            try assertTrue(task(180).recommendation == nil)
+            try assertTrue(plan(x).recommendation == nil)
+            x.accounts[0].accessDenied = true
+            try assertTrue(task(20).recommendation == nil)
+        }
+        failures += check("subscription review requires observed reset, excludes gaps and early resets") {
+            let a = SubscriptionReview.example(0, now: now), b = SubscriptionReview.example(1, now: now)
+            try assertTrue(a.underused && !b.underused)
+            try assertEqual(SubscriptionReview.equalCapacityCount([a,b]), 1)
+            let end = now.addingTimeInterval(-300)
+            let point = QuotaHistory.Sample(at: end.addingTimeInterval(-100), used: 0.3, resetAt: end)
+            let next = QuotaHistory.Sample(at: now, used: 0, resetAt: end.addingTimeInterval(604800))
+            let gap = QuotaHistory.Sample(at: end.addingTimeInterval(-2000), used: 0.2, resetAt: end)
+            try assertTrue(SubscriptionReview(samples: [gap,next], now: now).cycles.isEmpty)
+            let high = QuotaHistory.Sample(at: end.addingTimeInterval(-800), used: 1, resetAt: end)
+            try assertTrue(SubscriptionReview(samples: [high,point,next], now: now).cycles.isEmpty)
+            let one = SubscriptionReview(samples: [point,next], now: now)
+            try assertEqual(one.cycles.count, 1)
+            try assertTrue(SubscriptionReview.equalCapacityCount([a,one]) == nil)
+        }
+        failures += check("weighted tier total and deadline use the selected period only") {
+            let p = plan()
+            try assertEqual(p.used, 55)
+            try assertEqual(p.entries.map(\.id), [peer.id, anchor.id])
+            try assertEqual(p.entries.last?.deadline, anchor.windows[1].resetAt)
+            try assertEqual(plan(sample, book, "5h").used, 67)
+            var max = sample
+            max.accounts[0].plan = "Max"
+            try assertTrue(plan(max, book, "5h").used == nil)
+            try assertTrue(plan(sample, book, "Fable").used == nil)
+        }
+        failures += check("reported counters take precedence, never mix absolute and relative units") {
+            var data = sample
+            data.accounts[0].windows[1].limit = 100
+            data.accounts[1].windows[1].limit = nil
+            try assertTrue(plan(data).used == nil)
+            data.accounts[1].windows[1].limit = 300
+            try assertEqual(plan(data).used, 73)
+            data.accounts[1].stale = true
+            try assertTrue(plan(data).used == nil)
+        }
+        failures += check("an unknown tier cannot inherit another tier's weight") {
+            var data = sample
+            data.accounts[0].plan = nil
+            data.accounts[0].windows[1].limit = nil
+            try assertTrue(plan(data).used == nil)
+            try assertTrue(StatusExport.Account.tier("sensitive-string") == nil)
+            try assertEqual(StatusExport.Account.tier("max_5x"), "Max 5x")
+        }
+        failures += check("account labels may collide but groups and vendors never mix") {
+            var data = sample
+            data.accounts[1].label = anchor.label
+            var settings = book
+            settings.profiles[peer.dashboardID]?.folder = book.folders[0].id
+            try assertEqual(plan(data, settings).entries.map(\.id), [anchor.id])
+            try assertEqual(plan(data, DashboardBook()).entries.count, 1)
+            settings.remove(book.folders[1].id)
+            try assertTrue(settings.profile(anchor).folder == nil)
+            try assertEqual(settings.profiles.count, book.profiles.count)
+        }
+        failures += check("the gauge and planner both withhold incomplete or blocked windows") {
+            for i in 0...5 {
+                var data = sample
+                switch i {
+                case 0: data.accounts[0].windows.removeFirst()
+                case 1: data.accounts[0].windows[0].resetAt = now
+                case 2: data.accounts[0].windows[1].blocked = true
+                case 3: data.accounts[0].windows[0].cached = true
+                case 4: data.accounts[0].windows.append(anchor.windows[1])
+                default: data.accounts[0].health = "error"
+                }
+                let row = data.accounts[0]
+                let state = row.dashboardState(label: "wk", current: row.current(at: now, generated: now), now: now).0
+                try assertEqual(state, .incomplete)
+                try assertEqual(plan(data).entries.last?.state, state)
+            }
+        }
+        failures += check("a missing selected model never falls back to a broader limit on refresh") {
+            var data = sample
+            data.accounts[0].windows.removeLast()
+            let label = data.accounts[0].displayPeriod("Fable")
+            try assertEqual(label, "Fable")
+            try assertEqual(plan(data, book, label).entries.last?.state, .incomplete)
+            try assertEqual(data.accounts[0].displayPeriod(""), "wk")
+        }
+        failures += check("Fable exhaustion leaves general work available and spare peers take precedence") {
+            try assertEqual(plan().entries.last?.state, .ready)
+            let f = plan(sample, book, "Fable")
+            try assertEqual(f.entries.last?.state, .full)
+            try assertEqual(f.advice(f.tickets[0]), String(localized: "Use spare capacity first"))
+        }
+        failures += check("a Fable pass cannot remove a weekly block, latest blocker wins") {
+            var data = sample
+            data.accounts[0].windows[1].usedPercent = 100
+            data.accounts[0].windows[1].resetAt = now.addingTimeInterval(500000)
+            let f = plan(data, book, "Fable")
+            try assertEqual(f.entries.last?.deadline, data.accounts[0].windows[1].resetAt)
+            try assertEqual(f.advice(f.tickets[0]), String(localized: "Other limits still block use"))
+        }
+        failures += check("daily budget and earlier narrow passes protect broader inventory") {
+            let p = plan()
+            try assertTrue(p.entries.first?.dailyPoints(at: now) == nil)
+            try assertTrue(p.entries.last?.dailyPoints(at: now) != nil)
+            var data = sample
+            data.accounts[1].windows[2].usedPercent = 100
+            let f = plan(data, book, "Fable")
+            try assertEqual(f.advice(f.tickets[1]), String(localized: "Keep this pass. Check Fable passes first."))
+        }
+        failures += check("manual inventory replaces reported stock and expires without redemption") {
+            var settings = book
+            settings.profiles[anchor.dashboardID]?.passes = [.init(scope: .all, count: 2, expiry: now)]
+            let p = plan(sample, settings)
+            try assertEqual(p.tickets.count, 1)
+            try assertEqual(p.advice(p.tickets[0]), String(localized: "Expired"))
+        }
+        failures += check("only known Claude grant scopes are used and no server ID is exported") {
+            let data = Data(#"{"cedar_ember":{"next_grant_id":"secret","at_limit":true,"grants":[{"id":"secret","clears":["fable"],"resets_left":2},{"id":"other","clears":["unexpected"],"resets_left":1}]}}"#.utf8)
+            let passes = ClaudeAdapter.parseLimitResetOffer(data)?.passes ?? []
+            try assertEqual(passes.map(\.scope), [.fable,.unknown])
+            try assertEqual(passes.map(\.unavailable), [false,true])
+            let text = String(decoding: try JSONEncoder().encode(passes), as: UTF8.self)
+            try assertTrue(!text.contains("secret"))
+        }
+        failures += check("global tracker ignores other timestamps, markup changes and future resets") {
+            func read(_ field: String, _ date: String) -> Date? {
+                GlobalResetFeed.parse(Data("<time id=\"\(field)\" datetime=\"\(date)\">".utf8), now: now)
+            }
+            try assertTrue(read("reset-since-abs", "2026-12-12T04:00:02.000Z") != nil)
+            try assertTrue(read("home-banked-signal-time", "2026-12-12T04:00:02.000Z") == nil)
+            try assertTrue(read("reset-since-abs", "2099-12-12T04:00:02Z") == nil)
+            try assertTrue(read("reset-since-abs", "invalid") == nil)
+        }
+        failures += check("private group file survives restart, stale edits and damaged data are refused") {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let url = root.appendingPathComponent("groups.json")
+            let store = DashboardStore(url: url)
+            let old = store.book
+            try store.save(book, replacing: old)
+            try assertEqual(DashboardStore(url: url).book, book)
+            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
+            try assertEqual(attrs[.posixPermissions] as? Int, 0o600)
+            try assertTrue((try? store.save(old, replacing: old)) == nil)
+            try Data("bad".utf8).write(to: url)
+            try assertTrue((try? store.save(old, replacing: book)) == nil)
+            try assertEqual(try Data(contentsOf: url), Data("bad".utf8))
+        }
+        failures += check("legacy poll delay needs matching limits and Pro Max is a display label only") {
+            try assertEqual(StatusExport.Account.tier("promax"), "Pro Max")
+            let w = anchor.windows[0]
+            var row = anchor
+            row.windows = [w]
+            let snapshot = UsageSnapshot(primary: .init(usedFraction: 0.78, resetAt: w.resetAt, kind: .fiveHour),
+                                         plan: "max", fetchedAt: now.addingTimeInterval(-2))
+            try assertTrue(DashboardReadings.matchesReport(row, snapshot: snapshot, date: now))
+            row.windows[0].resetAt = now
+            try assertTrue(!DashboardReadings.matchesReport(row, snapshot: snapshot, date: now))
+        }
+        failures += check("recent calls take precedence, increases age independently and future events stay quiet") {
+            let later = now.addingTimeInterval(30)
+            try assertEqual(DialActivity.signal(call: now, increase: later, at: now.addingTimeInterval(179)), .call)
+            try assertEqual(DialActivity.signal(call: now, increase: later, at: now.addingTimeInterval(180)), .increase)
+            try assertEqual(DialActivity.signal(call: now, increase: later, at: now.addingTimeInterval(210)), .quiet)
+            try assertEqual(DialActivity.signal(call: later, increase: later, at: now), .quiet)
+            let decoded = try UsageOverview.read(StatusExport.encode(sample))
+            try assertEqual(decoded.accounts[1].lastIncreaseAt, now)
+        }
+        failures += check("unknown planning periods never suppress recent activity or authorize a recommendation") {
+            var row = anchor
+            row.windows.removeFirst()
+            row.recentCallAt = now
+            row.burn = 1.8
+            try assertEqual(row.dashboardState(label: "wk", current: true, now: now).0, .incomplete)
+            try assertEqual(row.dialBurn(current: true, now: now), 1.8)
+            try assertEqual(row.dialBurn(current: false, now: now), 1.8)
+            try assertEqual(row.dialBurn(current: true, now: now.addingTimeInterval(180)), 0)
+            row.recentCallAt = nil
+            try assertEqual(row.dialBurn(current: false, now: now), 0)
+        }
+        failures += check("auto trend requires three distinct readings, movement and an unbroken window") {
+            let w = anchor.windows[1]
+            let points = DashboardTrend.example(w, now: now)
+            func rate(_ samples: [QuotaHistory.Sample], current: Bool = true) -> Double? {
+                DashboardTrend(samples: samples, window: w, at: now, current: current, now: now).rate
+            }
+            try assertTrue(rate(points) != nil)
+            try assertTrue(rate(points, current: false) == nil)
+            try assertTrue(rate([points[0], points[0]]) == nil)
+            try assertTrue(rate(points + [.init(at: now.addingTimeInterval(-150), used: 0.85)]) == nil)
+            try assertTrue(rate(points.map { .init(at: $0.at, used: 0.46) }) == nil)
+        }
+        failures += check("session refreshes do not invent observations or bridge resets") {
+            var session = DashboardSession()
+            var source = sample
+            for _ in 0...4 { session.update(source) }
+            try assertEqual(session.readings[anchor.dashboardID]?["wk"]?.count, 1)
+            source.accounts[0].lastSuccessAt = now.addingTimeInterval(150)
+            session.update(source)
+            try assertEqual(session.readings[anchor.dashboardID]?["wk"]?.count, 2)
+            try assertTrue(session.allowsArchive(anchor, label: "wk"))
+            source.accounts[0].windows[1].resetAt = now.addingTimeInterval(3600)
+            session.update(source)
+            try assertTrue(!session.allowsArchive(anchor, label: "wk"))
+            try assertTrue(session.allowsArchive(anchor, label: "5h"))
+            try assertEqual(session.readings[anchor.dashboardID]?["wk"]?.count, 1)
+        }
+        failures += check("legacy cache is read-only and gated on account, vendor and timestamp") {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: root) }
+            let id = UUID()
+            let account = Account(id: id, vendorID: "claude", label: "Lab", credentialRef: id.uuidString,
+                                  sortIndex: 0, createdAt: now.addingTimeInterval(-86400))
+            let folder = root.appendingPathComponent("accounts/" + id.uuidString)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try AccountsPersistence(fileURL: root.appendingPathComponent("accounts.json")).save([account])
+            let snapshot = UsageSnapshot(primary: .init(usedFraction: 0.12, kind: .fiveHour), plan: "max", fetchedAt: now)
+            try assertTrue(UsageOrchestrator.saveLastGood(snapshot, to: CredentialStore.lastGoodUsageURL(inDirectory: folder)))
+            var report = StatusExport(generatedAt: now, accounts: [peer])
+            report.accounts[0].id = id.short
+            report.accounts[0].plan = nil
+            let status = root.appendingPathComponent("status.json")
+            try StatusExport.encode(report).write(to: status)
+            try assertEqual(DashboardReadings.load(root: root)?.report.accounts[0].plan, "Max")
+            report.accounts[0].lastSuccessAt = now.addingTimeInterval(-50)
+            try StatusExport.encode(report).write(to: status)
+            try assertTrue(DashboardReadings.load(root: root)?.report.accounts[0].plan == nil)
+            report.accounts[0].lastSuccessAt = now
+            report.accounts[0].vendor = "codex"
+            let before = try StatusExport.encode(report)
+            try before.write(to: status)
+            try assertTrue(DashboardReadings.load(root: root)?.report.accounts[0].plan == nil)
+            try assertEqual(try Data(contentsOf: status), before)
+        }
+        failures += check("history crosses a reset but never projects a previous period") {
+            let w = anchor.windows[1]
+            let boundary = now.addingTimeInterval(-600)
+            let old = QuotaHistory.Sample(at: now.addingTimeInterval(-1200), used: 0.31, resetAt: boundary)
+            let new = QuotaHistory.Sample(at: now.addingTimeInterval(-300), used: 0.44, resetAt: w.resetAt)
+            let distant = QuotaHistory.Sample(at: now.addingTimeInterval(-86400), used: 0.22)
+            let graph = DashboardHistory([distant,old,new], live: [new], window: w, latest: now, now: now, range: .week)
+            try assertEqual(graph.samples.count, 4)
+            try assertEqual(graph.resets, [boundary])
+            try assertTrue(!DashboardHistory.connects(old,new))
+            try assertTrue(!DashboardHistory.connects(distant,old))
+            try assertTrue(DashboardTrend(samples: [old,new], window: w, at: now, current: true, now: now).rate == nil)
+            let short = DashboardHistory([distant,old,new], live: [], window: w, latest: now, now: now, range: .hour)
+            try assertEqual(short.samples.count, 3)
+        }
+        failures += check("legacy drops are not confirmed reset timestamps and missing hours remain blank") {
+            let before = QuotaHistory.Sample(at: now.addingTimeInterval(-86400), used: 0.8)
+            let after = QuotaHistory.Sample(at: now.addingTimeInterval(-85000), used: 0.01)
+            let graph = DashboardHistory([before,after], live: [], window: anchor.windows[1], latest: nil, now: now, range: .month)
+            try assertTrue(graph.resets.isEmpty)
+            try assertEqual(graph.drops, [after.at])
+            try assertTrue(!DashboardHistory.connects(before, after))
+            try assertTrue(DashboardHistory(graph.samples, live: [], window: anchor.windows[1], latest: nil, now: now, range: .hour).samples.isEmpty)
+        }
+        failures += check("Claude mixed periods keep weekly peers but exclude weekly-only accounts from session totals") {
+            var data = sample
+            data.accounts[0].windows.removeFirst()
+            data.accounts[0].claudeWeeklyOnly = true
+            let row = data.accounts[0]
+            try assertTrue(row.missingPair == nil)
+            try assertEqual(row.displayPeriod("5h"), "wk")
+            try assertEqual(row.displayPeriod("Fable"), "Fable")
+            try assertEqual(plan(data).used, 55)
+            try assertTrue(plan(data).entries.allSatisfy { $0.state == .ready })
+            let short = DashboardPlan(book: book, export: data, anchor: peer, label: "5h", now: now)
+            try assertEqual(short.entries.map(\.id), [peer.id])
+            try assertEqual(short.used, 12)
+            try assertEqual(row.dashboardState(label: "wk", current: false, now: now).0, .incomplete)
+            try assertEqual(row.dashboardState(label: "5h", current: true, now: now).0, .incomplete)
+        }
+        failures += check("fresh weekly exhaustion remains visible without a short quota") {
+            var row = anchor
+            row.windows.removeFirst()
+            try assertEqual(row.missingPair, "5h")
+            row.windows[0].usedPercent = 100
+            try assertEqual(row.dashboardState(label: "wk", current: true, now: now).0, .full)
+            try assertEqual(row.dashboardState(label: "wk", current: false, now: now).0, .incomplete)
+        }
+        failures += check("time budget and exhaustion stop at reset and require a current reading") {
+            let w = StatusExport.Window(label: "wk", usedPercent: 40, resetAt: now.addingTimeInterval(48 * 3600))
+            let pace = DashboardPace(window: w, rate: 10, now: now, reliable: true)
+            try assertEqual(pace.exhausts, now.addingTimeInterval(6 * 3600))
+            try assertEqual(pace.budget, 30)
+            try assertTrue(DashboardPace(window: w, rate: 1, now: now, reliable: true).exhausts == nil)
+            try assertTrue(DashboardPace(window: w, rate: 10, now: now, reliable: false).budget == nil)
+        }
+        failures += check("account bins exclude unrelated dates, preserve unknown pricing and account boundaries") {
+            let events = [0, -1800, -3500, -5000, 5000].map { offset in
+                LocalUsageEvent(id: String(offset), date: now.addingTimeInterval(Double(offset)), model: "test",
+                                tokens: .init(input: 13, cacheRead: 7), reportedDollars: offset == 0 ? nil : 1)
+            }
+            let graph = DashboardActivity(events: events, catalog: nil, now: now, range: .hour, since: now.addingTimeInterval(-2400))
+            try assertEqual(graph.total.tokens, 40)
+            try assertEqual(graph.total.usd, 1)
+            try assertTrue(graph.total.unpriced)
+            try assertEqual(graph.bins.count, 12)
+            try assertEqual(graph.bins.last?.tokens, 20)
+            var account = Account(id: UUID(), vendorID: "codex", label: "Lab", credentialRef: UUID().uuidString, sortIndex: 0, createdAt: now)
+            let digest = DashboardActivity.match(account, "test")
+            account.lastAuthenticatedAt = now.addingTimeInterval(1)
+            try assertTrue(DashboardActivity.match(account, "test") != digest)
+        }
+        failures += check("group time buckets reconcile across providers and exclude accounts outside the filter") {
+            for range in ChartRange.allCases {
+                let shared = LocalUsageEvent(id: "one", date: now.addingTimeInterval(-5), model: "unknown",
+                                             tokens: .init(input: 2, cacheRead: 7))
+                var other = shared
+                other.reportedDollars = 0.25
+                other.date = now.addingTimeInterval(-range.seconds)
+                let a = DashboardActivity(events: [shared], catalog: nil, now: now, range: range, since: .distantPast)
+                let b = DashboardActivity(events: [other], catalog: nil, now: now, range: range, since: .distantPast)
+                let group = GroupActivity(members: ["a": "claude", "b": "agy"], readings: ["a": a, "b": b, "outside": b],
+                                          at: now, range: range)
+                try assertTrue(!group.partial && group.combined.total.unpriced)
+                try assertEqual(group.reporting, 2)
+                try assertEqual(group.combined.bins.first?.usd, 0.25)
+                try assertTrue(group.combined.bins.last?.usd == nil)
+                try assertEqual(group.combined.bins.reduce(0) { $0 + $1.tokens }, 18)
+                try assertEqual(group.services["agy"]?.total.tokens, 9)
+                try assertEqual(group.combined.total.usd, 0.25)
+            }
+        }
+        failures += check("missing data, wrong periods and unknown prices do not become zero dollar totals") {
+            let old = DashboardActivity.example(now: now, range: .hour)
+            let group = GroupActivity(members: ["a":"grok", "b":"codex"], readings: ["a":old], at: now, range: .week)
+            try assertTrue(group.partial && !group.combined.total.hasData && group.combined.total.usd == nil)
+            try assertEqual(group.reporting, 0)
+            let empty = DashboardActivity(events: [], catalog: nil, now: now, range: .week, since: now)
+            let quiet = GroupActivity(members: ["a":"grok"], readings: ["a":empty], at: now, range: .week)
+            try assertTrue(!quiet.partial && quiet.reporting == 0 && quiet.combined.total.usd == nil)
+        }
+        failures += check("missing 5h permits only a conditional weekly estimate, blocked or stale readings do not") {
+            var row = anchor
+            row.windows.removeFirst()
+            try assertTrue(row.weeklyOnlyForecast(label: "wk", current: true, now: now))
+            try assertTrue(!row.weeklyOnlyForecast(label: "wk", current: false, now: now))
+            try assertTrue(!row.weeklyOnlyForecast(label: "Fable", current: true, now: now))
+            row.windows[0].blocked = true
+            try assertTrue(!row.weeklyOnlyForecast(label: "wk", current: true, now: now))
+        }
+        failures += check("reauthentication isolates live series even with the same reset") {
+            var session = DashboardSession()
+            var account = Account(id: UUID(), vendorID: "claude", label: "Lab", credentialRef: UUID().uuidString, sortIndex: 0, createdAt: now)
+            var source = sample
+            session.update(source, accounts: [anchor.dashboardID: account])
+            account.lastAuthenticatedAt = now.addingTimeInterval(120)
+            source.accounts[0].lastSuccessAt = now.addingTimeInterval(300)
+            session.update(source, accounts: [anchor.dashboardID: account])
+            try assertEqual(session.readings[anchor.dashboardID]?["wk"]?.count, 1)
+        }
+        failures += check("forecast anchors to the measurement and pauses after overdue depletion") {
+            let w = StatusExport.Window(label: "wk", usedPercent: 99, resetAt: now.addingTimeInterval(7200))
+            let later = now.addingTimeInterval(30)
+            let pace = DashboardPace(window: w, rate: 60, now: later, reliable: true, observedAt: now)
+            try assertEqual(pace.exhausts, now.addingTimeInterval(60))
+            try assertEqual(QuotaScenario(window: w, now: later, minutes: 20, rate: 60, observedAt: now).stop, 0.5)
+            let old = DashboardPace(window: w, rate: 60, now: now.addingTimeInterval(240), reliable: true, observedAt: now)
+            try assertTrue(old.awaitingReading && old.rate == nil && old.budget == nil)
+        }
+        return failures
+    }
+}

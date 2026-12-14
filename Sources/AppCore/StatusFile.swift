@@ -12,16 +12,18 @@ final class StatusFile {
     func start() {
         cancellable = UsageOrchestrator.shared.$widgets
             .debounce(for: .seconds(1), scheduler: RunLoop.main)
-            .sink { widgets in
-                guard !widgets.isEmpty,
-                      let data = try? StatusExport.encode(StatusExport.make(widgets: widgets, now: Date()))
-                else { return }
-                do {
-                    try data.write(to: Self.url, options: .atomic)
-                    try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.url.path)
-                } catch {
-                    Log.app.warn("status.json write failed error=\(error.localizedDescription)")
-                }
-            }
+            .sink { [weak self] widgets in self?.publish(widgets) }
+    }
+
+    func publish(_ widgets: [WidgetViewModel]) {
+        guard let data = try? StatusExport.encode(StatusExport.make(widgets: widgets, now: Date()))
+        else { return }
+        do {
+            try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try data.write(to: Self.url, options: .atomic)
+            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.url.path)
+        } catch {
+            Log.app.warn("status.json write failed error=\(error.localizedDescription)")
+        }
     }
 }

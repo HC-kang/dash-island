@@ -89,6 +89,31 @@ enum AdapterRefreshSuite {
             }
         }
 
+        failures += await checkAsync("Grok failed monthly lookup stays unresolved during throttle and clears on retry") {
+            let session = GrokAdapter.GrokSession(accessToken: "stub", userId: UUID().uuidString,
+                                                  email: nil, teamId: nil, expiresAt: nil)
+            let now = Date()
+            let snapshots = await StubHTTP.with(route: { request in
+                request.url?.query == "format=credits" ? (200, grokCredits, [:]) : (503, "", [:])
+            }) {
+                var result: [UsageSnapshot] = []
+                for second in [0,300,600] {
+                    result.append(await GrokAdapter.probeUsage(session: session, fetchedAt: now.addingTimeInterval(Double(second))))
+                }
+                return result
+            }
+            try assertEqual(StubHTTP.requestURLs.count, 4)
+            for snapshot in snapshots {
+                try assertTrue(snapshot.primary.isReported)
+                try assertEqual(snapshot.monthlyLookupFailed, true)
+            }
+            let fresh = await StubHTTP.with(route: { _ in (200, grokCredits, [:]) }) {
+                await GrokAdapter.probeUsage(session: session, fetchedAt: now.addingTimeInterval(901))
+            }
+            try assertEqual(fresh.monthlyLookupFailed, false)
+            try assertEqual(fresh.secondary, nil)
+        }
+
         failures += await checkAsync("Grok refresh writes the rotated tokens atomically, owner-only") {
             let home = try grokHome(expiresAt: "2020-01-01T00:00:00Z")
             defer { try? FileManager.default.removeItem(at: home) }

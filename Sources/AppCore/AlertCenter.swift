@@ -10,6 +10,8 @@ final class AlertCenter {
     static let shared = AlertCenter()
 
     private static let memoryKey = "DashIsland.alertMemory"
+    private static let sentKey = "DashIsland.planningSent"
+    private var sent: [String: Date]
     private let defaults: UserDefaults
     private var memory: [String: AlertMemory]
     private var cancellable: AnyCancellable?
@@ -17,6 +19,7 @@ final class AlertCenter {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        sent = defaults.dictionary(forKey: Self.sentKey) as? [String: Date] ?? [:]
         memory = (defaults.data(forKey: Self.memoryKey))
             .flatMap { try? JSONDecoder().decode([String: AlertMemory].self, from: $0) } ?? [:]
     }
@@ -27,39 +30,75 @@ final class AlertCenter {
             .sink { [weak self] in self?.evaluate($0) }
     }
 
+    func enablePlanning() {
+        Task {
+            authorized = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+            if authorized == true { evaluate(UsageOrchestrator.shared.widgets) }
+        }
+    }
+
     func evaluate(_ widgets: [WidgetViewModel]) {
+        var recovered = Set<AccountID>()
+        let originalMemory = memory
         var alerts: [(AccountID, UsageAlert)] = []
         var live = Set<String>()
         for w in widgets where !w.isAwaitingFirstSample {
+            let service = VendorRegistry.adapter(for: w.vendorID)?.displayName ?? "Dash Island"
             let authKey = "\(w.id.uuidString)|auth"
             live.insert(authKey)
-            let (signIn, signInMemory) = AlertEngine.signIn(account: w.title, needsSignIn: w.health == .error,
+            // Not `health == .error`: a vendor outage or a parse error is red too.
+            // That sent a sign-in alert to all six Claude accounts at once while
+            // their fetches were ok (2026-11-17 22:48).
+            let (signIn, signInMemory) = AlertEngine.signIn(account: service, needsSignIn: w.needsReauth,
                                                             memory: memory[authKey])
             memory[authKey] = signInMemory
             if let signIn { alerts.append((w.id, signIn)) }
 
             guard let s = w.usageSnapshot, s.error == nil else { continue }
+            let stale = w.readingIssue(at: Date()) != nil
             for window in ([s.primary] + [s.secondary, s.tertiary].compactMap { $0 } + s.extras) where window.isReported {
                 let key = "\(w.id.uuidString)|\(window.displayLabel)"
                 live.insert(key)
-                let (alert, next) = AlertEngine.usage(account: w.title, window: window.displayLabel,
+                if stale { continue }
+                let (alert, next) = AlertEngine.usage(account: service, window: window.displayLabel,
                                                       used: window.usedFraction, resetAt: window.resetAt,
                                                       memory: memory[key])
+                if case .recovered = alert, s.ownWindows.contains(window) { recovered.insert(w.id) }
                 memory[key] = next
                 if let alert { alerts.append((w.id, alert)) }
             }
         }
         // Removed accounts and vanished windows drop out, so the memory stays bounded.
         memory = memory.filter { live.contains($0.key) }
-        if let data = try? JSONEncoder().encode(memory) { defaults.set(data, forKey: Self.memoryKey) }
+        if originalMemory != memory, let data = try? JSONEncoder().encode(memory) { defaults.set(data, forKey: Self.memoryKey) }
+        let prefs = PreferencesStore.shared
+        if !prefs.alertNotifications { alerts.removeAll() }
+        if prefs.planningAlerts {
+            let now = Date()
+            let before = sent
+            sent = sent.filter { $0.value > now }
+            for id in recovered {
+                sent = sent.filter { !$0.key.hasPrefix("risk/\(id)/") }
+            }
+            let store = DashboardStore.shared
+            let signals = PlanningSignal.evaluate(widgets, book: store.readError ? DashboardBook() : store.book,
+                                                  now: now, recovered: recovered)
+            for signal in signals where sent[signal.key] == nil {
+                guard let target = widgets.first(where: { $0.id == signal.target }) else { continue }
+                if signal.kind == .recovered && prefs.alertNotifications { continue }
+                let service = VendorRegistry.adapter(for: target.vendorID)?.displayName ?? "Dash Island"
+                alerts.append((target.id, .planning(service: service, message: signal.kind.message)))
+                sent[signal.key] = signal.until
+            }
+            if before != sent { defaults.set(sent, forKey: Self.sentKey) }
+        }
         guard !alerts.isEmpty else { return }
         // Labels can be e-mail addresses: log the kind and the short id only.
         for (id, alert) in alerts { Log.poll.info("alert kind=\(alert.kind) account=\(id.short)") }
-        guard PreferencesStore.shared.alertNotifications else { return }
-        deliver(alerts.map(\.1))
+        deliver(alerts)
     }
 
-    private func deliver(_ alerts: [UsageAlert]) {
+    private func deliver(_ alerts: [(AccountID, UsageAlert)]) {
         let center = UNUserNotificationCenter.current()
         Task { @MainActor in
             if authorized == nil {
@@ -67,8 +106,9 @@ final class AlertCenter {
                 Log.app.info("notifications authorized=\(authorized ?? false)")
             }
             guard authorized == true else { return }
-            for alert in alerts {
+            for (id, alert) in alerts {
                 let content = UNMutableNotificationContent()
+                content.userInfo = ["account": id.uuidString]
                 content.title = alert.title
                 content.body = alert.body
                 if case .crossed(_, _, _, true) = alert { content.sound = .default }

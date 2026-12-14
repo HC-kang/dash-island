@@ -40,32 +40,36 @@ struct Probe: View {
             host.layoutSubtreeIfNeeded()
             host.displayIfNeeded()
         }
-        // Steel (weekly) ring pixels in the 96pt cell starting at `x0`.
-        func steelPixels(_ x0: Int) -> Int {
+        // Sample the centerlines on the current 240-degree scale. A pixel
+        // area threshold for a thick closed ring cannot measure these fine arcs.
+        func coverage(_ x0: Int) -> [Int] {
             let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds)!
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            let k = bitmap.pixelsWide / 192
-            var count = 0
-            for y in 0..<(96 * k) {
-                for x in (x0 * k)..<((x0 + 96) * k) {
+            let scale = Double(bitmap.pixelsWide) / 192
+            return [29.1, 25.1].enumerated().map { index, radius in
+                (0..<100).filter { step in
+                    let angle = (150 + 2.4 * (Double(step) + 0.5)) * Double.pi / 180
+                    let x = Int((Double(x0) + 48 + radius * cos(angle)) * scale)
+                    let y = Int((48 + radius * sin(angle)) * scale)
                     let c = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
-                    if c.blueComponent > 0.4, c.blueComponent > c.redComponent + 0.15 { count += 1 }
-                }
+                    return index == 0
+                        ? c.blueComponent > 0.4 && c.blueComponent > c.redComponent + 0.15
+                        : c.redComponent > 0.5 && c.redComponent > c.blueComponent + 0.2
+                }.count
             }
-            return count
         }
         settle(0.5)
-        let mounted = steelPixels(96)
+        let empty = coverage(0)
+        let mounted = coverage(96)
         inputs.secondary = 0.79
         inputs.tertiary = 1
         settle(0.6)
-        let late = steelPixels(0)
-        print("weekly ring pixels — at mount: \(mounted), after late data: \(late)")
-        // Pixel counts scale with the square of the backing scale; 400 at 1x is
-        // ~70% of the measured 575, so 1x displays no longer pass by a 15% hair.
-        let k = host.bitmapImageRepForCachingDisplay(in: host.bounds)!.pixelsWide / 192
-        let minimum = 400 * k * k
-        guard mounted > minimum, late > minimum else { print("FAIL: weekly ring blank while 5h is 0% (need > \(minimum))"); exit(1) }
+        let late = coverage(0)
+        print("Weekly and model arc coverage (%), empty \(empty), mounted \(mounted), late \(late)")
+        guard empty == [0, 0], [mounted, late].allSatisfy({ (74...84).contains($0[0]) && $0[1] >= 95 }) else {
+            print("FAIL: expected 79% weekly and 100% model coverage with 5h at 0%")
+            exit(1)
+        }
         print("PASS: rings paint with 5h at 0%")
         exit(0)
     }

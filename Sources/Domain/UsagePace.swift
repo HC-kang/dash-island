@@ -37,12 +37,14 @@ enum UsagePace {
 }
 
 extension WidgetViewModel {
-    /// Pace for the window that drives the needle, once a burn sample exists.
+    /// The animated needle is not evidence of remaining work time.
     func paceLine(now: Date) -> String? {
-        guard burnSampleAt != nil, let window = usageSnapshot?.preferredBurnWindow, window.isReported else { return nil }
-        let ratio = burnLongRatio > 0 ? burnLongRatio : burnRatio
-        guard let line = UsagePace.line(used: window.usedFraction, resetAt: window.resetAt, ratio: ratio, now: now)
-        else { return nil }
-        return "\(window.displayLabel) · " + line
+        if let issue = readingIssue(at: now) { return issue.label }
+        if case .full(let name, let reset) = forecast(minutes: 90, now: now) {
+            let label = String(localized: "\(WorkForecast.windowName(name)) limit reached")
+            guard let reset else { return label }
+            return label + " / " + UsagePace.clock(reset, now: now)
+        }
+        return nil
     }
 }

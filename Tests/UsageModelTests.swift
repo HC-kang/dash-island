@@ -25,6 +25,26 @@ enum UsageModelSuite {
             try assertEqual(standardAfter, standardBefore.map { $0 as? String })
         }
 
+        let tones = await MainActor.run { () -> [PreferencesStore.BaseTone] in
+            let defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            defaults.set("magma", forKey: "DashIsland.rimAccent")
+            let prefs = PreferencesStore(defaults: defaults)
+            var result = [prefs.baseTone]
+            for tone in PreferencesStore.BaseTone.allCases {
+                prefs.baseTone = tone
+                let restored = PreferencesStore(defaults: defaults)
+                guard restored.rimAccent == .magma else { return [] }
+                result.append(restored.baseTone)
+            }
+            defaults.set("unknown", forKey: "DashIsland.baseTone")
+            result.append(PreferencesStore(defaults: defaults).baseTone)
+            return result
+        }
+        failures += check("base colors preserve the existing accent and default to graphite") {
+            try assertEqual(tones, [.graphite, .black, .graphite, .midnight, .graphite])
+        }
+
         failures += check("last-good snapshot saved before a defaulted field still decodes") {
             let snapshot = UsageSnapshot(
                 primary: WindowUsage(usedFraction: 0.4, kind: .fiveHour),

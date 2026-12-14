@@ -50,9 +50,9 @@ extension UsageOrchestrator {
         let vendor = retryAfter.map { $0.timeIntervalSince(now) } ?? 0
         // First 429 with an explicit Retry-After: the vendor knows its own window.
         if streak <= 1, vendor > 0 { return max(60, vendor) }
-        // Repeats double: 15m, 30m, 1h, 2h, 4h — capped locally, never below the
+        // Repeats double: 15m, 30m, 1h, 2h, 4h, 6h — capped locally, never below the
         // vendor's own ask.
-        let steps = max(0, min(streak, 5) - 1)
+        let steps = max(0, min(streak, 6) - 1)
         let local = min(rateLimitCooldownMax, rateLimitCooldown * pow(2, Double(steps)))
         return max(60, max(local, vendor))
     }
@@ -93,5 +93,22 @@ extension UsageOrchestrator {
         return screenLocked
             ? max(backgroundPollSeconds, inactivePollFloor)
             : backgroundPollSeconds
+    }
+}
+
+extension UsageOrchestrator {
+    /// Include only unambiguous identifiers from the visible dashboard filter.
+    /// A foreground dashboard keeps the five-minute forecast guard intact.
+    nonisolated static func dashboardTargets(_ accounts: [Account], scope: Set<String>,
+                                            attempts: [AccountID: Date], now: Date, manual: Bool) -> Set<AccountID> {
+        let byShortID = Dictionary(grouping: accounts, by: { $0.id.short })
+        return Set(accounts.compactMap { account in
+            guard byShortID[account.id.short]?.count == 1,
+                  scope.contains(account.vendorID + "/" + account.id.short) else { return nil }
+            if !manual, let at = attempts[account.id], now.timeIntervalSince(at) < WorkForecast.maxAge - 30 {
+                return nil
+            }
+            return account.id
+        })
     }
 }

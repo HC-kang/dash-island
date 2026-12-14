@@ -108,6 +108,25 @@ extension ClaudeAdapter: LimitResetting {
         return org
     }
 
+    /// No grant identifiers leave the adapter. Only explicit scope names count.
+    static func parsePasses(_ raw: Any?) -> [ResetPass]? {
+        guard let block = raw as? [String: Any], let grants = block["grants"] as? [[String: Any]] else { return nil }
+        let next = block["next_grant_id"] as? String
+        return grants.compactMap { grant in
+            guard let count = grant["resets_left"] as? Int, count > 0 else { return nil }
+            let kinds = Set((grant["clears"] as? [String] ?? []).map { $0.lowercased() })
+            let scope: ResetPass.Scope
+            if kinds == ["fable"] { scope = .fable }
+            else if kinds == ["all"] { scope = .all }
+            else if kinds == ["five_hour", "seven_day"] { scope = .common }
+            else { scope = .unknown }
+            let unavailable = grant["usable_now"] as? Bool == false || block["eligible"] as? Bool == false || grant["paused"] as? Bool == true ||
+                next == nil || grant["id"] as? String != next ||
+                ((grant["use_requires_limit"] as? Bool ?? true) && block["at_limit"] as? Bool != true)
+            return ResetPass(scope: scope, count: count, expiry: parseDate(grant["ends_at"]), unavailable: unavailable)
+        }
+    }
+
     /// The `cedar_ember` block of `/api/oauth/usage?cedar_ember=1`. Nil when the
     /// block is missing (feature off for this account or this client).
     static func parseLimitResetOffer(_ data: Data) -> LimitResetOffer? {
@@ -121,6 +140,7 @@ extension ClaudeAdapter: LimitResetting {
         var offer = LimitResetOffer(
             available: grants.compactMap { ($0["resets_left"] as? NSNumber)?.intValue }.filter { $0 > 0 }.reduce(0, +)
         )
+        offer.passes = parsePasses(block)
         offer.atLimit = block["at_limit"] as? Bool
         guard let nextID = block["next_grant_id"] as? String,
               let next = grants.first(where: { $0["id"] as? String == nextID })

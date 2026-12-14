@@ -5,6 +5,7 @@ struct IslandRootView: View {
     @ObservedObject var model: IslandModel
     @ObservedObject private var accountStore = AccountStore.shared
     @ObservedObject private var orchestrator = UsageOrchestrator.shared
+    @ObservedObject private var dashboard = DashboardStore.shared
     @ObservedObject private var preferences = PreferencesStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -22,6 +23,7 @@ struct IslandRootView: View {
     /// Expanded chrome/content visibility — decoupled from `model.state` window size
     /// so the notch base never unmounts or “pops back in” after a size snap.
     @State private var showExpandedShell = false
+    @State private var openingSweepFinished = false
 
     private let bodyOutset: CGFloat = 1.0
     /// Hover must rest this long before expanding — a pointer crossing the
@@ -32,7 +34,7 @@ struct IslandRootView: View {
     /// Re-ask while the island stays open. `expandInterval` is the real gate.
     private let expandRefreshRepeatNs: UInt64 = 60_000_000_000
     /// Expanded shell tuck-away before window shrinks to compact.
-    private let collapseShellNs: UInt64 = 200_000_000
+    private let collapseShellNs: UInt64 = 140_000_000
 
     /// Prefs, dialogs, menus, status popover — keep island expanded.
     private var blockingOverlay: Bool {
@@ -104,6 +106,7 @@ struct IslandRootView: View {
                     ).combined(with: .opacity))
             }
         }
+        .environment(\.islandTheme, preferences.islandTheme)
         .environment(\.islandMotion, motion)
         // Hover target = black body (not bleed). Outer frames only reserve canvas space.
         .frame(width: hoverWidth, height: hoverHeight, alignment: .top)
@@ -120,7 +123,13 @@ struct IslandRootView: View {
             showExpandedShell = (model.state == .expanded)
         }
         .onChange(of: accountStore.accounts.count) { _ in syncExpandedItemCount() }
-        .onChange(of: orchestrator.widgets.count) { _ in syncExpandedItemCount() }
+        .onChange(of: widgets.map(\.id)) { _ in syncExpandedItemCount() }
+        .task(id: showExpandedShell) {
+            openingSweepFinished = false
+            guard showExpandedShell else { return }
+            do { try await Task.sleep(for: .seconds(MotionPolicy.openingSweep)) } catch { return }
+            openingSweepFinished = true
+        }
         .onChange(of: model.state) { newState in
             // External compact (e.g. follow-cursor hop) must drop the shell too.
             if newState == .compact {
@@ -130,7 +139,7 @@ struct IslandRootView: View {
             } else if newState == .expanded {
                 if !showExpandedShell {
                     // Shell fade only — size already applied without this animation.
-                    withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
                         showExpandedShell = true
                     }
                 }
@@ -256,7 +265,7 @@ struct IslandRootView: View {
 
     private var glowTransition: AnyTransition {
         reduceMotion ? .opacity : .asymmetric(
-            insertion: .opacity.animation(.easeOut(duration: 0.22).delay(0.18)),
+            insertion: .opacity.animation(.easeOut(duration: 0.18)),
             removal: .opacity.animation(.easeOut(duration: 0.08))
         )
     }
@@ -281,7 +290,7 @@ struct IslandRootView: View {
                 lineWidth: 1.4,
                 peakOpacity: 0.92,
                 baseOpacity: 0.24,
-                period: 3.2,
+                period: MotionPolicy.openingSweep,
                 accent: preferences.rimAccent.color,
                 frameInterval: MotionPolicy.rimFrameInterval(motion, expanded: true, fetching: false)
             )
@@ -310,7 +319,7 @@ struct IslandRootView: View {
                 accountCount: accountStore.accounts.count,
                 showEmptyAdd: showEmptyAdd,
                 showAdd: showAdd,
-                allowsEditing: true,
+                allowsEditing: dashboard.focus == nil,
                 panelBlackHeight: model.blackHeight,
                 onAddRailExpandedChange: { open in
                     withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
@@ -341,7 +350,8 @@ struct IslandRootView: View {
         MotionPolicy.Conditions(
             reduceMotion: reduceMotion,
             lowPower: model.lowPower,
-            hidden: model.windowHidden
+            hidden: model.windowHidden,
+            settled: showExpandedShell && openingSweepFinished
         )
     }
 
@@ -468,7 +478,10 @@ struct IslandRootView: View {
 
     private var widgets: [WidgetViewModel] {
         if useDemoWidgets { return DemoWidgets.make() }
-        return orchestrator.widgets
+        guard let id = dashboard.focus else { return orchestrator.widgets }
+        return orchestrator.widgets.filter {
+            dashboard.book.profiles[$0.vendorID + "/" + $0.id.short]?.folder == id
+        }
     }
 
     private var showEmptyAdd: Bool {
@@ -477,7 +490,7 @@ struct IslandRootView: View {
 
     /// Chevron + add rail whenever under the account cap (`AccountStore.maxAccounts`; demo empty-state only hides it).
     private var showAdd: Bool {
-        !useDemoWidgets
+        dashboard.focus == nil && !useDemoWidgets && !showEmptyAdd
             && accountStore.accounts.count < AccountStore.maxAccounts
     }
 
@@ -520,7 +533,7 @@ struct IslandRootView: View {
     private func expandOpen() {
         // Do NOT wrap setState in withAnimation — springs on `size` shift content.
         model.setState(.expanded)
-        withAnimation(.spring(response: 0.36, dampingFraction: 0.88)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
             showExpandedShell = true
         }
     }
@@ -530,13 +543,13 @@ struct IslandRootView: View {
     private func scheduleCollapse() {
         collapseTask?.cancel()
         collapseTask = Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 280_000_000)
+            try? await Task.sleep(nanoseconds: 350_000_000)
             guard !Task.isCancelled, !blockingOverlay, !pointerInside else { return }
 
-            withAnimation(.easeIn(duration: 0.20)) {
+            withAnimation(reduceMotion ? nil : .easeIn(duration: 0.14)) {
                 showExpandedShell = false
             }
-            try? await Task.sleep(nanoseconds: collapseShellNs)
+            if !reduceMotion { try? await Task.sleep(nanoseconds: collapseShellNs) }
             guard !Task.isCancelled, !blockingOverlay, !pointerInside else { return }
             guard model.state == .expanded else { return }
             model.setState(.compact)
@@ -580,17 +593,27 @@ private struct IslandReveal: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         let t = CGFloat(min(max(progress, 0), 1))
-        // Fully revealed: mask nothing, so hover tips can hang below the black body.
-        // (Same view structure at every progress, so content state is kept.)
-        let open = t >= 0.999
-        let w = open ? 100_000 : start.width + (end.width - start.width) * t
-        let h = open ? 100_000 : start.height + (end.height - start.height) * t
         let startRadius = min(26, max(11, start.height * 0.40))
         let radius = startRadius + (endRadius - startRadius) * t
-        return content.mask(alignment: .top) {
-            IslandShape(bottomRadius: radius)
-                .frame(width: w, height: h)
-                .frame(maxWidth: .infinity, alignment: .top)
+        let width = start.width + (end.width - start.width) * t
+        let height = start.height + (end.height - start.height) * t
+        return content.clipShape(RevealClip(width: width, height: height, radius: radius, open: t >= 0.999))
+    }
+
+    private struct RevealClip: Shape {
+        let width: CGFloat
+        let height: CGFloat
+        let radius: CGFloat
+        let open: Bool
+
+        func path(in rect: CGRect) -> Path {
+            // Allow tips and lifted widgets anywhere in the window after opening.
+            if open {
+                let pad = IslandGeometry.dragBleed
+                return Path(rect.insetBy(dx: -pad, dy: -pad))
+            }
+            let frame = CGRect(x: rect.midX - width / 2, y: rect.minY, width: width, height: height)
+            return IslandShape(bottomRadius: radius).path(in: frame)
         }
     }
 }

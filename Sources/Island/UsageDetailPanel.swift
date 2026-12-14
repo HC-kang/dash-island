@@ -47,11 +47,11 @@ final class UsageDetailPanel: NSWindowController, NSWindowDelegate {
         else { show(model: model) }
     }
 
-    func show(model: WidgetViewModel) {
+    func show(model: WidgetViewModel, minutes: Int = 90) {
         guard let window else { return }
         displayedAccountID = model.id
         window.title = String(localized: "\(model.title) usage")
-        window.contentViewController = NSHostingController(rootView: UsageDetailView(initial: model).id(model.id))
+        window.contentViewController = NSHostingController(rootView: UsageDetailView(initial: model, minutes: minutes).id(model.id))
         fadeToken += 1
         let wasVisible = window.isVisible && isOpen
         var target = window.frame
@@ -163,8 +163,9 @@ extension Notification.Name {
     static let dashIslandDetailsOpenChanged = Notification.Name("dashIslandDetailsOpenChanged")
 }
 
-private struct UsageDetailView: View {
+struct UsageDetailView: View {
     let initial: WidgetViewModel
+    var minutes = 90
     @ObservedObject private var usage = UsageOrchestrator.shared
     @ObservedObject private var local = LocalUsageStore.shared
     @ObservedObject private var accounts = AccountStore.shared
@@ -214,15 +215,21 @@ private struct UsageDetailView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 22) {
                         quotas
+                        #if !ISLAND_PREVIEW
                         Divider().overlay(Color.white.opacity(0.05))
                         activity
+                        #endif
                     }
                     .padding(.horizontal, 24)
                     .padding(.top, 8)
                     .padding(.bottom, 24)
                     // SwiftUI preferences do not leave the NSScrollView-backed ScrollView
                     // on macOS 13, so read the clip view directly.
-                    .background(ScrollCueProbe { more in
+                    .background(ScrollCueProbe { scroll in
+                        guard let doc = scroll.documentView else { return }
+                        let visible = scroll.documentVisibleRect
+                        let below = doc.isFlipped ? doc.bounds.height - visible.maxY : visible.minY
+                        let more = IslandGeometry.hasMoreBelow(contentBottom: visible.height + below, viewportHeight: visible.height)
                         if more != moreBelow { moreBelow = more }
                     })
                     Color.clear.frame(height: 0).id(Self.bottomAnchor)
@@ -243,16 +250,20 @@ private struct UsageDetailView: View {
         .tint(accent)
         .onAppear {
             _ = quotaHistory.history(for: initial.id)
+            #if !ISLAND_PREVIEW
             if preferences.displayCurrency == .krw { rates.refreshIfNeeded() }
             collector.updateIfOutdated()
             if let account = managedAccount { resets.load(account) }
+            #endif
         }
+        #if !ISLAND_PREVIEW
         .task(id: sourceKey) {
             repeat {
                 await local.load(provider: provider, accountID: initial.id)
                 do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { break }
             } while !Task.isCancelled
         }
+        #endif
         .onChange(of: accounts.accounts.map(\.id)) { ids in
             if !ids.contains(initial.id) { UsageDetailPanel.shared.close() }
         }
@@ -307,7 +318,10 @@ private struct UsageDetailView: View {
     }
 
     private func confirmReset(_ offer: LimitResetOffer) {
-        guard let account = managedAccount else { return }
+        guard let account = managedAccount else {
+            Log.accounts.warn("reset confirm skipped: no managed account")
+            return
+        }
         let clears = offer.clears.map(Self.limitName).joined(separator: ", ")
         var lines = [String(localized: "Spends 1 of \(offer.available) resets on \(account.label). This cannot be undone.")]
         lines.append(clears.isEmpty
@@ -317,7 +331,7 @@ private struct UsageDetailView: View {
         let highest = [snap?.primary.usedFraction, snap?.secondary?.usedFraction].compactMap { $0 }.max() ?? 0
         if offer.atLimit == false || (offer.atLimit == nil && highest < 1) {
             // Early use still spends the credit (the CLI asks the same way).
-            lines.append(String(localized: "No limit is full right now: the highest is at \(Int((highest * 100).rounded()))%."))
+            lines.append(String(localized: "No limit is full right now: the highest is at \(IslandGlance.percent(highest))%."))
         }
         let ok = IslandDialogController.shared.runConfirm(
             title: String(localized: "Use a limit reset?"),
@@ -325,6 +339,8 @@ private struct UsageDetailView: View {
             confirmTitle: String(localized: "Use reset"),
             isDestructive: true
         )
+        // A "Use" click that spent nothing left no trace (2026-11-17); log the answer.
+        Log.accounts.info("reset confirm account=\(account.id.short) ok=\(ok)")
         if ok { resets.use(account, offer: offer) }
     }
 
@@ -378,51 +394,52 @@ private struct UsageDetailView: View {
     private var quotas: some View {
         VStack(alignment: .leading, spacing: 15) {
             incidentBanner
-            if let first = windows.first {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("\(shownPercent(first))%")
-                        .font(.system(size: 38, weight: .medium, design: .rounded)).monospacedDigit()
-                    Text(shownWord).font(.system(size: 14)).foregroundStyle(.secondary)
-                    Spacer()
-                    Text(label(first)).font(.system(size: 12, weight: .medium)).foregroundStyle(accent)
-                }
-                quotaBar(first)
-                resetLabel(first).padding(.top, -8)
-                trendChart
-                ForEach(Array(windows.dropFirst().enumerated()), id: \.offset) { _, window in
+            if ["codex", "claude", "grok", "agy"].contains(provider) {
+                WorkPlannerView(widget: model, peers: usage.widgets, initialMinutes: minutes)
+            }
+            if windows.isEmpty {
+                Text("Quota unavailable").font(.system(size: 18, weight: .medium))
+                Text("No reading has been reported for this account.").font(.system(size: 12)).foregroundStyle(.secondary)
+            } else {
+                ForEach(Array(windows.enumerated()), id: \.offset) { _, window in
                     VStack(spacing: 6) {
                         HStack {
                             Text(label(window)).fontWeight(.medium)
                             Spacer()
                             Text("\(shownPercent(window))% \(shownWord)").monospacedDigit()
-                        }.font(.system(size: 12))
+                        }.font(.system(size: 13))
                         quotaBar(window)
                         resetLabel(window)
                     }
                 }
-            } else {
-                Text("Quota unavailable").font(.system(size: 22, weight: .medium))
-                Text("No reading has been reported for this account.").font(.system(size: 12)).foregroundStyle(.secondary)
             }
             if LimitResetCenter.resetter(for: provider) != nil { resetRow }
             if let error = model.errorCaption {
                 Label(error, systemImage: "exclamationmark.circle")
                     .font(.system(size: 11)).foregroundStyle(IslandColor.warning)
             }
-            ForEach([model.paceLine(now: Date())].compactMap { $0 }, id: \.self) { line in
-                Label(line, systemImage: "gauge.with.dots.needle.33percent")
-                    .font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.72))
+            if model.staleAtBuild, !windows.isEmpty {
+                Text("Previous reading").foregroundStyle(IslandColor.warning)
             }
+            if let retry = model.retryAt, retry > Date() {
+                Text("Next retry \(UsagePace.clock(retry, now: Date()))").foregroundStyle(IslandColor.warning)
+            }
+            #if ISLAND_PREVIEW
+            if !windows.isEmpty {
+                Label("Codex App Server", systemImage: "checkmark.shield").font(.system(size: 12))
+            }
+            #endif
             if let date = model.lastSuccessAt {
                 Text("Last quota reading \(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .ui)))")
-                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
             }
+            trendChart
         }
     }
 
     /// The window's own short name (5h, wk, mo, Fable …), as the hover card and
     /// the glance show it.
-    private func label(_ window: WindowUsage) -> String { window.displayLabel }
+    private func label(_ window: WindowUsage) -> String { WorkForecast.windowName(window.displayLabel) }
 
     private struct TrendSeries: Identifiable {
         var id: String
@@ -535,7 +552,7 @@ private struct UsageDetailView: View {
                                         Capsule().fill(s.color).frame(width: 10, height: 3)
                                         Text(s.name)
                                         Spacer(minLength: 4)
-                                        Text(QuotaHistory.nearest(s.points, to: at).map { "\(Int((shown($0) * 100).rounded()))%" } ?? "—")
+                                        Text(QuotaHistory.nearest(s.points, to: at).map { "\(IslandGlance.percent(shown($0)))%" } ?? "—")
                                             .monospacedDigit()
                                     }
                                 }
@@ -559,7 +576,7 @@ private struct UsageDetailView: View {
                         HStack(spacing: 6) {
                             Capsule().fill(s.color).frame(width: 12, height: 3)
                             Text(s.name).foregroundStyle(.secondary)
-                            Text("\(Int((s.current * 100).rounded()))%").monospacedDigit()
+                            Text("\(IslandGlance.percent(s.current))%").monospacedDigit()
                         }
                     }
                 }
@@ -568,7 +585,7 @@ private struct UsageDetailView: View {
             }
             .padding(.top, 14)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(String(localized: "Last 7 days: \(series.map { "\($0.name) \(Int(($0.current * 100).rounded()))%" }.joined(separator: ", "))"))
+            .accessibilityLabel(String(localized: "Last 7 days: \(series.map { "\($0.name) \(IslandGlance.percent($0.current))%" }.joined(separator: ", "))"))
         }
     }
 
@@ -598,13 +615,13 @@ private struct UsageDetailView: View {
         let used = min(1, max(0, window.usedFraction))
         return showsUsed ? used : 1 - used
     }
-    private func shownPercent(_ window: WindowUsage) -> Int { Int((shownFraction(window) * 100).rounded()) }
+    private func shownPercent(_ window: WindowUsage) -> Int { IslandGlance.percent(shownFraction(window)) }
 
     private func quotaBar(_ window: WindowUsage) -> some View {
         GeometryReader { proxy in
             Capsule().fill(Color.white.opacity(0.09))
                 .overlay(alignment: .leading) {
-                    Capsule().fill(accent.opacity(0.9))
+                    Capsule().fill((window.usedFraction >= 1 ? IslandColor.critical : window.usedFraction >= 0.8 ? IslandColor.warning : accent).opacity(0.9))
                         .frame(width: proxy.size.width * shownFraction(window))
                 }
         }.frame(height: 5).accessibilityHidden(true)
@@ -800,57 +817,6 @@ private struct UsageDetailView: View {
     }
     private func money(_ amount: Double) -> String {
         CurrencyDisplay.format(usd: amount, currency: preferences.displayCurrency, krwPerUSD: rates.krwPerUSD)
-    }
-}
-
-/// Reports whether the enclosing NSScrollView has content below the visible area.
-/// Watches clip-view scrolling and document resizing (usage rows load late).
-private struct ScrollCueProbe: NSViewRepresentable {
-    let onChange: (Bool) -> Void
-
-    func makeNSView(context: Context) -> ProbeView { ProbeView(onChange: onChange) }
-    func updateNSView(_ view: ProbeView, context: Context) { view.onChange = onChange }
-
-    final class ProbeView: NSView {
-        var onChange: (Bool) -> Void
-        private var observers: [NSObjectProtocol] = []
-
-        init(onChange: @escaping (Bool) -> Void) {
-            self.onChange = onChange
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        deinit { observers.forEach(NotificationCenter.default.removeObserver) }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            observers.forEach(NotificationCenter.default.removeObserver)
-            observers = []
-            guard window != nil, let scroll = enclosingScrollView, let doc = scroll.documentView else { return }
-            scroll.contentView.postsBoundsChangedNotifications = true
-            doc.postsFrameChangedNotifications = true
-            let center = NotificationCenter.default
-            for (name, object) in [(NSView.boundsDidChangeNotification, scroll.contentView as NSView),
-                                   (NSView.frameDidChangeNotification, doc)] {
-                observers.append(center.addObserver(forName: name, object: object, queue: .main) { [weak self] _ in
-                    MainActor.assumeIsolated { self?.report() }
-                })
-            }
-            DispatchQueue.main.async { [weak self] in self?.report() }
-        }
-
-        private func report() {
-            guard let scroll = enclosingScrollView, let doc = scroll.documentView else { return }
-            let visible = scroll.documentVisibleRect
-            let below = doc.isFlipped ? doc.bounds.height - visible.maxY : visible.minY
-            let more = IslandGeometry.hasMoreBelow(contentBottom: visible.height + below, viewportHeight: visible.height)
-            // Frame-change notifications arrive mid-layout; SwiftUI drops state writes made
-            // during a view update, so hand the result over on the next run-loop turn.
-            DispatchQueue.main.async { [weak self] in self?.onChange(more) }
-        }
     }
 }
 

@@ -193,6 +193,39 @@ enum BurnRateSuite {
             try assertTrue(b.ratio > 0.4, "integer tick vs previous sample should seed, got \(b.ratio)")
         }
 
+        failures += check("switching the leading model never looks like a usage increase") {
+            let t = Date(timeIntervalSince1970: 1_700_000_000)
+            let reset = t.addingTimeInterval(3600)
+            var s = BurnSmoother()
+            _ = s.push(.init(usedFraction: 0.2, at: t, resetAt: reset, kind: .weekly, model: "A"))
+            _ = s.push(.init(usedFraction: 0.8, at: t.addingTimeInterval(30), resetAt: reset, kind: .weekly, model: "B"))
+            try assertTrue(s.lastIncreaseAt == nil && s.current.ratio == 0)
+            _ = s.push(.init(usedFraction: 0.9, at: t.addingTimeInterval(60), resetAt: reset, kind: .weekly, model: "B"))
+            try assertEqual(s.lastIncreaseAt, t.addingTimeInterval(60))
+        }
+        failures += check("a flat poll cannot extend an activity highlight from an older baseline") {
+            let t = Date(timeIntervalSince1970: 1_700_000_000)
+            var s = BurnSmoother()
+            func sample(_ percent: Double, _ seconds: Double) -> BurnSample {
+                .init(usedFraction: percent, at: t.addingTimeInterval(seconds), resetAt: nil, kind: .weekly)
+            }
+            _ = s.push(sample(0.20, 0))
+            try assertTrue(s.lastIncreaseAt == nil)
+            _ = s.push(sample(0.21, 15))
+            _ = s.push(sample(0.21, 200))
+            try assertEqual(s.lastIncreaseAt, t.addingTimeInterval(15))
+            try assertEqual(DialActivity.signal(call: nil, increase: s.lastIncreaseAt, at: t.addingTimeInterval(200)), .quiet)
+            _ = s.push(sample(0, 215))
+            try assertTrue(s.lastIncreaseAt == nil)
+        }
+        failures += check("a logged call keeps its real timestamp across repeated reads and clears on reset") {
+            let t = Date(timeIntervalSince1970: 1_700_000_000)
+            var s = BurnSmoother()
+            _ = s.noteLiveActivity(ratio: 1, at: t.addingTimeInterval(130), lastCall: t)
+            try assertEqual(s.lastLocalCallAt, t)
+            s.reset()
+            try assertTrue(s.lastLocalCallAt == nil)
+        }
         failures += check("noteLiveActivity seeds needle without API delta") {
             var sm = BurnSmoother()
             let t0 = Date(timeIntervalSince1970: 1_700_000_000)

@@ -18,7 +18,13 @@ enum CredentialStoreError: Error, Equatable {
 }
 
 enum CredentialStore {
+    #if ISLAND_DASHBOARD
+    static let appFolderName = "DashIslandDashboard"
+    #elseif ISLAND_PREVIEW
+    static let appFolderName = "DashIslandPreview"
+    #else
     static let appFolderName = "DashIsland"
+    #endif
 
     /// `~/Library/Application Support/DashIsland/`
     static var appSupportURL: URL {

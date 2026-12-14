@@ -81,6 +81,10 @@ struct CodexAdapter: VendorAdapter {
     }
 
     func reauthenticate(_ ref: CredentialRef) async throws -> CredentialRef {
+        try await signInAgain(ref, expectedIdentity: nil)
+    }
+
+    func signInAgain(_ ref: CredentialRef, expectedIdentity: String?) async throws -> CredentialRef {
         let dir = try CredentialStore.createDirectory(for: ref)
         let priorToken = Self.readCredentials(codexHome: dir)?.accessToken
         // Move auth.json aside, never delete it: Cancel or a failed login used
@@ -89,6 +93,9 @@ struct CodexAdapter: VendorAdapter {
         do {
             try await runLogin(codexHome: dir, priorToken: priorToken)
             _ = try Self.requireCredentials(codexHome: dir)
+            if let expectedIdentity, CodexAppServer.localID(dir) != expectedIdentity {
+                throw CodexAppServer.Failure.identity
+            }
             prior.discard()
             return ref
         } catch {
@@ -191,7 +198,12 @@ struct CodexAdapter: VendorAdapter {
         env.removeValue(forKey: "OPENAI_API_KEY")
         env.removeValue(forKey: "CODEX_API_KEY")
         env.removeValue(forKey: "CODEX_ACCESS_TOKEN")
+        #if ISLAND_PREVIEW
+        task.environment = CodexAppServer.environment(home: codexHome)
+        task.currentDirectoryURL = codexHome
+        #else
         task.environment = env
+        #endif
         task.standardOutput = Pipe()
         task.standardError = Pipe()
         // Keep stdin open so the CLI does not see immediate EOF.
@@ -503,6 +515,13 @@ struct CodexAdapter: VendorAdapter {
         let tertiary = UsageRingLayout.preferredTertiary(from: scoped)
         let extras = UsageRingLayout.remainingExtras(extras: scoped, tertiary: tertiary)
         let plan = obj["plan_type"] as? String
+        let allowed = accessDecision(rateLimit)
+        // A single measured week in the primary slot is distinct from
+        // falling back to the week after losing a session measurement.
+        let weeklyOnly = first?.kind == .weekly &&
+            (rateLimit["secondary_window"] == nil || rateLimit["secondary_window"] is NSNull) &&
+            (rateLimit["primary_window"] as? [String: Any])?["limit_window_seconds"] as? Int == 604800 &&
+            allowed == true
         return UsageSnapshot(
             primary: primary,
             secondary: secondary,
@@ -510,8 +529,22 @@ struct CodexAdapter: VendorAdapter {
             extras: extras,
             plan: plan,
             fetchedAt: fetchedAt,
-            error: nil
+            error: nil,
+            ordinaryUsageAllowed: allowed,
+            codexWeeklyOnly: weeklyOnly ? true : nil
         )
+    }
+
+    private static func accessDecision(_ limit: [String: Any]) -> Bool? {
+        func flag(_ key: String) -> Bool? {
+            guard let value = limit[key] as? NSNumber,
+                  CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+            return value.boolValue
+        }
+        if flag("allowed") == false || flag("limit_reached") == true { return false }
+        if limit["limit_reached"] != nil && flag("limit_reached") == nil { return false }
+        if limit["allowed"] != nil && flag("allowed") == nil { return false }
+        return flag("allowed")
     }
 
     /// Model-specific quotas (Spark / bengalfox, …) from `additional_rate_limits[]`.
@@ -528,6 +561,7 @@ struct CodexAdapter: VendorAdapter {
                 guard var window = parseWindow(rl?[slot] ?? d[slot], fetchedAt: fetchedAt) else { continue }
                 let key = "\(name.lowercased()):\(window.kind.rawValue)"
                 guard seen.insert(key).inserted else { continue }
+                if accessDecision(rl ?? d) == false { window.accessBlocked = true }
                 let label = shortCodexLimitLabel(name)
                 window.labelOverride = slot == "secondary_window" ? "\(label) \(window.kind.shortLabel)" : label
                 out.append(window)

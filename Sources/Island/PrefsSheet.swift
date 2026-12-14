@@ -19,6 +19,10 @@ struct PrefsSheet: View {
                     .font(Typography.settingsTitle)
                     .foregroundStyle(.white)
                 Spacer(minLength: 0)
+                Button("Usage overview") {
+                    onDone()
+                    UsageOverviewWindow.shared.present()
+                }
             }
             .padding(.horizontal, 18)
             .padding(.top, titlebarPad)
@@ -68,6 +72,7 @@ struct PrefsSheet: View {
                 )
             }
 
+            #if !ISLAND_PREVIEW
             prefBlock(title: "COST") {
                 segmented(
                     selection: $preferences.displayCurrency,
@@ -82,12 +87,8 @@ struct PrefsSheet: View {
                 if currency == .krw { ExchangeRateStore.shared.refreshIfNeeded() }
             }
 
-            prefBlock(title: "RIM") {
-                rimSwatches(selection: $preferences.rimAccent)
-                Text("Neon edge glow (compact + expanded).")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.40))
-            }
+            #endif
+            AppearanceControls(preferences: preferences)
 
             prefBlock(title: "AT A GLANCE") {
                 prefToggle("Warning color on the rim", isOn: $preferences.glanceRim)
@@ -105,12 +106,19 @@ struct PrefsSheet: View {
                     .labelsHidden()
                     .frame(width: 170)
                 }
-                prefToggle("Notify at 80% and 95%", isOn: $preferences.alertNotifications)
-                Text("Beside the notch: total across accounts of")
+                prefToggle("Usage threshold alerts", isOn: $preferences.alertNotifications)
+                prefToggle("Task and reset pass alerts", isOn: $preferences.planningAlerts)
+                    .onChange(of: preferences.planningAlerts) { enabled in
+                        if enabled { AlertCenter.shared.enablePlanning() }
+                    }
+                Text("Warn 20 minutes before depletion, when reserves run low, and 24 hours before a pass expires.")
+                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.52))
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Count available accounts for")
                     .font(Typography.settingsRow)
                     .foregroundStyle(.white.opacity(0.88))
                 HStack(spacing: 12) {
-                    ForEach([("claude", "Claude"), ("codex", "Codex"), ("grok", "Grok"), ("agy", "Antigravity")], id: \.0) { id, name in
+                    ForEach(VendorRegistry.all.map { ($0.id, $0.displayName) }, id: \.0) { id, name in
                         Toggle(name, isOn: Binding(
                             get: { preferences.glanceTotalVendors.contains(id) },
                             set: { on in
@@ -123,7 +131,7 @@ struct PrefsSheet: View {
                         .font(.system(size: 11))
                     }
                 }
-                Text("Auto shows it only on displays without a notch, where it covers nothing. Amber at 80% used, red at 95% or when an account needs sign-in. With vendors checked, the left side of the notch sums each account's shortest window (5 accounts → n/500%); none checked shows the account closest to its limit.")
+                Text("Choose services to count available accounts. Unknown readings are listed separately.")
                     .font(.system(size: 10, weight: .regular))
                     .foregroundStyle(.white.opacity(0.40))
                     .fixedSize(horizontal: false, vertical: true)
@@ -138,7 +146,7 @@ struct PrefsSheet: View {
             }
 
             prefBlock(title: "UPDATES") {
-                Text("Busy accounts every 1m, idle ones every 15m · fresh data when you expand the island.")
+                Text("Updates depend on activity and service limits. Idle accounts refresh every 15 minutes.")
                     .font(.system(size: 10, weight: .regular))
                     .foregroundStyle(.white.opacity(0.45))
                     .fixedSize(horizontal: false, vertical: true)
@@ -228,7 +236,7 @@ struct PrefsSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(selected ? IslandColor.liveTeal : Color.white.opacity(0.28))
+                    .foregroundStyle(selected ? preferences.rimAccent.ink : Color.white.opacity(0.28))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(LocalizedStringKey(title))
                         .font(Typography.settingsRow)
@@ -285,32 +293,6 @@ struct PrefsSheet: View {
         }
     }
 
-    private func rimSwatches(selection: Binding<PreferencesStore.RimAccent>) -> some View {
-        HStack(spacing: 9) {
-            ForEach(PreferencesStore.RimAccent.allCases) { accent in
-                let selected = selection.wrappedValue == accent
-                Button {
-                    selection.wrappedValue = accent
-                } label: {
-                    Circle()
-                        .fill(accent.color)
-                        .frame(width: 20, height: 20)
-                        .overlay(
-                            Circle()
-                                .strokeBorder(
-                                    Color.white.opacity(selected ? 0.95 : 0.15),
-                                    lineWidth: selected ? 2.2 : 1
-                                )
-                        )
-                        .shadow(color: accent.color.opacity(selected ? 0.85 : 0.35), radius: selected ? 6 : 3)
-                }
-                .buttonStyle(.plain)
-                .help(accent.label)
-                .accessibilityLabel(accent.label)
-            }
-        }
-    }
-
     private func segmented<T: Hashable>(
         selection: Binding<T>,
         options: [(T, String)]
@@ -339,5 +321,73 @@ struct PrefsSheet: View {
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(Color.white.opacity(0.06))
         )
+    }
+}
+
+struct AppearanceControls: View {
+    @ObservedObject var preferences: PreferencesStore
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            heading("BASE COLOR")
+            HStack(spacing: 8) {
+                ForEach(PreferencesStore.BaseTone.allCases, id: \.self) { tone in
+                    baseButton(tone)
+                }
+            }
+            heading("ACCENT COLOR").padding(.top, 7)
+            HStack(spacing: 0) {
+                ForEach(PreferencesStore.RimAccent.allCases) { accent in
+                    if accent != PreferencesStore.RimAccent.allCases.first { Spacer(minLength: 0) }
+                    let chosen = preferences.rimAccent == accent
+                    Button { preferences.rimAccent = accent } label: {
+                        Circle().fill(accent.color).frame(width: 20, height: 20)
+                            .overlay(Circle().strokeBorder(.white.opacity(0.18)))
+                            .overlay(Circle().stroke(.white, lineWidth: 1.5).padding(-3).opacity(chosen ? 1 : 0))
+                            .frame(width: 30, height: 30).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(accent.label)
+                    .accessibilityLabel(accent.label)
+                    .accessibilityAddTraits(chosen ? .isSelected : [])
+                }
+            }
+        }
+    }
+
+    private func heading(_ title: LocalizedStringKey) -> some View {
+        Text(title).font(Typography.settingsSection).tracking(0.8).foregroundStyle(.white.opacity(0.55))
+    }
+
+    private func baseButton(_ tone: PreferencesStore.BaseTone) -> some View {
+        let selected = preferences.baseTone == tone
+        let accent = preferences.rimAccent.color
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return Button { preferences.baseTone = tone } label: {
+            VStack(spacing: 5) {
+                ZStack {
+                    Circle().trim(from: 0, to: 0.65)
+                        .stroke(.white.opacity(0.19), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    Circle().trim(from: 0, to: 0.41)
+                        .stroke(accent, style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    Capsule().fill(.white).frame(width: 1.5, height: 10).offset(y: -4)
+                        .rotationEffect(.degrees(-122))
+                    Circle().fill(.white).frame(width: 4, height: 4)
+                }
+                .frame(width: 27, height: 27).rotationEffect(.degrees(153))
+                .frame(height: 20, alignment: .top)
+                Text(tone.title).font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(.white.opacity(selected ? 1 : 0.74))
+            }
+            .frame(maxWidth: .infinity, minHeight: 59)
+            .background {
+                DialSurface(selected: selected, highlighted: false, radius: 11)
+                    .environment(\.islandTheme, IslandTheme(base: tone, accent: preferences.rimAccent))
+            }
+            .contentShape(shape)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(tone.title))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

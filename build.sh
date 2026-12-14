@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 APP_NAME="DashIsland"
+DISPLAY_NAME="Dash Island"
 BUNDLE_ID="dev.dashisland.DashIsland"
 VERSION="$(cat VERSION)"
 # Build identity for logs and bug reports: short commit, "+dirty" with local edits.
@@ -15,6 +16,20 @@ if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 BUILD_DIR="./build"
+SWIFT_FLAGS="-O"
+if [[ "${1:-}" == "--preview" ]]; then
+  APP_NAME="DashIslandPreview"
+  DISPLAY_NAME="Dash Island Preview"
+  BUNDLE_ID="dev.dashisland.Preview"
+  BUILD_DIR="./build-preview"
+  SWIFT_FLAGS="-O -D ISLAND_PREVIEW"
+elif [[ "${1:-}" == "--dashboard" ]]; then
+  APP_NAME="DashIslandDashboard"
+  DISPLAY_NAME="Dash Island Dashboard"
+  BUNDLE_ID="dev.dashisland.Dashboard"
+  BUILD_DIR="./build-dashboard"
+  SWIFT_FLAGS="-O -D ISLAND_PREVIEW -D ISLAND_DASHBOARD"
+fi
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
@@ -37,7 +52,9 @@ done
 # App icon (regenerate with: swift scripts/make-icon.swift).
 cp Sources/Resources/AppIcon.icns "$RES_DIR/"
 cp THIRD_PARTY_NOTICES.md "$RES_DIR/"
-cp scripts/usage-collector.py scripts/connect-usage.py scripts/account-cli.py "$RES_DIR/"
+if [[ "$APP_NAME" == DashIsland ]]; then
+  cp scripts/usage-collector.py scripts/connect-usage.py scripts/account-cli.py "$RES_DIR/"
+fi
 
 SWIFT_SOURCES=$(find Sources -name '*.swift' | sort)
 
@@ -45,7 +62,7 @@ DEPLOYMENT_TARGET="13.0"
 
 swiftc \
   -target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
-  -O \
+  $SWIFT_FLAGS \
   -parse-as-library \
   -framework SwiftUI \
   -framework AppKit \
@@ -62,7 +79,7 @@ cat > "$CONTENTS/Info.plist" <<EOF
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>$APP_NAME</string>
-  <key>CFBundleDisplayName</key><string>Dash Island</string>
+  <key>CFBundleDisplayName</key><string>$DISPLAY_NAME</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>

@@ -332,6 +332,15 @@ enum LocalUsageSuite {
             INSERT INTO usage_events VALUES('codex','\(b)','same-call',\(now.timeIntervalSince1970 - 1),'model-b',100,20,0,50,0.1);
             """
             try assertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            let activity = AccountUsageReader.recentActivity(directory: directory, now: now)
+            try assertEqual(activity.count, 2)
+            try assertEqual(activity[a]?.ratio ?? -1, 12.25 / 25_000, accuracy: 1e-8)
+            try assertEqual(activity[b]?.ratio ?? -1, 122.5 / 25_000, accuracy: 1e-8)
+            try assertTrue(AccountUsageReader.recentActivity(directory: directory, now: now, since: now).isEmpty)
+            try assertEqual(AccountUsageReader.recentActivity(directory: directory, now: now,
+                since: now.addingTimeInterval(-1))[a]?.ratio, activity[a]?.ratio)
+            try assertTrue(AccountUsageReader.recentActivity(directory: directory, now: now.addingTimeInterval(181)).isEmpty)
+            try assertTrue(AccountUsageReader.recentActivity(directory: directory, now: now.addingTimeInterval(-2)).isEmpty)
             let first = AccountUsageReader.read(provider: "codex", identity: a, directory: directory, now: now)
             let second = AccountUsageReader.read(provider: "codex", identity: b, directory: directory, now: now)
             try assertEqual(first.events.count, 1)
@@ -356,6 +365,78 @@ enum LocalUsageSuite {
             try assertTrue(AccountUsageReader.readAccounts(provider: "claude", directory: directory, now: now).accounts.isEmpty)
             try assertTrue(LocalUsageStore.sourceKey(provider: "codex", accountID: nil)
                 != LocalUsageStore.sourceKey(provider: "codex", accountID: nil, transcriptHistory: true))
+        }
+        failures += await checkAsync("group activity counts a provider identity once, isolates unrelated logins and keeps unknown prices") {
+            var accounts = [String: Account]()
+            let dir = root.resolvingSymlinksInPath()
+            for key in ["a", "b", "alias", "missing"] {
+                let account = Account(id: UUID(), vendorID: "codex", label: key, credentialRef: UUID().uuidString,
+                                      sortIndex: 0, createdAt: now.addingTimeInterval(key == "alias" ? -10 : -100))
+                accounts[key] = account
+                if key == "missing" { continue }
+                let identity = AccountUsageReader.identity(provider: "codex", account: key == "alias" ? "a" : key)!
+                let home = dir.appendingPathComponent("accounts").appendingPathComponent(account.credentialRef)
+                try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+                try DashboardActivity.match(account, identity).write(to: home.appendingPathComponent("usage-match"))
+            }
+            let result = await DashboardActivity.load(accounts: accounts, root: dir, now: now, range: .week)
+            try assertEqual(result.count, 3)
+            try assertTrue(result["alias"]?.notice != nil)
+            let group = GroupActivity(members: accounts.mapValues { $0.vendorID }, readings: result, at: now, range: .week)
+            try assertEqual(group.reporting, 2)
+            try assertTrue(group.partial)
+            try assertEqual(group.combined.total.tokens, 187)
+            try assertEqual(group.combined.total.usd, 0.1)
+            try assertTrue(group.combined.total.unpriced)
+            try assertEqual(group.combined.bins.last?.tokens, 187)
+            try assertEqual(group.services["codex"]?.total.tokens, 187)
+            let single = await DashboardActivity.load(accounts: ["a": accounts["a"]!], root: dir, now: now, range: .week)
+            try assertEqual(single["a"]?.total.tokens, 17)
+            accounts["a"]?.lastAuthenticatedAt = now
+            let oldKey = dir.appendingPathComponent("accounts").appendingPathComponent(accounts["a"]!.credentialRef)
+                .appendingPathComponent("usage-match")
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-30)], ofItemAtPath: oldKey.path)
+            let changed = await DashboardActivity.load(accounts: accounts, root: dir, now: now, range: .week)
+            try assertTrue(changed["a"] == nil)
+            try assertEqual(changed["alias"]?.total.tokens, 17)
+        }
+        failures += check("bounded history retains model, price coverage, hour, owner and last call across DST") {
+            let directory = root.appendingPathComponent("hourly")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var db: OpaquePointer?
+            try assertEqual(sqlite3_open(directory.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = TimeZone(identifier: "America/New_York")!
+            let date = ISO8601DateFormatter().date(from: "2026-11-01T07:00:00Z")!
+            let t = date.timeIntervalSince1970
+            let sql = """
+            CREATE TABLE usage_events(provider TEXT,identity TEXT,event_id TEXT,timestamp REAL,model TEXT,input INTEGER,output INTEGER,cache_write INTEGER,cache_read INTEGER,dollars REAL);
+            INSERT INTO usage_events VALUES('claude','a','1',\(t-30),'x',1,2,3,4,0.25);
+            INSERT INTO usage_events VALUES('claude','a','2',\(t-45),'x',5,6,7,8,0.75);
+            INSERT INTO usage_events VALUES('claude','a','3',\(t-60),'x',2,0,0,0,NULL);
+            INSERT INTO usage_events VALUES('claude','a','4',\(t-3630),'x',7,0,0,0,0.5);
+            INSERT INTO usage_events VALUES('claude','a','5',\(t-30),'y',8,0,0,0,1.0);
+            INSERT INTO usage_events VALUES('claude','b','6',\(t-40),'x',11,2,3,4,9);
+            """
+            try assertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            let all = AccountUsageReader.readAccounts(provider: "claude", directory: directory, now: date)
+            let compact = AccountUsageReader.hourlyAccounts(provider: "claude", directory: directory, now: date, calendar: calendar)
+            try assertEqual(compact.accounts["a"]?.count, 4)
+            try assertEqual(compact.accounts["b"]?.count, 1)
+            try assertEqual(compact.accounts["a"]?.map(\.date).max(), date.addingTimeInterval(-30))
+            for period in UsagePeriod.allCases {
+                let old = LocalUsageSummary.make(events: all.accounts["a"]!, catalog: nil, period: period, now: date, calendar: calendar)
+                let new = LocalUsageSummary.make(events: compact.accounts["a"]!, catalog: nil, period: period, now: date, calendar: calendar)
+                try assertEqual(new.trend.map(\.tokens), old.trend.map(\.tokens))
+                try assertEqual(new.tokens, old.tokens)
+                try assertEqual(new.dollars, old.dollars)
+                try assertEqual(new.unpricedTokens, old.unpricedTokens)
+            }
+            var count = 0
+            let notice = AccountUsageReader.scan(provider: "claude", directory: directory, start: date.addingTimeInterval(-30), now: date) { _,_ in count += 1 }
+            try assertTrue(notice == nil)
+            try assertEqual(count, 2)
         }
         failures += check("captured spend prices rows stored without a price from the catalog") {
             let directory = root.appendingPathComponent("tracking-unpriced")

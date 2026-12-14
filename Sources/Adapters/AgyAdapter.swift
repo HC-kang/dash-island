@@ -502,7 +502,7 @@ struct AgyAdapter: VendorAdapter {
         try CredentialStore.writeSecret(data, to: path)
     }
 
-    /// `fetchAvailableModels` → rings. Dedupes shared quota counters (oh-my-pi).
+    /// `fetchAvailableModels` → rings. Dedupes repeated observations only within a model.
     static func parseAvailableModelsResponse(data: Data, fetchedAt: Date = Date()) -> UsageSnapshot {
         guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let models = obj["models"] as? [String: Any]
@@ -512,7 +512,7 @@ struct AgyAdapter: VendorAdapter {
 
         var windows: [WindowUsage] = []
         var seen = Set<String>()
-        for (modelId, raw) in models {
+        for (modelId, raw) in models.sorted(by: { $0.key < $1.key }) {
             guard let info = raw as? [String: Any] else { continue }
             for quota in quotaInfos(from: info) {
                 guard let remaining = remainingFraction(quota), remaining.isFinite else { continue }
@@ -521,17 +521,12 @@ struct AgyAdapter: VendorAdapter {
                 let reset = parseResetTime(quota["resetTime"])
                 let label = (info["displayName"] as? String)
                     ?? shortModelLabel(modelId)
-                let key = "\(Int((used * 1000).rounded()))-\(kind.rawValue)-\(reset?.timeIntervalSince1970 ?? 0)"
+                let key = "\(modelId)-\(Int((used * 1000).rounded()))-\(kind.rawValue)-\(reset?.timeIntervalSince1970 ?? 0)"
                 if seen.contains(key) { continue }
                 seen.insert(key)
-                windows.append(
-                    WindowUsage(
-                        usedFraction: used,
-                        resetAt: reset,
-                        kind: kind,
-                        labelOverride: label
-                    )
-                )
+                var window = WindowUsage(usedFraction: used, resetAt: reset, kind: kind, labelOverride: label)
+                window.burnModelID = modelId
+                windows.append(window)
             }
         }
         windows.sort { $0.usedFraction > $1.usedFraction }
@@ -901,8 +896,10 @@ struct AgyAdapter: VendorAdapter {
     /// one googleusercontent id; the first hit is often the wrong one.
     private static func loadBinaryOAuth() -> BinaryOAuth {
         if let cached = oauthCache.withLock({ $0.binary }) { return cached }
+        // This executable can be hundreds of MB. Let the OS reclaim clean
+        // file-backed pages instead of allocating a private copy at startup.
         guard let path = locateAgyBinary(),
-              let data = try? Data(contentsOf: URL(fileURLWithPath: path))
+              let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe)
         else { return BinaryOAuth(ids: [], secrets: []) }
         let loaded = BinaryOAuth(
             ids: Array(scanEmbeddedClientIDs(data).reversed()),

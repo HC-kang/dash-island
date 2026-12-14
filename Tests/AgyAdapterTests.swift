@@ -108,6 +108,29 @@ enum AgyAdapterSuite {
             try assertTrue(!snap.primary.isReported)
         }
 
+        failures += check("models with matching usage and resets stay independently selectable") {
+            let json = """
+            {"models":{
+                "pro":{"displayName":"Pro","quotaInfo":{"remainingFraction":0.8,"resetTime":"2026-08-18T12:00:00Z"}},
+                "flash":{"displayName":"Flash","quotaInfo":{"remainingFraction":0.8,"resetTime":"2026-08-18T12:00:00Z"}}
+            }}
+            """
+            let result = AgyAdapter.parseAvailableModelsResponse(data: Data(json.utf8))
+            try assertEqual(result.scopes(for: "agy").map(\.scopeName).sorted(), ["Flash", "Pro"])
+        }
+
+        failures += check("identical display names preserve distinct model IDs for the burn needle") {
+            let json = """
+            {"models":{
+                "a":{"displayName":"Shared","quotaInfo":{"remainingFraction":0.8}},
+                "b":{"displayName":"Shared","quotaInfo":{"remainingFraction":0.2}}
+            }}
+            """
+            let result = AgyAdapter.parseAvailableModelsResponse(data: Data(json.utf8))
+            try assertEqual(result.primary.scopeName, "Shared")
+            try assertEqual(result.primary.burnModelID, "b")
+        }
+
         failures += check("daily or unlabeled quota is not a 5h window") {
             let json = """
             {"models":{

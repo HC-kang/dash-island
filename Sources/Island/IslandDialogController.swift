@@ -7,7 +7,10 @@ import SwiftUI
 final class IslandDialogController: NSWindowController, NSWindowDelegate {
     static let shared = IslandDialogController()
 
-    private(set) var isOpen = false
+    /// Open modal dialogs. A dialog can open while another is up (a login
+    /// finishing under a reset confirm); each gets its own panel.
+    private var depth = 0
+    var isOpen: Bool { depth > 0 }
     /// Non-modal login wait (does not use runModal).
     private(set) var isProgressOpen = false
 
@@ -22,29 +25,9 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
     private var progressPanel: NSPanel?
 
     private init() {
-        let panel = DialogPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
-            styleMask: [.titled, .closable, .fullSizeContentView],
-            backing: .buffered,
-            defer: false
-        )
-        panel.title = "Dash Island"
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
-        panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .black
-        panel.isFloatingPanel = true
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
-        panel.standardWindowButton(.closeButton)?.isHidden = true
+        let panel = Self.makePanel()
         super.init(window: panel)
-        panel.delegate = self
-        panel.onCancel = { [weak self] in
-            if self?.isOpen == true { self?.finish(.cancelled) }
-        }
+        adopt(panel)
         // Dialog panels hide while the app is inactive (e.g. during browser login)
         // and come back on activation. Release the island meanwhile; a hidden
         // panel must not hold it expanded over the other app.
@@ -65,6 +48,35 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    private static func makePanel() -> DialogPanel {
+        let panel = DialogPanel(
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            styleMask: [.titled, .closable, .fullSizeContentView],
+            backing: .buffered,
+            defer: false
+        )
+        panel.title = "Dash Island"
+        panel.titleVisibility = .hidden
+        panel.titlebarAppearsTransparent = true
+        panel.isMovableByWindowBackground = true
+        panel.isReleasedWhenClosed = false
+        panel.backgroundColor = .black
+        panel.isFloatingPanel = true
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
+        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
+        panel.standardWindowButton(.zoomButton)?.isHidden = true
+        panel.standardWindowButton(.closeButton)?.isHidden = true
+        return panel
+    }
+
+    private func adopt(_ panel: DialogPanel) {
+        panel.delegate = self
+        panel.onCancel = { [weak self] in
+            if self?.isOpen == true { self?.finish(.cancelled) }
+        }
+    }
 
     // MARK: - Public API
 
@@ -90,8 +102,7 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
                 self?.finish(.cancelled)
             }
         )
-        present(view, height: vendorID == nil ? 210 : 236)
-        switch outcome {
+        switch present(view, height: vendorID == nil ? 210 : 236) {
         case .text(let s): return s
         default: return nil
         }
@@ -115,8 +126,7 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
             onConfirm: { [weak self] in self?.finish(.confirmed) },
             onCancel: { [weak self] in self?.finish(.cancelled) }
         )
-        present(view, height: 168)
-        if case .confirmed = outcome { return true }
+        if case .confirmed = present(view, height: 168) { return true }
         return false
     }
 
@@ -203,9 +213,22 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
 
     // MARK: - Presentation
 
-    private func present<V: View>(_ view: V, height: CGFloat) {
+    /// Runs one modal dialog and returns how it ended. A dialog opened while
+    /// another is up gets a fresh panel: sharing the panel swapped the outer
+    /// content, then hid it while the outer modal session kept running, so the
+    /// app ignored clicks with no visible dialog.
+    private func present<V: View>(_ view: V, height: CGFloat) -> Outcome {
         hideProgress()
-        guard let panel = window as? NSPanel else { return }
+        guard let base = window as? DialogPanel else { return .cancelled }
+        let panel: DialogPanel
+        if isOpen {
+            panel = Self.makePanel()
+            adopt(panel)
+        } else {
+            panel = base
+        }
+        // The outer dialog has not ended yet; keep its slot for when it does.
+        let outer = outcome
         outcome = .cancelled
 
         let host = NSHostingController(rootView: view)
@@ -230,8 +253,10 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
             panel.center()
         }
 
-        isOpen = true
-        NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: true)
+        depth += 1
+        if depth == 1 {
+            NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: true)
+        }
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
 
@@ -240,8 +265,16 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
 
         panel.orderOut(nil)
         panel.contentViewController = nil
-        isOpen = false
-        NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: false)
+        depth -= 1
+        if depth == 0 {
+            NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: false)
+        } else {
+            // Return / Escape go to the key window; hand them back to the outer dialog.
+            NSApp.modalWindow?.makeKeyAndOrderFront(nil)
+        }
+        let result = outcome
+        outcome = outer
+        return result
     }
 
     private func finish(_ outcome: Outcome) {

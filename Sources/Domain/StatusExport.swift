@@ -2,14 +2,17 @@ import Foundation
 
 /// `status.json` for scripts (sketchybar, tmux, Raycast): an allowlisted
 /// snapshot of what the island shows. Never holds tokens or file paths.
-struct StatusExport: Encodable, Equatable {
-    struct Window: Encodable, Equatable {
+struct StatusExport: Codable, Equatable, Sendable {
+    struct Window: Codable, Equatable, Sendable {
         var label: String
         var usedPercent: Int
         var resetAt: Date?
+        var cached: Bool? = nil
+        var limit: Int64? = nil
+        var blocked: Bool? = nil
     }
 
-    struct Account: Encodable, Equatable {
+    struct Account: Codable, Equatable, Sendable, Identifiable {
         /// `UUID.short`.
         var id: String
         var label: String
@@ -19,6 +22,14 @@ struct StatusExport: Encodable, Equatable {
         var windows: [Window]
         var lastSuccessAt: Date?
         var stale: Bool
+        var plan: String? = nil
+        var passes: [ResetPass]? = nil
+        var burn: Double? = nil
+        var recentCallAt: Date? = nil
+        var lastIncreaseAt: Date? = nil
+        var claudeWeeklyOnly: Bool? = nil
+        var codexWeeklyOnly: Bool? = nil
+        var accessDenied: Bool? = nil
     }
 
     var version = 1
@@ -34,7 +45,8 @@ struct StatusExport: Encodable, Equatable {
 
     static func make(widgets: [WidgetViewModel], now: Date) -> StatusExport {
         StatusExport(generatedAt: now, accounts: widgets.map { w in
-            let windows = w.usageSnapshot.map { s in
+            let snapshot = w.identityMismatch ? nil : w.usageSnapshot
+            let windows = snapshot.map { s in
                 ([s.primary] + [s.secondary, s.tertiary].compactMap { $0 } + s.extras).filter(\.isReported)
             } ?? []
             return Account(
@@ -43,9 +55,19 @@ struct StatusExport: Encodable, Equatable {
                 vendor: w.vendorID,
                 // Machine field: fixed English values, never the localized label.
                 health: w.health == .ok ? "ok" : w.health == .warn ? "warn" : "error",
-                windows: windows.map { Window(label: $0.displayLabel, usedPercent: IslandGlance.percent($0.usedFraction), resetAt: $0.resetAt) },
+                windows: windows.map { Window(label: $0.displayLabel, usedPercent: IslandGlance.percent($0.usedFraction), resetAt: $0.resetAt, cached: $0.cached, limit: $0.limitTokens, blocked: $0.accessBlocked) },
                 lastSuccessAt: w.lastSuccessAt,
-                stale: w.usageSnapshot?.error != nil
+                stale: w.readingIssue(at: now) != nil || snapshot?.monthlyLookupFailed == true || snapshot?.ordinaryUsageAllowed == false,
+                plan: Account.tier(snapshot?.plan),
+                passes: snapshot?.resetPasses ?? snapshot?.resetCreditsAvailable.map {
+                    $0 > 0 ? [ResetPass(scope: .unknown, count: $0)] : []
+                },
+                burn: snapshot != nil && w.burnRatio.isFinite ? BurnMotion.clampedRatio(w.burnRatio) : nil,
+                recentCallAt: snapshot == nil ? nil : w.recentCallAt,
+                lastIncreaseAt: snapshot == nil ? nil : w.lastIncreaseAt,
+                claudeWeeklyOnly: w.vendorID == "claude" ? snapshot?.claudeWeeklyOnly : nil,
+                codexWeeklyOnly: w.vendorID == "codex" ? snapshot?.codexWeeklyOnly : nil,
+                accessDenied: snapshot?.ordinaryUsageAllowed == false ? true : nil
             )
         })
     }

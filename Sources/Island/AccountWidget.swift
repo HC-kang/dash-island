@@ -4,6 +4,7 @@ import SwiftUI
 /// (body usage · status chip · warning caption — like the status light).
 struct AccountWidget: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.islandMotion) private var motion
     let model: WidgetViewModel
     var isDragging: Bool = false
     var isDropTarget: Bool = false
@@ -29,41 +30,78 @@ struct AccountWidget: View {
     /// Gap between cell bottom and the top edge of hang-down tips.
     static let tipGap: CGFloat = AccountHoverTips.tipGap
 
+    private var focus: WindowUsage? {
+        guard !model.isAwaitingFirstSample, let s = model.usageSnapshot else { return nil }
+        return s.ownWindows.filter { $0.isReported && $0.usedFraction >= 1 }
+            .max { ($0.resetAt ?? .distantFuture) < ($1.resetAt ?? .distantFuture) } ?? s.primary
+    }
+
+    private var centerLabel: String? {
+        guard let focus else { return nil }
+        if model.vendorID == "agy" { return String(localized: "Model") }
+        return Locale.ui.identifier.hasPrefix("ko") ? WorkForecast.windowName(focus.kind.shortLabel) : focus.kind.shortLabel
+    }
+
+    private var showingSecondary: Bool {
+        guard let focus, let snapshot = model.usageSnapshot else { return false }
+        return focus != snapshot.primary && model.secondaryFraction != nil
+    }
+
+    private var focusPercent: Int {
+        if showingSecondary, let secondary = model.secondaryFraction {
+            return IslandGlance.percent(secondary)
+        }
+        return model.centerPercent
+    }
+
     var body: some View {
+        let signals = [model.recentCallAt, model.lastIncreaseAt].compactMap { $0 }
+        // Expire a badge even if the next poll is delayed. No repeating timer.
+        TimelineView(.explicit([Date.distantPast] + signals.map { $0.addingTimeInterval(180) }.sorted())) { _ in
+            let activity = DialActivity.signal(call: model.recentCallAt, increase: model.lastIncreaseAt, at: Date())
+            cell(activity: activity)
+        }
+    }
+
+    private func cell(activity: DialActivity) -> some View {
         ZStack(alignment: .topTrailing) {
             VStack(spacing: 2) {
                 ZStack {
                     GaugeRingView(
-                        primaryFraction: model.primaryFraction,
-                        projectedPrimaryFraction: model.projectedPrimaryFraction,
-                        secondaryFraction: model.secondaryFraction,
+                        primaryFraction: showingSecondary ? model.secondaryFraction ?? model.primaryFraction : model.primaryFraction,
+                        projectedPrimaryFraction: showingSecondary ? nil : model.projectedPrimaryFraction,
+                        secondaryFraction: showingSecondary ? model.primaryFraction : model.secondaryFraction,
                         tertiaryFraction: model.tertiaryFraction,
-                        centerPercent: model.centerPercent,
+                        centerPercent: focusPercent,
                         burnRatio: model.burnRatio,
                         tint: model.tint,
                         size: Self.gaugeSize,
-                        phaseOffset: BurnMotion.phaseOffset(for: model.id)
+                        phaseOffset: BurnMotion.phaseOffset(for: model.id),
+                        centerLabel: centerLabel, activity: activity
                     )
-                    .opacity(model.isAwaitingFirstSample ? 0.22 : 1)
+                    .opacity(model.isAwaitingFirstSample ? 0 : model.staleAtBuild ? 0.54 : 1)
+                    .animation(reduceMotion || !motion.allowsMotion ? nil : .easeInOut(duration: 0.42), value: model.burnRatio)
                     // A new reading sweeps the rings instead of snapping.
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: model.primaryFraction)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: model.secondaryFraction)
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: model.tertiaryFraction)
 
                     if model.isAwaitingFirstSample {
-                        ProgressView()
-                            .controlSize(.small)
-                            .colorScheme(.dark)
-                            .transition(.opacity)
+                        if model.latestFailed {
+                            Image(systemName: "exclamationmark.circle")
+                                .font(.system(size: 24)).foregroundStyle(IslandColor.warning)
+                        } else {
+                            ProgressView().controlSize(.small).colorScheme(.dark).transition(.opacity)
+                        }
                     }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.25), value: model.isAwaitingFirstSample)
                 .frame(width: Self.gaugeSize, height: Self.gaugeSize)
+                .offset(y: 2)
 
-                // 10pt / 62%: 8pt at 42% was unreadable on 1x displays (ui-11).
                 Text(model.title)
-                    .font(.system(size: 10, weight: .medium, design: .monospaced))
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(DialText.account)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: Self.cellSize - 8)
@@ -79,12 +117,14 @@ struct AccountWidget: View {
             .padding(.bottom, 4)
             // Top-align so growing captions cannot center-shift the gauge upward.
             .frame(width: Self.cellSize, height: Self.cellHeight, alignment: .top)
-            .background(cellBackground)
-            .animation(.easeOut(duration: 0.55), value: model.burnRatio)
+            .background(cellBackground(activity))
+            .overlay(alignment: .topTrailing) {
+                DialActivityMark(activity: activity).padding(.trailing, 6).padding(.top, 69)
+            }
             .overlay(alignment: .topLeading) {
-                VendorLogoBadge(vendorID: model.vendorID)
-                    .padding(.top, 7)
-                    .padding(.leading, 7)
+                VendorLogoView(vendorID: model.vendorID, size: 11)
+                    .padding(.top, 8)
+                    .padding(.leading, 9)
                     .allowsHitTesting(false)
             }
             // Body hover = usage only. Status + caption own their hovers.
@@ -159,7 +199,7 @@ struct AccountWidget: View {
             if !isDragging { UsageDetailPanel.shared.toggle(model: model) }
         }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilitySummary)
+        .accessibilityLabel([accessibilitySummary, activity.label].compactMap { $0 }.joined(separator: ". "))
         .accessibilityHint("Click to open or close usage details")
         .accessibilityAddTraits(.isButton)
         .accessibilityAction { UsageDetailPanel.shared.toggle(model: model) }
@@ -217,65 +257,9 @@ struct AccountWidget: View {
         }
     }
 
-    /// Hot chrome keys off **used** quota, never Remaining-flipped display %.
-    private var isHot: Bool {
-        model.usedPrimaryFraction >= 0.7 || model.burnRatio >= 1.5
-    }
-
-    /// Continuous card energy from burn (Apple-quiet: lift fill / warm edge, no bounce).
-    private var cellBackground: some View {
-        let burn = model.burnRatio
-        let lift = BurnMotion.cellFillLift(ratio: burn)
-        let borderBoost = BurnMotion.cellBorderBoost(ratio: burn)
-        let warmth = BurnMotion.cellBorderWarmth(ratio: burn)
-        let baseBorder: Double = {
-            if isDropTarget { return 0.35 }
-            if isHot || isHovered || isDragging { return 0.14 }
-            return 0.06
-        }()
-        let borderOp = min(0.28, baseBorder + borderBoost)
-        // White edge → slight warm red as pace rises past cruise.
-        let w = min(1, max(0, warmth))
-        let borderColor = isDropTarget
-            ? Color.white
-            : Color(
-                red: 1.0 * (1 - w) + 0.97 * w,
-                green: 1.0 * (1 - w) + 0.48 * w,
-                blue: 1.0 * (1 - w) + 0.42 * w
-            )
-        let warmAccent = IslandColor.critical
-
-        return RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(
-                RadialGradient(
-                    colors: [
-                        Color(white: min(0.12, (isHot ? 0.09 : 0.07) + lift)),
-                        Color(white: 0.03)
-                    ],
-                    center: .init(x: 0.5, y: 0.40),
-                    startRadius: 0,
-                    endRadius: 70
-                )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        borderColor.opacity(borderOp),
-                        lineWidth: isDropTarget ? 1.5 : 1
-                    )
-            )
-            // Faint warm outer veil only in overdrive — soft, not neon.
-            .overlay {
-                let od = BurnMotion.overdrive(ratio: burn)
-                if od > 0.05 {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(
-                            warmAccent.opacity(0.06 + od * 0.10),
-                            lineWidth: 1
-                        )
-                        .blur(radius: 0.6)
-                }
-            }
+    private func cellBackground(_ activity: DialActivity) -> some View {
+        DialSurface(selected: isDropTarget,
+                    highlighted: isHovered || isDragging, radius: 15, activity: activity)
             .shadow(color: isDragging ? Color.black.opacity(0.45) : .clear, radius: isDragging ? 12 : 0, y: 6)
     }
 
@@ -290,7 +274,7 @@ struct AccountWidget: View {
         model.lastCheckedAt != nil || model.retryAt != nil || model.lastSuccessAt != nil
     }
 
-    /// Fixed-height caption row — blank when healthy so layout never reflows.
+    /// Fixed-height caption row for the reset time, secondary usage or a warning.
     @ViewBuilder
     private var captionSlot: some View {
         if model.errorCaption != nil || model.noticeCaption != nil {
@@ -305,9 +289,26 @@ struct AccountWidget: View {
                 // The age lives in the caption card: the cell fits ~14 characters.
                 captionLabel(model.errorCaption ?? model.noticeCaption ?? "", isError: model.errorCaption != nil)
             }
+        } else if model.staleAtBuild && !model.isAwaitingFirstSample {
+            captionLabel(String(localized: "Previous reading"), isError: false)
+        } else if let top = focus {
+            let weekly = model.usageSnapshot?.secondary.flatMap { window -> String? in
+                guard window.kind == .weekly, window.isReported, top.kind != .weekly else { return nil }
+                return WorkForecast.windowName("wk") + " " + String(IslandGlance.percent(window.usedFraction)) + "%"
+            }
+            let scoped = model.usageSnapshot?.tertiary.flatMap { window -> String? in
+                guard model.vendorID == "claude", top.kind == .weekly,
+                      model.usageSnapshot?.secondary == nil, window.isReported,
+                      let fraction = model.tertiaryFraction else { return nil }
+                return window.displayLabel + " " + String(IslandGlance.percent(fraction)) + "%"
+            }
+            let reset = top.resetAt.map { "↻ " + UsagePace.clock($0, now: Date()) }
+            Text(top.usedFraction >= 1 ? String(localized: "Limit reached") : (scoped ?? reset ?? weekly ?? String(localized: "used")))
+                .font(.system(size: 10, weight: top.usedFraction >= 0.8 ? .semibold : .regular)).monospacedDigit()
+                .foregroundStyle(top.usedFraction >= 1 ? IslandColor.critical : top.usedFraction >= 0.8 ? IslandColor.warning : DialText.detail)
+                .lineLimit(1).minimumScaleFactor(0.85)
         } else {
-            Color.clear
-                .accessibilityHidden(true)
+            Color.clear.accessibilityHidden(true)
         }
     }
 
@@ -350,7 +351,7 @@ struct AccountWidget: View {
 
             Circle()
                 .fill(statusDotColor)
-                .frame(width: 7, height: 7)
+                .frame(width: 6, height: 6)
                 .overlay(
                     Circle()
                         .strokeBorder(Color.black.opacity(0.35), lineWidth: 0.5)
@@ -367,6 +368,8 @@ struct AccountWidget: View {
     }
 
     private var statusDotColor: Color {
+        if model.staleAtBuild || model.isAwaitingFirstSample { return IslandColor.warning }
+        if focus?.usedFraction == 1 { return IslandColor.critical }
         switch model.health {
         case .ok:
             return IslandColor.ok // soft green
@@ -403,7 +406,8 @@ struct AccountWidget: View {
     }
 
     private var accessibilitySummary: String {
-        var parts = [String(localized: "\(model.title), \(model.centerPercent) percent")]
+        var parts = model.isAwaitingFirstSample ? [model.title, model.errorCaption ?? WorkForecast.Reason.waiting.label] : [String(localized: "\(model.title), \(focusPercent) percent")]
+        if model.staleAtBuild && !model.isAwaitingFirstSample { parts.append(WorkForecast.Reason.stale.label) }
         if let caption = model.errorCaption, !caption.isEmpty {
             parts.append(caption)
         }

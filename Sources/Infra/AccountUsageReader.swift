@@ -46,6 +46,52 @@ enum AccountUsageReader {
         return .init(events: result.accounts[identity] ?? [], notice: result.notice)
     }
 
+    /// Recent completed calls, including models with no dollar price. Read only the
+    /// last three minutes using the collector's provider/time index. Keep identities
+    /// in memory and use the same token weighting as the managed Claude log reader.
+    struct Activity: Equatable, Sendable {
+        let lastCall: Date
+        let ratio: Double
+        func isRecent(at now: Date) -> Bool { (0..<180).contains(now.timeIntervalSince(lastCall)) }
+    }
+
+    static func recentActivity(directory: URL = directory, now: Date, since: Date = .distantPast) -> [String: Activity] {
+        let file = directory.appendingPathComponent("account-usage.sqlite")
+        var pointer: OpaquePointer?
+        guard sqlite3_open_v2(file.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
+              let db = pointer else {
+            if let pointer { sqlite3_close(pointer) }
+            return [:]
+        }
+        defer { sqlite3_close(db) }
+        sqlite3_busy_timeout(db, 150)
+        let sql = """
+        SELECT identity, MAX(timestamp), TOTAL(input + output + cache_write + cache_read * 0.05)
+          FROM usage_events
+         WHERE provider IN ('codex', 'claude') AND timestamp > ? AND timestamp <= ? AND timestamp >= ?
+           AND input >= 0 AND output >= 0 AND cache_write >= 0 AND cache_read >= 0
+           AND (input > 0 OR output > 0 OR cache_write > 0 OR cache_read > 0)
+         GROUP BY identity
+        """
+        var statement: OpaquePointer?
+        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, now.timeIntervalSince1970 - 180)
+        sqlite3_bind_double(statement, 2, now.timeIntervalSince1970)
+        sqlite3_bind_double(statement, 3, since.timeIntervalSince1970)
+        var result: [String: Activity] = [:]
+        while true {
+            let rc = sqlite3_step(statement)
+            if rc == SQLITE_DONE { return result }
+            guard rc == SQLITE_ROW, let id = sqlite3_column_text(statement, 0) else { return [:] }
+            let key = String(cString: id)
+            let tokens = sqlite3_column_double(statement, 2)
+            guard !key.isEmpty, tokens.isFinite, tokens > 0 else { continue }
+            result[key] = Activity(lastCall: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+                                   ratio: min(2, tokens / 25_000))
+        }
+    }
+
     /// Captured spend for one identity in a half-open range, or nil when the
     /// database is missing or unreadable. Kept as a single indexed query because the
     /// between-poll projection calls it on every scheduler tick — never reuse the
@@ -132,15 +178,65 @@ enum AccountUsageReader {
     // Read all identities in one SQLite snapshot so account and total views agree.
     static func readAccounts(provider: String, directory: URL = directory,
                              now: Date = Date()) -> (accounts: [String: [LocalUsageEvent]], notice: String?) {
+        let start = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: now))!
+        var accounts: [String: [LocalUsageEvent]] = [:]
+        let notice = scan(provider: provider, directory: directory, start: start, now: now, includeID: true) { key, event in
+            accounts[key, default: []].append(event)
+        }
+        return (accounts, notice)
+    }
+
+    /// The notch detail only uses local-hour totals and the last call time.
+    /// Keep reported and inferred prices separate. Preserve local calendar
+    /// boundaries (including DST) and the pricing catalog's UTC day boundary.
+    static func hourlyAccounts(provider: String, directory: URL = directory, now: Date = Date(),
+                               calendar: Calendar = .current) -> (accounts: [String: [LocalUsageEvent]], notice: String?) {
+        struct Bucket: Hashable {
+            let identity: String
+            let model: String
+            let hour: Date
+            let utcDay: Int
+            let priced: Bool
+        }
+        let start = calendar.date(byAdding: .day, value: -29, to: calendar.startOfDay(for: now))!
+        var bins = [Bucket: LocalUsageEvent]()
+        var accounts = [String: [LocalUsageEvent]]()
+        var span: DateInterval?
+        let notice = scan(provider: provider, directory: directory, start: start, now: now) { identity, event in
+            if span == nil || event.date < span!.start || event.date >= span!.end {
+                span = calendar.dateInterval(of: .hour, for: event.date)
+            }
+            let key = Bucket(identity: identity, model: event.model, hour: span?.start ?? event.date,
+                             utcDay: Int(event.date.timeIntervalSince1970 / 86400), priced: event.reportedDollars != nil)
+            guard var prior = bins[key] else { bins[key] = event; return }
+            let sum = prior.tokens + event.tokens
+            guard sum.valid else {
+                accounts[identity, default: []].append(prior)
+                bins[key] = event
+                return
+            }
+            prior.tokens = sum
+            prior.date = max(prior.date, event.date)
+            if let cost = event.reportedDollars { prior.reportedDollars = (prior.reportedDollars ?? 0) + cost }
+            bins[key] = prior
+        }
+        for (key, event) in bins { accounts[key.identity, default: []].append(event) }
+        return (accounts, notice)
+    }
+
+    /// One read-only SQLite snapshot, bounded by the requested interval.
+    /// Do not materialize the provider's event history for a chart.
+    static func scan(provider: String, directory: URL, start: Date, now: Date, includeID: Bool = false,
+                     visit: (String, LocalUsageEvent) -> Void) -> String? {
         let file = directory.appendingPathComponent("account-usage.sqlite")
         guard FileManager.default.fileExists(atPath: file.path) else {
-            return (accounts: [:], notice: String(localized: "Account tracking is not connected yet."))
+            return String(localized: "Account tracking is not connected yet.")
         }
         var pointer: OpaquePointer?
         guard sqlite3_open_v2(file.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
               let db = pointer else {
             if let pointer { sqlite3_close(pointer) }
-            return (accounts: [:], notice: String(localized: "Account history could not be read. Try again shortly."))
+            return String(localized: "Account history could not be read. Try again shortly.")
         }
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 500)
@@ -150,28 +246,27 @@ enum AccountUsageReader {
         FROM usage_events WHERE provider=? AND timestamp>=? AND timestamp<=?
         """
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            return (accounts: [:], notice: String(localized: "Account history format could not be read."))
+            return String(localized: "Account history format could not be read.")
         }
         defer { sqlite3_finalize(statement) }
         let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
         sqlite3_bind_text(statement, 1, provider, -1, transient)
-        let start = Calendar.current.date(byAdding: .day, value: -30, to: Calendar.current.startOfDay(for: now))!
         sqlite3_bind_double(statement, 2, start.timeIntervalSince1970)
         sqlite3_bind_double(statement, 3, now.timeIntervalSince1970)
-        var accounts: [String: [LocalUsageEvent]] = [:]
-        while true {
+        while !Task.isCancelled {
             let status = sqlite3_step(statement)
-            if status == SQLITE_DONE { return (accounts: accounts, notice: nil) }
+            if status == SQLITE_DONE { return nil }
             guard status == SQLITE_ROW, let id = sqlite3_column_text(statement, 0), let model = sqlite3_column_text(statement, 2),
                   let identity = sqlite3_column_text(statement, 8) else {
-                return (accounts: accounts, notice: String(localized: "Some account records could not be read."))
+                return String(localized: "Some account records could not be read.")
             }
             let tokens = UsageTokens(input: sqlite3_column_int64(statement, 3), output: sqlite3_column_int64(statement, 4),
                                      cacheWrite: sqlite3_column_int64(statement, 5), cacheRead: sqlite3_column_int64(statement, 6))
             guard tokens.valid else { continue }
-            accounts[String(cString: identity), default: []].append(LocalUsageEvent(id: String(cString: id), date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
+            visit(String(cString: identity), LocalUsageEvent(id: includeID ? String(cString: id) : "", date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
                 model: String(cString: model), tokens: tokens,
                 reportedDollars: sqlite3_column_type(statement, 7) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 7)))
         }
+        return String(localized: "Some account records could not be read.")
     }
 }

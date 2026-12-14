@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Slot grid (min 3). Skeleton + widget share the same cell (no dual layout).
+/// Slot grid. Skeleton + widget share the same cell (no dual layout).
 /// Drag: move past the threshold; neighbors offset to open a drop preview.
 /// Widgets retain account identity across reorders. Trash magnet deletes.
 struct GaugeClusterView: View {
@@ -48,7 +48,7 @@ struct GaugeClusterView: View {
 
     private static let maxSlots = IslandModel.maxItems
     private static let maxVisible = IslandModel.maxVisibleSlots
-    private static let minSlots = 3
+    private static let minSlots = 1
     private static let gap: CGFloat = IslandModel.cellGap
     private static let trashMagnetEnter: CGFloat = 72
     private static let trashMagnetExit: CGFloat = 96
@@ -141,7 +141,7 @@ struct GaugeClusterView: View {
         // animate island width. Those layout storms froze the whole app.
         HStack(spacing: 0) {
             ZStack(alignment: .top) {
-                slotRow
+                if !showEmptyAdd { slotRow }
 
                 if showEmptyAdd && draggingID == nil {
                     CenteredAddButton { adapter in

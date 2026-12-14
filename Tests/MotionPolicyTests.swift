@@ -10,8 +10,13 @@ enum MotionPolicySuite {
             try assertTrue(MotionPolicy.rimFrameInterval(live, expanded: false, fetching: false) == nil)
             try assertTrue(MotionPolicy.rimFrameInterval(live, expanded: false, fetching: true) != nil)
         }
-        f += check("expanded rim flows while visible") {
+        f += check("expanded rim sweeps once without keeping the gauge animation running") {
             try assertTrue(MotionPolicy.rimFrameInterval(live, expanded: true, fetching: false) != nil)
+            let settled = MotionPolicy.Conditions(settled: true)
+            try assertTrue(settled.allowsMotion)
+            try assertTrue(MotionPolicy.rimFrameInterval(settled, expanded: true, fetching: false) == nil)
+            try assertTrue(MotionPolicy.gaugeFrameInterval(settled, burnRatio: 2) == nil)
+            try assertTrue(MotionPolicy.rimFrameInterval(settled, expanded: false, fetching: true) != nil)
         }
         f += check("reduce motion, low power and a hidden window freeze every animation") {
             let frozen = [

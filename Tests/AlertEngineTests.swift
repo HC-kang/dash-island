@@ -53,6 +53,15 @@ enum AlertEngineSuite {
         f += check("sign-in already broken at first read is not an alert") {
             try assertEqual(AlertEngine.signIn(account: "work", needsSignIn: true, memory: nil).0, nil)
         }
+        f += check("exhaustion and same-date reset rearm once, small corrections do not") {
+            var m = step(0.75, reset1, nil).1
+            for (percent, expected) in [(80,"warning"),(95,"critical"),(100,"critical"),(100,"none"),
+                                        (77,"none"),(0,"recovered"),(0,"none"),(81,"warning")] {
+                let result = step(Double(percent)/100, reset1, m)
+                try assertEqual(result.0?.kind ?? "none", expected)
+                m = result.1
+            }
+        }
         f += check("notification copy") {
             try assertEqual(UsageAlert.crossed(account: "work", window: "5h", percent: 96, critical: true).title, "work: 5h at 96%")
             try assertEqual(UsageAlert.recovered(account: "work", window: "wk").title, "work: wk limit reset")

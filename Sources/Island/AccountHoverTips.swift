@@ -50,6 +50,15 @@ enum AccountHoverTips {
                         .foregroundStyle(Color.white.opacity(0.55))
                         .padding(.top, 2)
                 }
+                if let at = model.recentCallAt, (0..<180).contains(context.date.timeIntervalSince(at)) {
+                    Label("Recent call at \(UsagePace.clock(at, now: context.date))", systemImage: "waveform")
+                        .font(.system(size: 10, weight: .medium))
+                        .modifier(ActivityInk())
+                } else if DialActivity.signal(call: nil, increase: model.lastIncreaseAt, at: context.date) == .increase {
+                    Label("Recent usage increase", systemImage: "chart.line.uptrend.xyaxis")
+                        .font(.system(size: 10, weight: .medium))
+                        .modifier(ActivityInk())
+                }
                 Text("Click for details")
                     .font(.system(size: 9, design: .monospaced))
                     .foregroundStyle(Color.white.opacity(0.45))

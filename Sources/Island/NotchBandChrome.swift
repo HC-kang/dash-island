@@ -11,6 +11,7 @@ struct NotchBandChrome: View {
     var glanceDot: Color = .clear
     var onOpenPrefs: () -> Void
 
+    @ObservedObject private var dashboard = DashboardStore.shared
     @ObservedObject private var orchestrator = UsageOrchestrator.shared
     @State private var gearHot = false
     @State private var syncHot = false
@@ -25,10 +26,11 @@ struct NotchBandChrome: View {
 
     private func bandText(_ text: String) -> some View {
         Text(text)
+            .minimumScaleFactor(0.8)
             .font(Typography.glance)
             .foregroundStyle(.white.opacity(Typography.glanceOpacity))
             .lineLimit(1)
-            .truncationMode(.tail)
+            .truncationMode(.head)
             .layoutPriority(-1)
     }
 
@@ -49,6 +51,19 @@ struct NotchBandChrome: View {
             .onHover { gearHot = $0 }
             .help("Preferences")
             .padding(.leading, 10)
+
+            Menu {
+                Button("Dash Island / Dashboard") { UsageOverviewWindow.shared.present() }
+                Divider()
+                Picker("Group", selection: $dashboard.focus) {
+                    Text("All groups").tag(nil as UUID?)
+                    ForEach(dashboard.book.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
+                }.pickerStyle(.inline)
+            } label: {
+                if let folder = dashboard.book.folders.first(where: { $0.id == dashboard.focus }) {
+                    Text(folder.name).lineLimit(1).font(.caption).frame(maxWidth: 45)
+                } else { Image(systemName: "gauge.with.dots.needle.50percent") }
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Groups & plans")
 
             if let leading = glance?.leading {
                 HStack(spacing: 5) {

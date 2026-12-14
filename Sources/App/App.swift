@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UserNotifications
 
 @main
 struct DashIslandApp: App {
@@ -7,33 +8,116 @@ struct DashIslandApp: App {
 
     var body: some Scene {
         Settings { EmptyView() }
+        #if ISLAND_DASHBOARD
+        MenuBarExtra("Dash Island Dashboard", systemImage: "gauge.with.dots.needle.50percent") {
+            Button("Dash Island / Dashboard") { UsageOverviewWindow.shared.present() }
+            Button("Quit Dash Island") { NSApp.terminate(nil) }.keyboardShortcut("q")
+        }
+        #elseif ISLAND_PREVIEW
+        MenuBarExtra("Dash Island Preview", systemImage: "gauge.with.dots.needle.50percent") {
+            PreviewMenu()
+        }
+        #endif
     }
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                            didReceive response: UNNotificationResponse) async {
+        if response.notification.request.content.userInfo["globalReset"] as? Bool == true {
+            await MainActor.run { UsageOverviewWindow.shared.present() }
+            return
+        }
+        guard let id = UUID(uuidString: response.notification.request.content.userInfo["account"] as? String ?? "") else { return }
+        await MainActor.run {
+            guard AccountStore.shared.accounts.contains(where: { $0.id == id }),
+                  let widget = UsageOrchestrator.shared.widgets.first(where: { $0.id == id }) else { return }
+            UsageDetailPanel.shared.show(model: widget)
+        }
+    }
+
     var island: IslandWindowController?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        #if ISLAND_PREVIEW
+        NSApp.setActivationPolicy(.regular)
+        #else
         NSApp.setActivationPolicy(.accessory)
+        #endif
         let env = ProcessInfo.processInfo.environment
         Log.level = Log.resolveLevel(env: env, defaults: .standard)
         Log.startFile(at: Log.defaultFileURL)
+        MainThreadWatchdog.shared.start()
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
         let commit = Bundle.main.object(forInfoDictionaryKey: "DashIslandCommit") as? String ?? "?"
         Log.app.info(
             "launch version=\(version) commit=\(commit) pid=\(ProcessInfo.processInfo.processIdentifier) level=\(Log.level) demo=\(env["DASHISLAND_DEMO"] == "1") support=\(CredentialStore.appSupportURL.path) file=\(Log.fileURL?.path ?? "off")"
         )
+        UNUserNotificationCenter.current().delegate = self
+        #if ISLAND_DASHBOARD
+        Task { @MainActor in
+            if await DashboardLauncher.openRunningIsland() {
+                NSApp.terminate(nil)
+            } else {
+                GlobalResetFeed.shared.start()
+                UsageOverviewWindow.shared.present()
+            }
+        }
+        #else
+        GlobalResetFeed.shared.start()
         AccountStore.shared.load()
         UsageOrchestrator.shared.startAutoRefresh()
         AlertCenter.shared.start()
+        WorkMonitor.shared.start()
         StatusFile.shared.start()
+        #if !ISLAND_PREVIEW
         CollectorUpdater.shared.updateIfOutdated()
+        #endif
+        #if ISLAND_PREVIEW
+        // The existing island stays in charge of its accounts and notch.
+        UsageOverviewWindow.shared.present()
+        #else
         island = IslandWindowController()
         island?.show()
+        #endif
+        #endif
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        UsageOverviewWindow.shared.present()
+        return true
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
 }
+
+#if ISLAND_PREVIEW
+/// Keyboard-accessible alternative when the island is hidden by a full-screen app.
+private struct PreviewMenu: View {
+    @ObservedObject private var usage = UsageOrchestrator.shared
+    var body: some View {
+        Button("Usage overview") { UsageOverviewWindow.shared.present() }
+        Divider()
+        ForEach(usage.widgets) { widget in
+            Button(widget.title) { UsageDetailPanel.shared.show(model: widget) }
+        }
+        if usage.widgets.count < AccountStore.maxAccounts {
+            Menu("Isolated login") {
+                Button("Connect Codex") { AccountChromeActions.beginAdd(adapter: CodexAppServer()) }
+            }
+        }
+        Divider()
+        if !usage.widgets.isEmpty { Button("Refresh") { usage.refresh() } }
+        Button("Settings") { PrefsWindowController.shared.show() }.keyboardShortcut(",")
+        Button("Quit Dash Island") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+}
+#endif

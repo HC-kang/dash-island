@@ -49,7 +49,7 @@ enum IslandGeometry {
         return statusBarThickness > 0 ? statusBarThickness : 24
     }
 
-    /// Black-body width: floor at 3 slots, grows through `maxVisibleSlots`, then scrolls.
+    /// Black-body width: keep enough room for notch controls, grow through `maxVisibleSlots`, then scrolls.
     static func expandedWidth(
         notchWidth: CGFloat,
         itemCount: Int,
@@ -58,6 +58,7 @@ enum IslandGeometry {
     ) -> CGFloat {
         let padTrailing = canAdd ? contentPadTrailingWithAdd : contentPadTrailing
         let addW = canAdd ? (addChevronWidth + (addRailOpen ? addRailWidth : 0)) : 0
+        if itemCount < 3 { return max(notchWidth + 136, itemCount == 0 ? 342 : 312) + (addRailOpen ? addRailWidth : 0) }
         return CGFloat(IslandClusterLayout.islandBodyWidth(
             itemCount: itemCount,
             maxVisible: maxVisibleSlots,

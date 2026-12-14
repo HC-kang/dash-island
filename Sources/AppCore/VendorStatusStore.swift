@@ -45,6 +45,10 @@ final class VendorStatusStore: ObservableObject {
         fetching = true
         defer { fetching = false }
 
+        #if ISLAND_PREVIEW
+        guard !AccountStore.shared.accounts.isEmpty else { return }
+        byVendor["codex"] = await Self.fetchOpenAI()
+        #else
         async let claude = Self.fetchClaude()
         async let openai = Self.fetchOpenAI()
         async let grok = Self.fetchXAI()
@@ -53,6 +57,7 @@ final class VendorStatusStore: ObservableObject {
         byVendor["claude"] = c
         byVendor["codex"] = o
         byVendor["grok"] = g
+        #endif
         NotificationCenter.default.post(name: .dashIslandVendorStatusChanged, object: nil)
     }
 

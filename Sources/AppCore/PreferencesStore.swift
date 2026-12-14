@@ -17,7 +17,7 @@ final class PreferencesStore: ObservableObject {
         case remaining
     }
 
-    /// Neon-style rim accent for the island edge (compact + expanded share one).
+    /// One accent for the rim, dial selection and recent activity.
     enum RimAccent: String, CaseIterable, Equatable, Sendable, Identifiable {
         case electric
         case cyber
@@ -43,24 +43,36 @@ final class PreferencesStore: ObservableObject {
             }
         }
 
-        /// Saturated neon for the flowing rim highlight.
-        var color: Color {
+        var color: Color { tint(white: 0) }
+
+        /// Lift small glyphs off the dark surfaces without a separate glow.
+        var ink: Color { tint(white: 0.34) }
+
+        private func tint(white: Double) -> Color {
+            let values: (Double, Double, Double)
             switch self {
-            case .electric: return Color(red: 0.15, green: 0.95, blue: 1.0)      // icy cyan
-            case .cyber: return Color(red: 0.20, green: 1.0, blue: 0.55)       // neon mint
-            case .plasma: return Color(red: 0.72, green: 0.25, blue: 1.0)      // electric violet
-            case .toxic: return Color(red: 0.55, green: 1.0, blue: 0.12)       // acid lime
-            case .laser: return Color(red: 1.0, green: 0.12, blue: 0.55)       // hot pink
-            case .ultraviolet: return Color(red: 0.45, green: 0.35, blue: 1.0) // deep UV blue
-            case .magma: return Color(red: 1.0, green: 0.22, blue: 0.08)       // neon red-orange
-            case .solar: return Color(red: 1.0, green: 0.92, blue: 0.15)       // electric yellow
+            case .electric: values = (0.15, 0.95, 1.0)      // icy cyan
+            case .cyber: values = (0.20, 1.0, 0.55)       // neon mint
+            case .plasma: values = (0.72, 0.25, 1.0)      // electric violet
+            case .toxic: values = (0.55, 1.0, 0.12)       // acid lime
+            case .laser: values = (1.0, 0.12, 0.55)       // hot pink
+            case .ultraviolet: values = (0.45, 0.35, 1.0) // deep UV blue
+            case .magma: values = (1.0, 0.22, 0.08)       // neon red-orange
+            case .solar: values = (1.0, 0.92, 0.15)       // electric yellow
             }
+            func lift(_ value: Double) -> Double { value + (1 - value) * white }
+            return Color(red: lift(values.0), green: lift(values.1), blue: lift(values.2))
         }
+    }
+
+    enum BaseTone: String, CaseIterable, Sendable {
+        case black, graphite, midnight
     }
 
     private enum Keys {
         static let displayMode = "DashIsland.displayMode"
         static let rimAccent = "DashIsland.rimAccent"
+        static let baseTone = "DashIsland.baseTone"
         /// Legacy split keys — ignored after single-rim migration.
         static let compactRim = "DashIsland.rimCompact"
         static let expandedRim = "DashIsland.rimExpanded"
@@ -68,6 +80,7 @@ final class PreferencesStore: ObservableObject {
         static let glanceRim = "DashIsland.glanceRim"
         static let glanceEars = "DashIsland.glanceEars"  // legacy Bool, migrated below
         static let glanceEarsMode = "DashIsland.glanceEarsMode"
+        static let planningAlerts = "DashIsland.planningAlerts"
         static let alertNotifications = "DashIsland.alertNotifications"
         static let glanceTotalVendors = "DashIsland.glanceTotalVendors"
         static let displayCurrency = "DashIsland.displayCurrency"
@@ -90,6 +103,10 @@ final class PreferencesStore: ObservableObject {
         }
     }
 
+    @Published var baseTone: BaseTone {
+        didSet { defaults.set(baseTone.rawValue, forKey: Keys.baseTone) }
+    }
+
     /// Compact rim turns amber/red when an account nears its limit or needs sign-in.
     @Published var glanceRim: Bool {
         didSet { defaults.set(glanceRim, forKey: Keys.glanceRim) }
@@ -101,11 +118,19 @@ final class PreferencesStore: ObservableObject {
     }
 
     /// macOS notifications at 80% / 95%, after a reset, and when sign-in is needed.
+    @Published var planningAlerts: Bool {
+        didSet { defaults.set(planningAlerts, forKey: Keys.planningAlerts) }
+    }
+
     @Published var alertNotifications: Bool {
         didSet { defaults.set(alertNotifications, forKey: Keys.alertNotifications) }
     }
 
-    /// Vendors whose accounts the left ear sums ("212/500%"). Empty: show the worst account.
+    @Published var comparisonIDs: Set<AccountID> {
+        didSet { defaults.set(comparisonIDs.map(\.uuidString), forKey: "DashIsland.comparison") }
+    }
+
+    /// Selected vendors for availability counts.
     @Published var glanceTotalVendors: [String] {
         didSet { defaults.set(glanceTotalVendors, forKey: Keys.glanceTotalVendors) }
     }
@@ -117,6 +142,7 @@ final class PreferencesStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        comparisonIDs = Set((defaults.stringArray(forKey: "DashIsland.comparison") ?? []).compactMap(UUID.init(uuidString:)))
         self.glanceRim = defaults.object(forKey: Keys.glanceRim) as? Bool ?? true
         if let raw = defaults.string(forKey: Keys.glanceEarsMode), let mode = IslandGlance.EarsMode(rawValue: raw) {
             self.glanceEarsMode = mode
@@ -124,18 +150,27 @@ final class PreferencesStore: ObservableObject {
             // Someone who turned the old toggle off keeps them off; everyone else gets Auto.
             self.glanceEarsMode = (defaults.object(forKey: Keys.glanceEars) as? Bool) == false ? .never : .auto
         }
-        self.alertNotifications = defaults.object(forKey: Keys.alertNotifications) as? Bool ?? true
+        self.planningAlerts = defaults.bool(forKey: Keys.planningAlerts)
+        self.alertNotifications = defaults.object(forKey: Keys.alertNotifications) as? Bool ?? false
         self.glanceTotalVendors = defaults.stringArray(forKey: Keys.glanceTotalVendors) ?? []
         self.displayCurrency = defaults.string(forKey: Keys.displayCurrency)
             .flatMap(CurrencyDisplay.Currency.init(rawValue:)) ?? .usd
         let rawMode = defaults.string(forKey: Keys.displayMode) ?? ""
         self.displayMode = DisplayMode(rawValue: rawMode) ?? .used
 
-        if let raw = defaults.string(forKey: Keys.rimAccent),
+        #if ISLAND_DASHBOARD
+        // The standalone dashboard reads the island's colors, never its other settings.
+        let colors = defaults === UserDefaults.standard
+            ? UserDefaults(suiteName: "dev.dashisland.DashIsland") ?? defaults : defaults
+        #else
+        let colors = defaults
+        #endif
+        self.baseTone = colors.string(forKey: Keys.baseTone).flatMap(BaseTone.init(rawValue:)) ?? .graphite
+        if let raw = colors.string(forKey: Keys.rimAccent),
            let accent = RimAccent(rawValue: raw)
         {
             self.rimAccent = accent
-        } else if let legacy = defaults.string(forKey: Keys.compactRim),
+        } else if let legacy = colors.string(forKey: Keys.compactRim),
                   let mapped = Self.migrateLegacyRim(legacy)
         {
             self.rimAccent = mapped

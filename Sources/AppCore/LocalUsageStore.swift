@@ -31,8 +31,9 @@ final class LocalUsageStore: ObservableObject {
             defer { loading.remove(provider) }
             let started = Date()
             let captured = await Task.detached(priority: .utility) {
-                AccountUsageReader.readAccounts(provider: provider)
+                AccountUsageReader.hourlyAccounts(provider: provider)
             }.value
+            guard !Task.isCancelled else { return }
             let date = Date()
             snapshots[provider] = .init(events: captured.accounts.values.flatMap { $0 }, notice: captured.notice)
             updated[provider] = date

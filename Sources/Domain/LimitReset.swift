@@ -7,6 +7,7 @@ import Foundation
 /// Claude `cedar_ember`); not yet exercised against a live account.
 struct LimitResetOffer: Equatable, Sendable {
     var available: Int
+    var passes: [ResetPass]? = nil
     /// Claude: the grant the vendor spends next (`next_grant_id`). Codex: nil,
     /// the backend picks the next credit.
     var grantID: String? = nil

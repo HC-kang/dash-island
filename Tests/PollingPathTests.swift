@@ -190,13 +190,26 @@ enum PollingPathSuite {
 
         // `start` returning nil skips the item without spending a slot.
         var ran: [Int] = []
+        var offMain = false
         await UsageOrchestrator.forEachBounded(
             Array(0..<4),
             limit: 1,
             start: { item -> Int? in item % 2 == 0 ? item : nil },
             work: { item -> Int in item },
-            finish: { _, result in ran.append(result) }
+            finish: { _, result in
+                ran.append(result)
+                offMain = offMain || !Thread.isMainThread
+            }
         )
+        failures += check("watchdog: only an unanswered ping past the limit is a stall") {
+            let limit = MainThreadWatchdog.limitNanos
+            try assertTrue(!MainThreadWatchdog.isStalled(sentAt: nil, now: limit * 10))
+            try assertTrue(!MainThreadWatchdog.isStalled(sentAt: 100, now: 100 + limit - 1))
+            try assertTrue(MainThreadWatchdog.isStalled(sentAt: 100, now: 100 + limit))
+        }
+        failures += check("bounded fetch: finish runs on the main thread") {
+            try assertTrue(!offMain, "finish ran off the main thread")
+        }
         failures += check("bounded fetch: skipped items do not run") {
             try assertEqual(ran, [0, 2])
         }

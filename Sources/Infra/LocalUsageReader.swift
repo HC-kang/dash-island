@@ -194,7 +194,7 @@ actor LocalUsageArchive {
             : (loaded[key]!.incompleteFiles.isEmpty ? nil : String(localized: "Some local records could not be included.")))
     }
 
-    func refresh(provider: String, roots: [URL], scope: String? = nil, now: Date = Date()) -> Snapshot {
+    func refresh(provider: String, roots: [URL], scope: String? = nil, now: Date = Date(), persist: Bool = true) -> Snapshot {
         let key = scope ?? provider
         _ = cached(provider: provider, scope: scope)
         var archive = loaded[key]!
@@ -268,7 +268,7 @@ actor LocalUsageArchive {
         var notice: String? = readError || !archive.incompleteFiles.isEmpty ? String(localized: "Some local records could not be included.") : nil
         if unreadable.contains(key) {
             notice = String(localized: "Saved history could not be read. Original file preserved.")
-        } else if changed {
+        } else if changed && persist {
             do {
                 try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let file = directory.appendingPathComponent("\(key).json")

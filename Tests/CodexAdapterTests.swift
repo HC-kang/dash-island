@@ -4,6 +4,27 @@ enum CodexAdapterSuite {
     static func run() -> Int {
         print("CodexAdapterSuite")
         var failures = 0
+        failures += check("Codex denial overrides spare quota and malformed access cannot authorize") {
+            for flags in [#""allowed":false"#, #""allowed":true,"limit_reached":true"#, #""allowed":"true""#] {
+                let json = """
+                {"rate_limit":{\(flags),"primary_window":{"used_percent":20,"limit_window_seconds":18000},
+                  "secondary_window":{"used_percent":10,"limit_window_seconds":604800}}}
+                """
+                let snap = CodexAdapter.parseUsageResponse(data: Data(json.utf8))
+                try assertEqual(snap.ordinaryUsageAllowed, false)
+            }
+        }
+        failures += check("Codex positive weekly primary is distinct from a partial pair") {
+            let weekly = #"{"used_percent":8,"limit_window_seconds":604800,"reset_after_seconds":3600}"#
+            for (slots,expected) in [(#""primary_window":\#(weekly),"secondary_window":null"#,true),
+                                     (#""secondary_window":\#(weekly)"#,false),
+                                     (#""primary_window":\#(weekly),"secondary_window":{}"#,false)] {
+                let json = #"{"rate_limit":{"allowed":true,\#(slots)}}"#
+                let s = CodexAdapter.parseUsageResponse(data: Data(json.utf8))
+                try assertEqual(s.codexWeeklyOnly == true, expected)
+                try assertEqual(s.requiredCommonWindows(vendor: "codex").count, expected ? 1 : 2)
+            }
+        }
         failures += check("parse used_percent → usedFraction") {
             let json = """
             {
