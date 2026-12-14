@@ -19,6 +19,18 @@ enum SessionCheck {
         return Double(usage.ri_phys_footprint) / 1048576
     }
 
+    // Include reaped children, not just the cheap parent side of a split open.
+    static func cpu() -> Double {
+        func seconds(_ t: timeval) -> Double { Double(t.tv_sec) + Double(t.tv_usec) / 1e6 }
+        var total = 0.0
+        for who in [RUSAGE_SELF, RUSAGE_CHILDREN] {
+            var r = rusage()
+            precondition(getrusage(who, &r) == 0)
+            total += seconds(r.ru_utime) + seconds(r.ru_stime)
+        }
+        return total
+    }
+
     static func wait(_ reason: String, _ check: () -> Bool) async {
         for _ in 0..<300 {
             if check() { return }
@@ -33,10 +45,7 @@ enum SessionCheck {
         NSApp.setActivationPolicy(.accessory)
         guard FileManager.default.fileExists(atPath: marker("isolated").path) else { exit(2) }
         let split = CommandLine.arguments.contains("--split")
-        if !DashboardSessionHost.isView && !split {
-            // Use the same access policy as an inline production view.
-            precondition(DashboardCanvas.useNative)
-        }
+        precondition(DashboardCanvas.useNative)
         if DashboardSessionHost.isView {
             host.startView()
             Task { await child() }
@@ -85,6 +94,7 @@ enum SessionCheck {
         try? await Task.sleep(for: .seconds(1))
         print("before,0,\(memory()),0")
         for i in 1...3 {
+            let startCPU = cpu()
             let store = DashboardStore.shared
             if split {
                 store.focus = store.book.folders.first?.id
@@ -107,11 +117,23 @@ enum SessionCheck {
                 UsageOverviewWindow.shared.window!.performClose(nil)
             }
             try? await Task.sleep(for: .seconds(1))
-            print("closed,\(i),\(memory()),0")
+            print("closed,\(i),\(memory()),0,\(cpu() - startCPU)")
             fflush(stdout)
         }
         try? await Task.sleep(for: .seconds(2))
         print("settled,3,\(memory()),0")
+        if split {
+            // Remove only the disposable test executable. Start failure must
+            // open the ordinary view in the owner without polling a vendor.
+            let file = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/IslandView.app/Contents/MacOS/IslandView")
+            precondition(Bundle.main.bundleIdentifier == "dev.dashisland.SessionCheck")
+            let hidden = file.appendingPathExtension("unavailable")
+            try! FileManager.default.moveItem(at: file, to: hidden)
+            defer { try! FileManager.default.moveItem(at: hidden, to: file) }
+            UsageOverviewWindow.open()
+            precondition(UsageOverviewWindow.shared.window?.isVisible == true && !host.connected)
+            UsageOverviewWindow.shared.window?.performClose(nil)
+        }
         exit(0)
     }
 }

@@ -16,7 +16,7 @@ with tempfile.TemporaryDirectory() as home:
     print("Account count:", len(json.loads(snapshot)["accounts"]))
     with (OUT / "sessions.csv").open("w", newline="") as log:
         writer = csv.writer(log)
-        writer.writerow(["mode", "phase", "cycle", "island_MiB", "dashboard_MiB", "total_MiB"])
+        writer.writerow(["mode", "phase", "cycle", "island_MiB", "dashboard_MiB", "total_MiB", "cycle_cpu_seconds"])
         for mode in ("inline", "split"):
             result = subprocess.run([binary, "--native", "--" + mode], check=True, timeout=65,
                                     env={"HOME": home, "CFFIXED_USER_HOME": home, "PATH": "/usr/bin:/bin"},
@@ -24,9 +24,12 @@ with tempfile.TemporaryDirectory() as home:
             rows = list(csv.reader(result.stdout.decode().splitlines()))
             assert [r[0] for r in rows] == ["before"] + ["open", "closed"] * 3 + ["settled"]
             totals = []
-            for phase, cycle, island, view in rows:
+            cpu_seconds = []
+            for phase, cycle, island, view, *cpu in rows:
+                if phase == "closed":
+                    cpu_seconds.append(round(float(cpu[0]), 4))
                 total = float(island) + float(view)
-                writer.writerow([mode, phase, cycle, island, view, total])
+                writer.writerow([mode, phase, cycle, island, view, total, cpu[0] if cpu else ""])
                 totals.append(round(total, 2))
             print(mode, "before", totals[0], "open", totals[1:-1:2], "closed", totals[2:-1:2],
-                  "settled", totals[-1], flush=True)
+                  "settled", totals[-1], "CPU seconds", cpu_seconds, flush=True)
