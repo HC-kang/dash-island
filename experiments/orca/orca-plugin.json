@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 2,
+  "id": "dash-island-attention",
+  "name": "Dash Island",
+  "version": "0.1.0",
+  "description": "Show agents awaiting input and running in the focused workspace.",
+  "engines": {
+    "orca": ">=1.4.308"
+  },
+  "execution": "sandboxed-ui",
+  "pluginApi": 1,
+  "contributes": {
+    "panels": [
+      {
+        "id": "dash-island-attention",
+        "title": "Dash Island",
+        "icon": "puzzle",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    },
+    {
+      "kind": "agent:read"
+    }
+  ]
+}

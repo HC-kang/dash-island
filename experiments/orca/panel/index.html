@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="ko">
+<meta charset="utf-8">
+<title>Dash Island</title>
+<style>
+  body { margin: 0; padding: 16px; font: 13px/1.5 system-ui, sans-serif;
+    color: var(--orca-foreground); background: var(--orca-background); font-variant-numeric: tabular-nums; }
+  header, li, h2 { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  h1, h2, p, ul { margin: 0; padding: 0; }
+  h1 { font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  h2 { font-size: 12px; margin-top: 22px; padding-bottom: 7px; border-bottom: 1px solid var(--orca-border); }
+  strong { font-size: 16px; }
+  #waiting strong:not(:empty) { color: var(--orca-primary); }
+  button { background: transparent; color: inherit; border: 0; border-radius: 8px;
+    font: 19px system-ui; cursor: pointer; padding: 1px 7px; }
+  button:hover { background: var(--orca-secondary); }
+  li { margin-top: 12px; }
+  section li::before { content: ""; width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; opacity: .6; }
+  #waiting li::before { background: var(--orca-primary); opacity: 1; }
+  span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  small, p { color: var(--orca-muted-foreground); font-size: 12px; }
+  p { margin-top: 10px; }
+  p:empty { display: none; }
+  svg { display: block; }
+</style>
+<header>
+  <h1>현재 작업 공간</h1>
+  <button aria-label="새로고침" title="새로고침">
+    <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M16.5 7A7 7 0 1 0 17 12 M16.5 2.5V7H12"/>
+    </svg>
+  </button>
+</header>
+<p role="status">작업을 확인하고 있습니다.</p>
+<main hidden>
+  <section id="waiting"><h2>응답 대기<strong></strong></h2><ul></ul></section>
+  <section id="active"><h2>실행 중<strong></strong></h2><ul></ul></section>
+</main>
+<script>
+  const find = selector => document.querySelector(selector)
+  const statusLine = find('p')
+  const main = find('main')
+  const names = {codex:'Codex', claude:'Claude', grok:'Grok', antigravity:'Antigravity'}
+  let generation = 0
+  let pending
+  function show(id, items) {
+    const list = find(id+' ul')
+    find(id+' strong').textContent = String(items.length)
+    list.replaceChildren()
+    items.sort((a,b) => a.stateStartedAt - b.stateStartedAt)
+    for (const item of items) {
+      const row = document.createElement('li')
+      const label = document.createElement('span')
+      const time = document.createElement('small')
+      const provider = Object.hasOwn(names, item.agent) ? names[item.agent] : item.agent || 'Agent'
+      label.textContent = item.task?.title || item.title || provider
+      label.title = label.textContent
+      const start = item.stateStartedAt
+      let clock = ''
+      if (Number.isFinite(start) && start > 0 && start <= Date.now()) {
+        const date = new Date(start)
+        const day = date.toDateString() === new Date().toDateString() ? '' : (date.getMonth()+1)+'/'+date.getDate()+' '
+        clock = day + date.toTimeString().slice(0,5) + '부터'
+      }
+      time.textContent = [label.textContent === provider ? '' : provider, clock].filter(Boolean).join('  ')
+      row.append(label, time)
+      list.append(row)
+    }
+  }
+  function clear(message) {
+    main.hidden = true
+    find('h1').textContent = '현재 작업 공간'
+    show('#waiting', [])
+    show('#active', [])
+    statusLine.textContent = message
+  }
+  async function refresh() {
+    clearTimeout(pending)
+    const request = ++generation
+    try {
+      const context = await orca.host.call('workspace.readContext', {})
+      if (request !== generation) return
+      if (!context?.workspaceId) return clear('작업 공간을 선택하세요.')
+      const {agents} = await orca.host.call('agents.list', {workspaceId: context.workspaceId})
+      if (request !== generation) return
+      const waiting = agents.filter(a => a.state === 'waiting' || a.state === 'blocked')
+      const active = agents.filter(a => a.state === 'working')
+      show('#waiting', waiting)
+      show('#active', active)
+      find('h1').textContent = context.displayName || '현재 작업 공간'
+      main.hidden = false
+      statusLine.textContent = waiting.length + active.length ? '' : '응답 대기 중이거나 실행 중인 작업이 없습니다.'
+    } catch {
+      if (request === generation) clear('작업을 읽을 수 없습니다. 접근 권한을 확인하세요.')
+    }
+  }
+  find('button').onclick = refresh
+  orca.on('workspace.changed', () => {
+    clear('작업을 확인하고 있습니다.')
+    refresh()
+  })
+  orca.on('agent.status.changed', () => {
+    clearTimeout(pending)
+    pending = setTimeout(refresh, 150)
+  })
+  refresh()
+</script>
+</html>
