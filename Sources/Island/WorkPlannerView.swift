@@ -188,21 +188,29 @@ struct WorkTimeline: View {
 
     private func plot(out: Date, reset: Date, color: Color) -> some View {
         VStack(spacing: 6) {
-            Canvas { context, size in
+            // Even this 10pt SwiftUI Canvas can start a large graphics working set.
+            // Use the same bounded renderer as the quota and activity graphs.
+            DashboardCanvas { context, size in
+                let duration = end.timeIntervalSince(now)
+                guard duration.isFinite, duration > 0 else { return }
                 let width = size.width
-                let scale = width / end.timeIntervalSince(now)
+                let scale = width / duration
                 let start = min(width, max(0, out.timeIntervalSince(now) * scale))
                 let stop = min(width, max(start, reset.timeIntervalSince(now) * scale))
                 let track = Path(roundedRect: CGRect(origin: .zero, size: size), cornerRadius: 5)
-                context.clip(to: track)
-                context.fill(track, with: .color(.white.opacity(0.19)))
-                context.fill(Path(CGRect(x: 0, y: 0, width: start, height: size.height)), with: .color(color))
-                context.clip(to: Path(CGRect(x: start, y: 0, width: stop - start, height: size.height)))
+                context.saveGState()
+                defer { context.restoreGState() }
+                context.addPath(track.cgPath)
+                context.clip()
+                context.fill(track, color: .white.opacity(0.19))
+                context.fill(Path(CGRect(x: 0, y: 0, width: start, height: size.height)), color: color)
+                guard stop > start else { return }
+                context.clip(to: CGRect(x: start, y: 0, width: stop - start, height: size.height))
                 for x in stride(from: start - size.height, to: stop, by: 5) {
                     var line = Path()
                     line.move(to: CGPoint(x: x, y: size.height))
                     line.addLine(to: CGPoint(x: x + size.height, y: 0))
-                    context.stroke(line, with: .color(coral), lineWidth: 2)
+                    context.stroke(line, color: coral, width: 2)
                 }
             }.frame(height: 10).accessibilityHidden(true)
             HStack {
