@@ -327,8 +327,45 @@ final class UsageOrchestrator: ObservableObject {
     /// Island became expanded (caller should dwell ~400ms first). Lazy refresh
     /// stale accounts without clearing 429/auth cooldowns.
     func onIslandExpanded() {
+        #if !ISLAND_COMPARE
         Task { await pollDueAccounts(mode: .expand, forceActive: true) }
+        #endif
     }
+
+    #if ISLAND_COMPARE
+    /// Only in the noninteractive benchmark. Use the exported activity and
+    /// fail on a report/cache race instead of substituting made-up gauges.
+    func restoreForComparison(_ report: StatusExport) throws {
+        try accountStore.readForComparison()
+        guard !started, !report.accounts.isEmpty,
+              accountStore.accounts.count == report.accounts.count else { throw CocoaError(.fileReadCorruptFile) }
+        for (account, row) in zip(accountStore.accounts, report.accounts) {
+            guard account.id.short == row.id, account.vendorID == row.vendor, account.label == row.label,
+                  UUID(uuidString: account.credentialRef) != nil else { throw CocoaError(.fileReadCorruptFile) }
+            if !row.windows.isEmpty {
+                let file = CredentialStore.lastGoodUsageURL(for: account.credentialRef)
+                guard file.resolvingSymlinksInPath().path == file.standardizedFileURL.path,
+                      let cached = Self.loadLastGood(from: file), let date = row.lastSuccessAt,
+                      DashboardReadings.matchesReport(row, snapshot: cached, date: date)
+                else { throw CocoaError(.fileReadCorruptFile) }
+                lastGood[account.id] = cached.restoredForDisplay(vendor: account.vendorID)
+                lastSuccessAt[account.id] = date
+            }
+            var widget = makeViewModel(account: account, mode: preferences.displayMode)
+            widget.recentCallAt = row.recentCallAt
+            widget.lastIncreaseAt = row.lastIncreaseAt
+            widget.burnRatio = row.burn ?? 0
+            widget.health = row.health == "error" ? .error : row.health == "warn" ? .warn : .ok
+            widget.latestFailed = row.health == "error"
+            widgets.append(widget)
+        }
+        let actual = try UsageOverview.read(StatusExport.encode(.make(widgets: widgets, now: report.generatedAt)))
+        guard actual.accounts.map(\.windows) == report.accounts.map(\.windows) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        lastUpdated = report.generatedAt
+    }
+    #endif
 
     /// Hold network polls for `WakeScheduling.graceDelay`, then poll once.
     /// Called by the wake notification and by an overdue scheduler tick;

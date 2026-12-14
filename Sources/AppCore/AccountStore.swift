@@ -25,6 +25,16 @@ final class AccountStore: ObservableObject {
 
     @Published private(set) var accounts: [Account] = []
 
+    #if ISLAND_COMPARE
+    // Renderer comparison must not run credential recovery or repair accounts.json.
+    func readForComparison() throws {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let data = try Data(contentsOf: persistence.fileURL)
+        accounts = try decoder.decode([Account].self, from: data).sorted { $0.sortIndex < $1.sortIndex }
+    }
+    #endif
+
     private let persistence: AccountsPersistence
 
     init(persistence: AccountsPersistence = .live) {
