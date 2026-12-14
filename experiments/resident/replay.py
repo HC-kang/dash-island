@@ -105,11 +105,36 @@ def compare(a, b, count):
             raise RuntimeError("unexpected missing-price count")
 
 
+def check_limits():
+    """Exercise the lab's file and framing safeguards outside timed runs."""
+    with tempfile.TemporaryDirectory() as work:
+        db = Path(work) / "events.db"
+        prices = Path(work) / "prices.json"
+        prices.write_text("{}")
+        command = [RUST, db, prices]
+        limit = 4 * 1024 * 1024
+        largest = b"{}" + b" " * (limit - 2)
+        result = subprocess.run(command, input=largest + b"\n[]\n\xff\n{}\n",
+                                capture_output=True, check=True, timeout=10)
+        if result.stdout.splitlines() != [b"ready", b"0", b"rejected", b"rejected", b"0"]:
+            raise RuntimeError("invalid frame handling at payload limit")
+        previous = db.read_bytes()
+        retry = subprocess.run(command, input=frame(0), capture_output=True, timeout=10)
+        if not retry.returncode or db.read_bytes() != previous:
+            raise RuntimeError("existing database not protected")
+        for i, data in enumerate((largest + b" \n", b"{}")):
+            result = subprocess.run([RUST, Path(work) / str(i), prices], input=data,
+                                    capture_output=True, timeout=10)
+            if not result.returncode or b"invalid frame" not in result.stderr:
+                raise RuntimeError("accepted oversized or unterminated input")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--batches", type=int, default=500, choices=range(1, 2001), metavar="1..2000")
     parser.add_argument("--runs", type=int, default=3, choices=range(1, 11))
     args = parser.parse_args()
+    check_limits()
     frames = [frame(i) for i in range(args.batches)]
     out = csv.writer(sys.stdout)
     out.writerow(["run", "collector", "events", "start_MiB", "active_MiB", "idle_MiB", "peak_MiB", "cpu_seconds"])
