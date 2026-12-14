@@ -25,6 +25,21 @@ enum MemoryCycles {
         let count = Int(CommandLine.arguments[2])!
         let island = IslandModel(notch: .init(width: 180, height: 32, hasNotch: true,
                                                screenMinX: nil, screenMidX: 600))
+        // The separate AppKit renderer must see exactly the same synthetic cards.
+        if CommandLine.arguments[1] == "fixture" {
+            let cards: [[String: Any]] = DemoWidgets.make(count: count).map { widget in
+                let rings: [Double] = [widget.primaryFraction, widget.secondaryFraction, widget.tertiaryFraction].compactMap { $0 }
+                return ["title": widget.title, "vendor": widget.vendorID, "rings": rings,
+                        "percent": widget.centerPercent, "burn": widget.burnRatio,
+                        "period": widget.hoverWindows.first?.label ?? "",
+                        "second": widget.hoverWindows.dropFirst().first?.label ?? "",
+                        "warn": widget.health != .ok]
+            }
+            let data: [String: Any] = ["width": island.canvasSize.width, "height": island.canvasSize.height,
+                                       "cards": cards]
+            FileHandle.standardOutput.write(try! JSONSerialization.data(withJSONObject: data, options: .sortedKeys))
+            return
+        }
         let size = dashboard ? CGSize(width: 1060, height: 780) : island.canvasSize
         let window = NSWindow(contentRect: CGRect(origin: CGPoint(x: 15, y: 10), size: size),
                               styleMask: [.borderless, .fullSizeContentView], backing: .buffered, defer: false)
@@ -70,6 +85,9 @@ enum MemoryCycles {
             // Differentiate delayed graphics reclamation from retained state.
             try? await Task.sleep(for: .seconds(3))
             report(count, "settled")
+            if ProcessInfo.processInfo.environment["ISLAND_LAB_IDLE"] == "1" {
+                try? await Task.sleep(for: .seconds(33))
+            }
             exit(0)
         }
         NSApp.run()
