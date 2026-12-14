@@ -36,7 +36,7 @@ Drag a gauge to a group or use **Organize accounts** to move several at once. Pi
 |--|--|
 | Mac | **Apple Silicon** (arm64) |
 | OS | macOS **13** Ventura or later |
-| Tools | Xcode Command Line Tools (`swiftc`, `codesign`) |
+| Build tools | Xcode Command Line Tools (`swiftc`, `codesign`), Rust and Cargo |
 
 ```bash
 xcode-select --install   # if swiftc is missing
@@ -101,7 +101,7 @@ cp -R build/DashIsland.app /Applications/
 
 Click an account for a persistent detail panel: quota/reset times, Today / 7 days / 30 days, and model-level tokens with expandable input/output/cache totals. Claude, Codex, Grok, and Antigravity read local records. Details show only the clicked account, with no source selector. Codex/Claude totals use completed-call telemetry filtered by provider account ID. Shared historical logs are never assigned to the currently logged-in account. Grok/Antigravity use a dedicated account CLI home. Codex and Claude also show available limit resets (the hover card and the detail panel). **Use** in the detail panel spends one after a confirmation; a spent reset cannot be undone, and a retry after a timeout reuses the same request so it cannot spend twice. Cost figures are API equivalents, not subscription charges; Grok uses recorded API values where available, and missing prices remain unpriced. Usage metadata is retained under `usage-history/` in the app's Application Support folder for 400 days, even if source logs disappear; the collector database uses the same 400-day window. Click the same account again to close its detail panel; click another account to switch. Escape and clicks outside the app also close it. The island's hover margin extends only 20pt below its visible body.
 
-To connect account tracking for both ordinary CLI sessions and Orca sessions, run `python3 scripts/connect-usage.py` (Python 3.11+). It preserves settings, backs up changed files, configures local OTLP/JSON export for Codex/Claude, and installs a login-time collector on `127.0.0.1:43190`. Reopen existing CLI/Orca agent sessions once; already-running processes cannot inherit new startup settings. The collector keeps only account identity hashes, model/token/cost metadata and event IDs in `tracking/account-usage.sqlite`. It does not save prompts, tool outputs or credentials. The app need not remain open. Run the connector again after adding a new custom CLI home. The app replaces an older installed collector by itself (`tracking/collector-status.json` shows the running version). The LaunchAgent runs the collector with the Python that ran the connector; run the connector again if that Python is removed. Rows older than 400 days are deleted. If a running Claude process has its login changed externally, its reported account identity can stay stale. Reopen it after selecting the account, or launch it with the dedicated `account-cli` command below; historical records cannot prove which account was billed.
+To connect account tracking for both ordinary CLI sessions and Orca sessions, run `python3 scripts/connect-usage.py` (Python 3.11+). It preserves settings, backs up changed files, configures local OTLP/JSON export for Codex/Claude, and installs a login-time collector on `127.0.0.1:43190`. Reopen existing CLI/Orca agent sessions once; already-running processes cannot inherit new startup settings. The collector keeps only account identity hashes, model/token/cost metadata and event IDs in `tracking/account-usage.sqlite`. It does not save prompts, tool outputs or credentials. The app need not remain open. Run the connector again after adding a new custom CLI home. The app replaces an older installed collector by itself (`tracking/collector-status.json` shows the running version). The LaunchAgent needs the Python interpreter used for setup. The bundled launcher replaces its process with the Rust helper. Python stays available for fallback. The status file records the active engine. If the interpreter is removed, run the connector again. Rows older than 400 days are deleted. If a running Claude process has its login changed externally, its reported account identity can stay stale. Reopen it after selecting the account, or launch it with the dedicated `account-cli` command below; historical records cannot prove which account was billed.
 
 For an explicitly selected account in either a normal terminal or an Orca terminal, run `"$HOME/Library/Application Support/DashIsland/tracking/account-cli" <account-id-prefix> [CLI arguments]`. Running it without arguments lists accounts; Grok/Antigravity empty states also provide “Copy command for this account”. This selects the account's CLI home and removes competing API-key and provider-routing variables (`ANTHROPIC_BASE_URL`, `OPENAI_BASE_URL`, `CLAUDE_CODE_USE_BEDROCK`/`VERTEX`/`FOUNDRY`). Other variables, proxies, and files outside that home stay shared. Antigravity reads its login only from `$HOME`, so the whole `agy` session runs with the account folder as `HOME`: git keeps your global config through `GIT_CONFIG_GLOBAL`, but other tools the agent runs do not find their `~` settings. Plain Grok/Antigravity launches outside that home are not attributed to the selected account.
 
@@ -113,7 +113,16 @@ The connector writes the local collector token into each CLI config file (`confi
 
 Codex/Claude account figures include captured calls only: a process started before telemetry was configured also omits its **new** calls until reopened. Previously collected shared transcript archives remain on disk, but are not shown in account details. This does not retroactively prove which account paid for a shared call.
 
-Collector checks: `python3 scripts/test-usage-collector.py`. Config backups are stored under `tracking/config-backups/`.
+Standard builds include the Rust helper. To build without Cargo, run `DASHISLAND_PYTHON_ONLY=1 ./build.sh`. Source-only setup can run Python until the native helper is installed. To switch an existing connection without editing CLI settings, run these commands at the repository root.
+
+```bash
+cargo build --release --locked --manifest-path collector/Cargo.toml
+python3 scripts/collector-runtime.py rust
+```
+
+Run `python3 scripts/collector-runtime.py python` to restore Python. Switching briefly restarts the receiver and checks its local health endpoint. A failed check triggers rollback. Neither command reconnects a provider.
+
+Run `python3 scripts/test-usage-collector.py` and, after compiling the helper, `python3 -B scripts/test-rust-collector.py` to check both engines. Config backups are stored under `tracking/config-backups/`.
 
 
 #### Claude authentication (important)
@@ -166,7 +175,7 @@ Credentials stay in `~/Library/Application Support/DashIsland/accounts/` (folder
 
 With the app running, use `python3 scripts/measure-resources.py --seconds 60` to measure CPU and combined physical footprint once per second. Short spikes can fall between samples. Compare the same account filters and time range.
 
-To compare repeated opens and closes, run `bash scripts/check-memory-cycles.sh 100 > cycles.csv`. Two isolated processes render the dashboard with alternating account and group charts and the notch with 20 sample accounts. Each records physical memory after opening, after closing and three seconds after the last close. The peak column covers the process lifetime. This accelerated check does not measure background polling.
+To compare repeated opens and closes, run `bash scripts/check-memory-cycles.sh 100 > cycles.csv`. One process checks the work timeline for a first-draw memory spike of 100 MiB or more. Two other isolated processes render the dashboard with alternating account and group charts and the notch with 20 sample accounts. Each records physical memory after opening, after closing and three seconds after the last close. The peak column covers the process lifetime. This accelerated check does not measure background polling.
 
 ```bash
 ./scripts/run-tests.sh
@@ -221,7 +230,7 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 |--|--|
 | Mac | **Apple Silicon** (arm64) |
 | OS | macOS **13** Ventura 이상 |
-| 도구 | Xcode Command Line Tools (`swiftc`, `codesign`) |
+| 빌드 도구 | Xcode Command Line Tools (`swiftc`, `codesign`), Rust, Cargo |
 
 ```bash
 xcode-select --install   # swiftc 없을 때
@@ -286,7 +295,16 @@ cp -R build/DashIsland.app /Applications/
 계정을 클릭하면 잔량·리셋, 오늘/7일/30일 사용량, 모델별 토큰·비용 상세가 열립니다. 모델 행을 누르면 입력·출력·캐시 구성이 펼쳐집니다. Claude·Codex·Grok·Antigravity의 로컬 기록을 지원합니다. Codex·Claude 계정별 수치는 호출 당시 계정 ID가 포함된 완료 이벤트로 집계합니다. 상세 화면은 선택 상자 없이 클릭한 계정의 사용량만 보여줍니다. 과거 공용 기록은 계정별 수치에 포함하지 않으며, 기존 로그 이력 파일은 보존합니다. Grok·Antigravity는 계정 전용 CLI 홈을 사용합니다. Codex·Claude 리셋권 잔여 횟수도 호버 풍선과 상세 화면에 표시합니다. 상세 화면의 **사용**을 누르면 확인을 거쳐 리셋권 1개를 씁니다. 쓴 리셋권은 되돌릴 수 없습니다. 시간 초과 뒤 재시도는 같은 요청을 다시 보내므로 두 번 쓰지 않습니다. 비용은 구독 청구액이 아닌 API 환산액이고, Grok은 기록된 API 비용을 우선 사용합니다. 가격 미상은 미산정으로 남깁니다. 원본 로그가 지워져도 수집한 이력은 보존됩니다. Escape 또는 바깥 클릭으로 상세를 닫습니다. 호버 유지 범위는 아일랜드 아래 20pt입니다.
 4. 노치 귀 톱니 → 표시 모드, 림 색, 디스플레이, 로그인 시 실행.
 
-일반 CLI와 Orca 세션의 계정별 수집을 연결하려면 `python3 scripts/connect-usage.py`를 실행합니다(Python 3.11 이상). 이 스크립트는 기존 설정을 보존하고 바꾸는 파일을 백업합니다. 그리고 Codex/Claude의 로컬 OTLP/JSON 전송과 `127.0.0.1:43190` 수집기(LaunchAgent)를 설치합니다. 이미 실행 중인 CLI/Orca 세션은 한 번 다시 열어야 합니다. 새 CLI 홈을 추가한 뒤에는 다시 실행하세요. 설치된 수집기가 더 오래된 버전이면 앱이 직접 교체합니다(`tracking/collector-status.json`에 실행 중인 버전이 있습니다). 수집기는 커넥터를 실행한 Python으로 동작합니다. 그 Python을 지웠다면 커넥터를 다시 실행하세요. 400일보다 오래된 기록은 삭제합니다.
+일반 CLI와 Orca 세션의 계정별 수집을 연결하려면 `python3 scripts/connect-usage.py`를 실행합니다(Python 3.11 이상). 이 스크립트는 기존 설정을 보존하고 바꾸는 파일을 백업합니다. 그리고 Codex/Claude의 로컬 OTLP/JSON 전송과 `127.0.0.1:43190` 수집기(LaunchAgent)를 설치합니다. 이미 실행 중인 CLI/Orca 세션은 한 번 다시 열어야 합니다. 새 CLI 홈을 추가한 뒤에는 다시 실행하세요. 설치된 수집기가 더 오래된 버전이면 앱이 직접 교체합니다(`tracking/collector-status.json`에 실행 중인 버전이 있습니다). LaunchAgent는 연결할 때 쓴 Python으로 수집기를 시작합니다. 앱에 포함된 실행 스크립트는 같은 프로세스에서 Rust 수집기를 시작합니다. Rust를 시작할 수 없으면 Python 수집기를 사용합니다. 상태 파일의 `engine`에서 실행 중인 수집기를 확인할 수 있습니다. Python을 지웠다면 커넥터를 다시 실행하세요. 400일보다 오래된 기록은 삭제합니다.
+
+기본 빌드는 Rust 수집기를 포함합니다. Cargo 없이 빌드하려면 `DASHISLAND_PYTHON_ONLY=1 ./build.sh`를 실행합니다. 저장소의 스크립트로만 연결하면 Python 수집기가 실행될 수 있습니다. 이미 연결한 상태에서 CLI 설정을 그대로 두고 Rust로 바꾸려면 저장소 루트에서 다음 명령을 실행합니다.
+
+```bash
+cargo build --release --locked --manifest-path collector/Cargo.toml
+python3 scripts/collector-runtime.py rust
+```
+
+Python으로 되돌리려면 `python3 scripts/collector-runtime.py python`을 실행합니다. 전환할 때 수집기는 잠시 중단됩니다. 전환 후 수집기가 응답하지 않으면 스크립트가 이전 파일을 복구하고 수집기를 다시 시작합니다.
 
 연결을 해제하려면 `python3 scripts/connect-usage.py --disconnect`를 실행합니다. 커넥터가 추가한 설정만 지웁니다. 연결 전에 있던 값은 되돌리고, 이후에 바꾼 값은 유지합니다. LaunchAgent와 수집기 토큰도 제거합니다. 수집한 사용량과 설정 백업은 `tracking/`에 남습니다.
 
@@ -347,7 +365,7 @@ Dash Island는 텔레메트리를 보내지 않고, 자체 서버도 없습니�
 
 앱을 실행한 상태에서 `python3 scripts/measure-resources.py --seconds 60`으로 평균 CPU 사용률과 노치, 계기판의 물리 메모리 합계를 측정한다. 메모리는 1초마다 측정하므로 짧은 순간의 최댓값을 놓칠 수 있다. 두 버전을 비교할 때는 계정 필터와 조회 기간을 같게 맞춘다.
 
-`bash scripts/check-memory-cycles.sh 100 > cycles.csv`를 실행하면 대시보드와 노치를 각각 100번 열고 닫는다. 대시보드에서는 계정별 차트와 그룹별 차트를 번갈아 표시한다. 노치에는 예시 계정 20개를 표시한다. 두 화면은 별도 프로세스에서 실행한다. 각 프로세스는 화면을 열 때와 닫을 때, 마지막으로 닫고 3초가 지났을 때 물리 메모리를 기록한다. 최댓값은 각 프로세스를 시작한 뒤부터 측정한다. 이 검사는 백그라운드에서 사용량을 조회할 때의 메모리를 측정하지 않는다.
+`bash scripts/check-memory-cycles.sh 100 > cycles.csv`를 실행하면 대시보드와 노치를 각각 100번 열고 닫는다. 대시보드에서는 계정별 차트와 그룹별 차트를 번갈아 표시한다. 노치에는 예시 계정 20개를 표시한다. 작업 시간 막대를 처음 그릴 때 메모리가 100 MiB 이상 늘면 검사를 중단한다. 세 화면은 각각 별도 프로세스에서 실행한다. 각 프로세스는 화면을 열 때와 닫을 때, 마지막으로 닫고 3초가 지났을 때 물리 메모리를 기록한다. 최댓값은 각 프로세스를 시작한 뒤부터 측정한다. 이 검사는 백그라운드에서 사용량을 조회할 때의 메모리를 측정하지 않는다.
 
 ```bash
 ./scripts/run-tests.sh
