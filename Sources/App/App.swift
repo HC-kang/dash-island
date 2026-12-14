@@ -2,6 +2,34 @@ import AppKit
 import SwiftUI
 import UserNotifications
 
+#if ISLAND_COMPACT
+// Avoid constructing a SwiftUI scene graph for an empty Settings scene.
+@main @MainActor
+enum DashIslandApp {
+    static func main() {
+        let app = NSApplication.shared
+        let delegate = AppDelegate()
+        app.delegate = delegate
+        // Accessory windows still need responder-chain shortcuts for text fields.
+        let menu = NSMenu()
+        for (title, items) in [
+            ("Dash Island", [("Quit Dash Island", "terminate:", "q")]),
+            ("File", [("Close", "performClose:", "w")]),
+            ("Edit", [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"),
+                      ("Cut", "cut:", "x"), ("Copy", "copy:", "c"),
+                      ("Paste", "paste:", "v"), ("Select All", "selectAll:", "a")])
+        ] {
+            let submenu = NSMenu(title: title)
+            for (label, action, key) in items {
+                submenu.addItem(withTitle: label, action: NSSelectorFromString(action), keyEquivalent: key)
+            }
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
+        }
+        app.mainMenu = menu
+        withExtendedLifetime(delegate) { app.run() }
+    }
+}
+#else
 @main
 struct DashIslandApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -20,6 +48,8 @@ struct DashIslandApp: App {
         #endif
     }
 }
+
+#endif
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {

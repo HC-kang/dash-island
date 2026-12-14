@@ -18,13 +18,14 @@ fi
 BUILD_DIR="./build"
 SWIFT_FLAGS="-O"
 EXTRA=()
-if [[ "${1:-}" == "--on-demand" ]]; then
-  BUILD_DIR="./experiments/resident/out/on-demand"
-  if ps -x -o comm= | grep -F "$PWD/experiments/resident/out/on-demand/DashIsland.app/Contents/" >/dev/null; then
+if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
+  BUILD_DIR="./experiments/resident/out/${1#--}"
+  if ps -x -o comm= | grep -F "$PWD/${BUILD_DIR#./}/DashIsland.app/Contents/" >/dev/null; then
     echo "Stop the staged build before rebuilding it." >&2
     exit 1
   fi
   SWIFT_FLAGS="-j 6 -O -D ISLAND_RESIDENT -D ISLAND_SPLIT"
+  if [[ "$1" == "--compact" ]]; then SWIFT_FLAGS="$SWIFT_FLAGS -D ISLAND_COMPACT"; fi
 elif [[ "${1:-}" == "--resident" ]]; then
   # Same executable identity, settings, pollers and database. Stage away from
   # the running bundle. Only the drawing backend is experimental.
@@ -83,7 +84,7 @@ SWIFT_SOURCES=$(find Sources -name '*.swift' | sort)
 
 DEPLOYMENT_TARGET="13.0"
 
-if [[ "${1:-}" == "--on-demand" ]]; then
+if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
   MACOSX_DEPLOYMENT_TARGET=13.0 "${SESSION_RUSTC:-${RUSTC:-rustc}}" --edition 2021 --crate-type staticlib -O -C panic=abort \
     resident/session.rs -o "$BUILD_DIR/libsession.a"
   EXTRA=(-import-objc-header resident/session.h "$BUILD_DIR/libsession.a")
@@ -127,7 +128,7 @@ cat > "$CONTENTS/Info.plist" <<EOF
 </plist>
 EOF
 
-if [[ "${1:-}" == "--on-demand" ]]; then
+if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
   VIEW="$CONTENTS/Helpers/IslandView.app"
   mkdir -p "$VIEW/Contents/"{MacOS,Resources}
   cp "$MACOS_DIR/$APP_NAME" "$VIEW/Contents/MacOS/IslandView"

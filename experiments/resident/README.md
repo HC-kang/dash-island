@@ -74,3 +74,16 @@ bash experiments/resident/check-session.sh
 설치한 Rust 표준 라이브러리의 macOS 배포 대상이 너무 높다는 링커 경고가 나오고 rustup의 stable 도구 모음이 있으면 `SESSION_RUSTC="$(rustup which rustc)" bash build.sh --on-demand`로 세션 라이브러리의 컴파일러를 선택할 수 있다.
 
 각 창을 연 직후부터 닫고 1초가 지날 때까지의 CPU 시간은 `closed` 행의 `cycle_cpu_seconds`에서 확인한다. 부모와 종료된 자식 프로세스의 사용자 시간과 시스템 시간을 더한다. 이 값은 노치를 접고 대기할 때의 CPU 사용률과 구분한다. 마지막에는 임시 복사본에서만 계기판 실행 파일을 숨겨 기존 창으로 복구하는지 검사한다.
+
+## 접힌 노치의 AppKit 실험
+
+```sh
+SESSION_RUSTC="$(rustup which rustc)" bash build.sh --compact
+bash experiments/resident/check-compact.sh
+```
+
+실험판은 `experiments/resident/out/compact/DashIsland.app`에 만든다. 계기판은 위 분리판과 같이 동작한다. 접힌 화면은 AppKit으로 그린다. 포인터가 200ms 이상 머물거나 사용자가 클릭하면 기존 SwiftUI 화면을 같은 창에 넣는다. 접은 뒤 450ms 동안 다시 열지 않으면 SwiftUI 화면을 해제한다. 실험판과 기존 앱은 같은 데이터를 쓰므로 동시에 실행하지 않는다.
+
+비교 검사는 계정과 한도 기록을 임시 폴더에 복사한 뒤 외부 조회를 끈다. 같은 화면 데이터로 두 방식을 번갈아 네 번씩 실행한다. 창 크기, 갱신 요청 횟수, 포인터 재진입, 화면 해제, 숨긴 상태의 입력, 접근성 버튼, 상세 창을 검사한다.
+
+결과 파일은 `experiments/resident/out/compact.csv`이다. `idle`은 첫 펼침 전, `settled`는 세 번째 접기 표본을 얻고 2초 뒤다. CPU 시간은 `closed-3`과 `graze`의 차이다. 이 검사는 화면을 띄운 프로세스만 측정한다. 계정 조회, 알림, 수집기, 별도 계기판 프로세스의 비용은 포함하지 않는다.

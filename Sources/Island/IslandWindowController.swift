@@ -7,6 +7,9 @@ import SwiftUI
 final class IslandWindowController {
     let window: NSWindow
     let model: IslandModel
+    #if ISLAND_COMPACT
+    private let compactHost: CompactIslandHost
+    #endif
     private var screenChangeObserver: NSObjectProtocol?
     private var spaceChangeObserver: NSObjectProtocol?
     private var sizeCancellable: AnyCancellable?
@@ -74,7 +77,12 @@ final class IslandWindowController {
         window.ignoresMouseEvents = true
         window.alphaValue = 1
 
+        #if ISLAND_COMPACT
+        let host = CompactIslandHost(model: model)
+        compactHost = host
+        #else
         let host = IslandHostingView(rootView: IslandRootView(model: model))
+        #endif
         host.autoresizingMask = [.width, .height]
         host.wantsLayer = true
         host.layer?.masksToBounds = false
@@ -598,7 +606,7 @@ final class IslandWindowController {
     }
 }
 
-private final class IslandHostingView: NSHostingView<IslandRootView> {
+final class IslandHostingView: NSHostingView<IslandRootView> {
     // Opening details makes another window key. Keep the next widget click
     // actionable instead of consuming it only to activate the island.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }

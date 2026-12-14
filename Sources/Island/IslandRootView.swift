@@ -3,6 +3,9 @@ import SwiftUI
 
 struct IslandRootView: View {
     @ObservedObject var model: IslandModel
+    #if ISLAND_COMPACT
+    var start: (() -> CompactIslandHost.Entry)? = nil
+    #endif
     @ObservedObject private var accountStore = AccountStore.shared
     @ObservedObject private var orchestrator = UsageOrchestrator.shared
     @ObservedObject private var dashboard = DashboardStore.shared
@@ -121,7 +124,27 @@ struct IslandRootView: View {
         .onAppear {
             syncExpandedItemCount()
             showExpandedShell = (model.state == .expanded)
+            #if ISLAND_COMPACT
+            if let entry = start?() {
+                pointerInside = entry.inside
+                prefsOpen = entry.prefs
+                dialogOpen = entry.dialog
+                detailsOpen = entry.details
+                if pointerInside || entry.click || blockingOverlay {
+                    expandOpen()
+                    if pointerInside { requestKeyOnLegacyOS() }
+                    if !pointerInside && !blockingOverlay { scheduleCollapse() }
+                }
+            }
+            #endif
         }
+        #if ISLAND_COMPACT
+        .onDisappear {
+            collapseTask?.cancel()
+            hoverExpandTask?.cancel()
+            expandRefreshTask?.cancel()
+        }
+        #endif
         .onChange(of: accountStore.accounts.count) { _ in syncExpandedItemCount() }
         .onChange(of: widgets.map(\.id)) { _ in syncExpandedItemCount() }
         .task(id: showExpandedShell) {

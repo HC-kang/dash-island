@@ -326,8 +326,14 @@ final class UsageOrchestrator: ObservableObject {
 
     /// Island became expanded (caller should dwell ~400ms first). Lazy refresh
     /// stale accounts without clearing 429/auth cooldowns.
+    #if ISLAND_COMPARE
+    private(set) var comparisonRefreshes = 0
+    #endif
+
     func onIslandExpanded() {
-        #if !ISLAND_COMPARE
+        #if ISLAND_COMPARE
+        comparisonRefreshes += 1
+        #else
         Task { await pollDueAccounts(mode: .expand, forceActive: true) }
         #endif
     }
