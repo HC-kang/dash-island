@@ -62,7 +62,13 @@ done
 cp Sources/Resources/AppIcon.icns "$RES_DIR/"
 cp THIRD_PARTY_NOTICES.md "$RES_DIR/"
 if [[ "$APP_NAME" == DashIsland ]]; then
-  cp scripts/usage-collector.py scripts/connect-usage.py scripts/account-cli.py "$RES_DIR/"
+  cp scripts/usage-collector.py scripts/connect-usage.py scripts/account-cli.py scripts/collector-runtime.py "$RES_DIR/"
+  if [[ "${DASHISLAND_PYTHON_ONLY:-0}" != 1 ]]; then
+    mkdir -p "$CONTENTS/Helpers"
+    cargo build --locked --release --manifest-path collector/Cargo.toml --target-dir collector/target
+    cp collector/target/release/dash-island-collector "$CONTENTS/Helpers/"
+    codesign --force --sign - --timestamp=none "$CONTENTS/Helpers/dash-island-collector"
+  fi
 fi
 
 SWIFT_SOURCES=$(find Sources -name '*.swift' | sort)

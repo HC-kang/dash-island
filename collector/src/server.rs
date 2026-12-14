@@ -1,5 +1,5 @@
 //! Serial, authenticated loopback receiver for the same completed-call events.
-//! Test directories only. Never start a second writer against the installed DB.
+//! Bind before opening SQLite. Live mode requires a colocated installation.
 use super::{ingest, prices, Prices, MAX_BODY, SCHEMA};
 use rusqlite::Connection;
 use serde_json::{json, Value};
@@ -21,7 +21,7 @@ fn now() -> f64 {
 
 fn receive(stream: &mut TcpStream, auth: &[u8]) -> Result<Value, u16> {
     let mut buf = [0; 16384];
-    let mut used = 0;
+    let mut used = 0usize;
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut req = httparse::Request::new(&mut headers);
     let start = Instant::now();
@@ -33,14 +33,19 @@ fn receive(stream: &mut TcpStream, auth: &[u8]) -> Result<Value, u16> {
         if n == 0 {
             return Err(400);
         }
+        let begin = used.saturating_sub(3);
         used += n;
-        if buf[..used].windows(4).any(|s| s == b"\r\n\r\n") {
+        if buf[begin..used].windows(4).any(|s| s == b"\r\n\r\n") {
             break used;
         }
     };
     let httparse::Status::Complete(offset) = req.parse(&buf[..offset]).map_err(|_| 400u16)? else {
         return Err(400);
     };
+    if req.method == Some("GET") && req.path == Some("/health") {
+        // Reachability only. Do not update lastBatchAt or create fake rows.
+        return Err(204);
+    }
     if req.method != Some("POST") {
         return Err(501);
     }
@@ -72,6 +77,14 @@ fn receive(stream: &mut TcpStream, auth: &[u8]) -> Result<Value, u16> {
         .and_then(|s| s.parse::<usize>().ok())
         .filter(|n| (1..=MAX_BODY).contains(n))
         .ok_or(413u16)?;
+    if let Some(expect) = get("Expect")? {
+        if !expect.eq_ignore_ascii_case(b"100-continue") {
+            return Err(417);
+        }
+        stream
+            .write_all(b"HTTP/1.1 100 Continue\r\n\r\n")
+            .map_err(|_| 400u16)?;
+    }
     let mut data = vec![0; length];
     let n = (used - offset).min(length);
     data[..n].copy_from_slice(&buf[offset..offset + n]);
@@ -137,13 +150,41 @@ impl Receiver {
     }
 }
 
-pub fn serve(directory: &Path, port: u16) -> Result<(), Box<dyn std::error::Error>> {
+pub fn serve(
+    directory: &Path,
+    port: u16,
+    installed: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     // Dedicated process. Restrict all files SQLite creates, including sidecars.
     unsafe {
         libc::umask(0o077);
     }
     let directory = directory.canonicalize()?;
-    if !directory.join(".isolated-replay").is_file() {
+    if installed {
+        use std::os::unix::fs::MetadataExt;
+        let meta = directory.metadata()?;
+        if meta.uid() != unsafe { libc::geteuid() }
+            || meta.mode() & 0o022 != 0
+            || std::env::current_exe()?.canonicalize()? != directory.join("dash-island-collector")
+            || !directory.join("usage-collector.py").is_file()
+        {
+            return Err("invalid collector installation".into());
+        }
+        for file in [
+            "collector-token",
+            "collector-status.json",
+            "collector-status.tmp",
+            "account-usage.sqlite",
+            "account-usage.sqlite-shm",
+            "account-usage.sqlite-wal",
+            "collector-errors.log",
+            "collector-errors.log.1",
+        ] {
+            if directory.join(file).is_symlink() {
+                return Err("indirect collector file".into());
+            }
+        }
+    } else if !directory.join(".isolated-replay").is_file() {
         return Err("expected an isolated replay directory".into());
     }
     let token = fs::read_to_string(directory.join("collector-token"))?;
@@ -154,13 +195,16 @@ pub fn serve(directory: &Path, port: u16) -> Result<(), Box<dyn std::error::Erro
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let db = Connection::open(directory.join("account-usage.sqlite"))?;
     db.pragma_update(None, "journal_mode", "WAL")?;
+    db.busy_timeout(Duration::from_secs(3))?;
     db.execute_batch(SCHEMA)?;
+    db.prepare("SELECT provider,identity,event_id,timestamp,model,input,output,cache_write,cache_read,dollars FROM usage_events LIMIT 0")?;
     let mut status = fs::read(directory.join("collector-status.json"))
         .ok()
         .and_then(|d| serde_json::from_slice::<Value>(&d).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    status["version"] = json!(2);
+    status["version"] = json!(3);
+    status["engine"] = json!("rust");
     status["startedAt"] = json!(now());
     let mut sink = Receiver {
         db,
@@ -173,14 +217,29 @@ pub fn serve(directory: &Path, port: u16) -> Result<(), Box<dyn std::error::Erro
         stamp: None,
         rates: Prices::new(),
     };
-    sink.save()?;
     sink.maintain();
+    sink.save()?;
+    if installed {
+        let _ = fs::remove_file(sink.directory.join(".native-starting"));
+    }
     let mut maintained = Instant::now();
     let timeout = Some(Duration::from_secs(5));
     for connection in listener.incoming() {
-        let mut stream = connection?;
-        stream.set_read_timeout(timeout)?;
-        stream.set_write_timeout(timeout)?;
+        let mut stream = match connection {
+            Ok(stream) => stream,
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Interrupted | io::ErrorKind::ConnectionAborted
+                ) =>
+            {
+                continue
+            }
+            Err(e) => return Err(e.into()),
+        };
+        if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
+            continue;
+        }
         if maintained.elapsed().as_secs() >= 3600 {
             sink.maintain();
             maintained = Instant::now();
@@ -189,6 +248,10 @@ pub fn serve(directory: &Path, port: u16) -> Result<(), Box<dyn std::error::Erro
             Ok(()) => 200,
             Err(code) => code,
         };
+        if code == 204 {
+            let _ = stream.write_all(b"HTTP/1.0 204 No Content\r\nConnection: close\r\n\r\n");
+            continue;
+        }
         let reason = if code == 200 { "OK" } else { "Error" };
         let _ = write!(stream,"HTTP/1.0 {code} {reason}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}");
     }

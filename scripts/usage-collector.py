@@ -15,11 +15,11 @@ import shutil
 import time
 from pathlib import Path
 import sqlite3
-from http.server import BaseHTTPRequestHandler, HTTPServer
+
 
 # Bump on every behavior change: connect-usage.py replaces an installed copy with a lower
 # VERSION, and collector-status.json reports which copy is running.
-VERSION = 2
+VERSION = 3
 MAX_BODY = 4 * 1024 * 1024
 RETENTION_DAYS = 400  # The app reads at most 30 days; keep a year for comparisons.
 LOG_LIMIT = 1024 * 1024  # launchd appends stderr to collector-errors.log forever otherwise.
@@ -205,7 +205,27 @@ def write_status(directory, status):
     temp.replace(directory / "collector-status.json")
 
 
+def launch_native(directory, port):
+    """Replace this process, never leave a Python parent or a second listener."""
+    native = directory / 'dash-island-collector'
+    marker = directory / '.native-starting'
+    if (directory.resolve() != Path(__file__).resolve().parent or not native.is_file()
+            or native.is_symlink() or (directory / '.python-only').exists()):
+        return
+    try:
+        if directory.stat().st_mode & 0o022 or native.stat().st_mode & 0o022:
+            return
+        # Removed by Rust only after binding and opening the DB. A failed
+        # exec or crash during startup leaves the *next* launch in Python.
+        with marker.open('xb'):
+            pass
+        os.execv(native, [str(native), '--directory', str(directory), '--port', str(port), '--installed'])
+    except OSError:
+        return
+
+
 def serve(directory, port):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = (directory / "collector-token").read_text().strip()
     db = sqlite3.connect(directory / "account-usage.sqlite")
@@ -218,7 +238,7 @@ def serve(directory, port):
     if not isinstance(status, dict):
         status = {}
     # Keep lastBatchAt across restarts; version/startedAt say which copy is running.
-    status.update(version=VERSION, startedAt=time.time())
+    status.update(version=VERSION, engine="python", startedAt=time.time())
     write_status(directory, status)
     catalog = directory.parent / "usage-prices.json"  # Written by the app (LocalUsageStore).
     cached = {"stamp": None, "prices": None}
@@ -235,6 +255,10 @@ def serve(directory, port):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
             pass  # Do not log bodies, request headers, URLs, or usage identities.
+
+        def do_GET(self):
+            self.send_response(204 if self.path == "/health" else 404)
+            self.end_headers()
 
         def do_POST(self):
             if self.path != "/v1/logs":
@@ -308,4 +332,5 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=43190)
     args = parser.parse_args()
     os.umask(0o077)
+    launch_native(args.directory, args.port)
     serve(args.directory, args.port)

@@ -144,7 +144,7 @@ def main():
             with receiver(directory, directory.name == "rust") as (post, _):
                 post(first)
                 status = json.loads((directory / "collector-status.json").read_bytes())
-                if status["accepted"] != 0 or status["version"] != 2 or status["lastBatchAt"] < status["startedAt"]:
+                if status["accepted"] != 0 or status["version"] != 3 or status["lastBatchAt"] < status["startedAt"]:
                     raise RuntimeError("restart or duplicate handling mismatch")
         verify(root, count)
         print("Matched", count, "stored calls after replay, restart and retransmission.")

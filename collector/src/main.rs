@@ -1,4 +1,4 @@
-//! Offline replay and a loopback parity runner. No CLI configuration changes.
+//! Local OTLP/JSON collector. The replay path uses only a new database.
 mod server;
 use chrono::DateTime;
 use rusqlite::{params, Connection};
@@ -219,7 +219,7 @@ fn ingest(db: &mut Connection, payload: &Value, rates: &Prices) -> rusqlite::Res
     let mut accepted = 0;
     {
         let mut stmt =
-            tx.prepare_cached("INSERT OR IGNORE INTO usage_events VALUES (?,?,?,?,?,?,?,?,?,?)")?;
+            tx.prepare_cached("INSERT OR IGNORE INTO usage_events (provider, identity, event_id, timestamp, model, input, output, cache_write, cache_read, dollars) VALUES (?,?,?,?,?,?,?,?,?,?)")?;
         for resource in payload["resourceLogs"].as_array().into_iter().flatten() {
             let common = attributes(&resource["resource"]["attributes"]);
             for scope in resource["scopeLogs"].as_array().into_iter().flatten() {
@@ -250,9 +250,10 @@ fn ingest(db: &mut Connection, payload: &Value, rates: &Prices) -> rusqlite::Res
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().collect();
-    if args.len() == 5 && args[1] == "--directory" && args[3] == "--port" {
+    let installed = args.len() == 6 && args[5] == "--installed";
+    if (installed || args.len() == 5) && args[1] == "--directory" && args[3] == "--port" {
         let port = args[4].to_str().ok_or("invalid port")?.parse()?;
-        return server::serve(std::path::Path::new(&args[2]), port);
+        return server::serve(std::path::Path::new(&args[2]), port, installed);
     }
     if args.len() != 3 {
         return Err("usage: dash-island-collector NEW_DATABASE PRICE_FIXTURE".into());

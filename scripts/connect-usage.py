@@ -149,6 +149,21 @@ def atomic_write(path, data):
     os.replace(temp, path)
 
 
+def install_runtime(directory, collector):
+    # Official app builds include the signed Rust helper. Keep source-only
+    # installs usable, and never undo an explicit Python rollback.
+    resources = Path(__file__).resolve().parent
+    native = resources.parent / 'Helpers/dash-island-collector'
+    if resources.name == 'Resources' and native.is_file():
+        target = directory / native.name
+        if target.is_symlink():
+            raise RuntimeError('Unexpected collector symlink')
+        atomic_write(target, native.read_bytes())
+        target.chmod(0o700)
+        (directory / '.native-starting').unlink(missing_ok=True)
+    atomic_write(directory / 'usage-collector.py', collector)
+
+
 def collector_version(text):
     match = re.search(r'^VERSION = (\d+)$', text, re.MULTILINE)
     return int(match.group(1)) if match else 0
@@ -219,7 +234,7 @@ def install(home, environ, run):
     if theirs > ours:
         print('Kept the installed collector (version %d); this copy is version %d.' % (theirs, ours))
     else:
-        atomic_write(script, collector)
+        install_runtime(directory, collector)
     launcher = directory / 'account-cli'
     source = Path(__file__).with_name('account-cli.py').read_text().split('\n', 1)[1]
     atomic_write(launcher, ('#!' + sys.executable + '\n' + source).encode())
@@ -236,7 +251,7 @@ def install(home, environ, run):
     backup = apply(edits, directory)
     print('Connected %d configurations. New Codex/Claude processes export account usage locally.' % len(edits))
     # The LaunchAgent pins this interpreter; if it is removed, launchd restarts a missing binary.
-    print('Collector: 127.0.0.1:%d, run by %s (run this again if that Python is removed)' % (PORT, sys.executable))
+    print('Collector: 127.0.0.1:%d, launcher: %s' % (PORT, sys.executable))
     if backup:
         print('Config backups: %s' % backup)
     print('Undo with: python3 %s --disconnect' % Path(__file__).name)
@@ -257,7 +272,7 @@ def update(home, run):
     if theirs >= ours:
         print('Collector is current (version %d).' % theirs)
         return 'current'
-    atomic_write(script, collector)
+    install_runtime(directory, collector)
     start_collector(run, plist)
     print('Updated the collector from version %d to %d.' % (theirs, ours))
     return 'updated'
