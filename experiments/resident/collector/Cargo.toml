@@ -6,9 +6,12 @@ publish = false
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["std"] }
+httparse = "1.10.1"
+libc = "0.2.183"
 rusqlite = "0.33"
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
+subtle = "2.6.1"
 
 [profile.release]
 strip = true

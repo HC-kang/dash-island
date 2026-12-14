@@ -1,4 +1,5 @@
-//! Offline OTLP/JSON replay. No listener, launch agent or credential access.
+//! Offline replay and a loopback parity runner. No CLI configuration changes.
+mod server;
 use chrono::DateTime;
 use rusqlite::{params, Connection};
 use serde_json::Value;
@@ -12,14 +13,14 @@ use std::{
 
 const MAX_BODY: usize = 4 * 1024 * 1024;
 const SCHEMA: &str = "
-CREATE TABLE usage_events (
+CREATE TABLE IF NOT EXISTS usage_events (
  provider TEXT NOT NULL, identity TEXT NOT NULL, event_id TEXT NOT NULL,
  timestamp REAL NOT NULL, model TEXT NOT NULL,
  input INTEGER NOT NULL, output INTEGER NOT NULL,
  cache_write INTEGER NOT NULL, cache_read INTEGER NOT NULL,
  dollars REAL, PRIMARY KEY(provider, identity, event_id)
 );
-CREATE INDEX usage_events_time ON usage_events(provider,timestamp);";
+CREATE INDEX IF NOT EXISTS usage_events_time ON usage_events(provider,timestamp);";
 
 type Attributes<'a> = HashMap<&'a str, &'a Value>;
 type Prices = HashMap<String, [f64; 4]>;
@@ -83,14 +84,21 @@ fn estimate(rates: &Prices, model: &str, tokens: [i64; 4]) -> Option<f64> {
         }
         rates.get(base)
     })?;
-    Some(
-        tokens
-            .iter()
-            .zip(rate)
-            .map(|(a, b)| *a as f64 * b)
-            .sum::<f64>()
-            / 1e6,
-    )
+    // Match the compensated summation in Python 3.12+ even for very
+    // different cache and output costs. Preserve all bits before division.
+    let mut sum: f64 = 0.0;
+    let mut compensation = 0.0;
+    for (count, unit) in tokens.iter().zip(rate) {
+        let term = *count as f64 * unit;
+        let next = sum + term;
+        compensation += if sum.abs() >= term.abs() {
+            (sum - next) + term
+        } else {
+            (term - next) + sum
+        };
+        sum = next;
+    }
+    Some((sum + compensation) / 1e6)
 }
 
 struct Event<'a> {
@@ -242,6 +250,10 @@ fn ingest(db: &mut Connection, payload: &Value, rates: &Prices) -> rusqlite::Res
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<_> = env::args_os().collect();
+    if args.len() == 5 && args[1] == "--directory" && args[3] == "--port" {
+        let port = args[4].to_str().ok_or("invalid port")?.parse()?;
+        return server::serve(std::path::Path::new(&args[2]), port);
+    }
     if args.len() != 3 {
         return Err("usage: island-ingest-lab NEW_DATABASE PRICE_FIXTURE".into());
     }
