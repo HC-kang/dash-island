@@ -4,7 +4,8 @@ import SwiftUI
 @main
 @MainActor
 enum MemoryCycles {
-    static func report(_ cycle: Int, _ phase: String) {
+    @discardableResult
+    static func report(_ cycle: Int, _ phase: String) -> Double {
         var usage = rusage_info_v6()
         let status = withUnsafeMutablePointer(to: &usage) { pointer in
             pointer.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) {
@@ -16,6 +17,29 @@ enum MemoryCycles {
         let peak = Double(usage.ri_lifetime_max_phys_footprint) / 1_048_576
         print("\(CommandLine.arguments[1]),\(cycle),\(phase),\(memory),\(peak)")
         fflush(stdout)
+        return peak
+    }
+
+    // Isolate the first chart allocation from dashboards that already loaded
+    // graphics frameworks. The former 10pt Canvas added ~197 MiB on first use.
+    static func timeline(_ window: NSWindow) async {
+        let now = Date()
+        let end = now.addingTimeInterval(5400)
+        let states: [WorkForecast] = [.hold(.waiting), .room(end),
+            .risk("wk", now.addingTimeInterval(1400), now.addingTimeInterval(3000)), .full("5h", end)]
+        var baseline = 0.0
+        for (index, result) in states.enumerated() {
+            window.contentView = NSHostingView(rootView:
+                WorkTimeline(result: result, now: now, end: end)
+                    .padding(15).frame(width: 380, height: 165).background(Color.black))
+            window.orderFrontRegardless()
+            try? await Task.sleep(for: .milliseconds(600))
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let peak = report(index, ["waiting", "room", "risk", "full"][index])
+            if index == 0 { baseline = peak }
+            precondition(peak - baseline < 100, "Timeline added at least 100 MiB")
+        }
     }
 
     static func main() {
@@ -34,6 +58,15 @@ enum MemoryCycles {
         window.backgroundColor = .clear
         window.alphaValue = 0.015
         window.ignoresMouseEvents = true
+        if CommandLine.arguments[1] == "timeline" {
+            window.setContentSize(NSSize(width: 380, height: 165))
+            Task {
+                await timeline(window)
+                exit(0)
+            }
+            NSApp.run()
+            return
+        }
         if !dashboard {
             precondition(AccountStore.shared.accounts.isEmpty && DemoWidgets.isForced)
             window.contentView = NSHostingView(rootView: IslandRootView(model: island))

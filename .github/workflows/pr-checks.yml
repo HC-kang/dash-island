@@ -21,6 +21,8 @@ jobs:
         run: python3 scripts/test-usage-collector.py
       - name: Build
         run: ./build.sh
+      - name: Exercise the native collector and Python fallback in temporary homes
+        run: python3 -B scripts/test-rust-collector.py
       - name: Launch smoke (isolated empty home, 3 s)
         run: |
           home="$(mktemp -d)"

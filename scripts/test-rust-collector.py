@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import runpy
 import shutil
 import socket
 import sqlite3
@@ -20,6 +21,30 @@ runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
 native = HERE.parent / 'collector/target/release' / runtime.NATIVE
 assert native.is_file(), 'build the Rust collector first'
+
+
+def test_bundled_update(root):
+    resources = root / 'Contents/Resources'
+    resources.mkdir(parents=True)
+    helpers = resources.parent / 'Helpers'
+    helpers.mkdir()
+    for name in ('connect-usage.py', runtime.SCRIPT):
+        shutil.copyfile(HERE / name, resources / name)
+    shutil.copyfile(native, helpers / runtime.NATIVE)
+    install = runpy.run_path(str(resources / 'connect-usage.py'))['install_runtime']
+    tracking = root / 'tracking'
+    tracking.mkdir()
+    rollback = tracking / '.python-only'
+    rollback.touch()
+    (tracking / '.native-starting').touch()
+    install(tracking, (resources / runtime.SCRIPT).read_bytes())
+    binary = tracking / runtime.NATIVE
+    assert binary.stat().st_mode & 0o777 == 0o700
+    assert binary.read_bytes() == native.read_bytes()
+    assert (tracking / runtime.SCRIPT).read_bytes() == (HERE / runtime.SCRIPT).read_bytes()
+    assert rollback.exists() and not (tracking / '.native-starting').exists()
+    subprocess.run(['codesign', '--verify', '--strict', binary], check=True)
+    print('PASS: bundled install preserves signature, permissions and explicit Python selection')
 
 
 def test(home):
@@ -119,4 +144,5 @@ def test(home):
 
 
 with tempfile.TemporaryDirectory() as work:
+    test_bundled_update(Path(work))
     test(Path(work))
