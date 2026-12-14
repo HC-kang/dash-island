@@ -12,9 +12,33 @@ struct DashboardCanvas: View {
 
     var body: some View {
         GeometryReader { proxy in
-            if let image = bitmap(proxy.size) {
-                Image(decorative: image, scale: scale).resizable()
+            #if ISLAND_RESIDENT
+            if Self.useNative && proxy.size.width * proxy.size.height * scale * scale <= 4_194_304
+                && max(proxy.size.width, proxy.size.height) * scale <= 8192 {
+                NativePlot(draw: draw)
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            } else {
+                image(proxy.size)
             }
+            #else
+            image(proxy.size)
+            #endif
+        }
+    }
+
+    #if ISLAND_RESIDENT
+    #if ISLAND_COMPARE
+    static let useNative = CommandLine.arguments.contains("--native")
+    #else
+    static let useNative = true
+    #endif
+    #endif
+
+    @ViewBuilder private func image(_ size: CGSize) -> some View {
+        if let image = bitmap(size) {
+            Image(decorative: image, scale: scale).resizable()
         }
     }
 
@@ -41,6 +65,38 @@ struct DashboardCanvas: View {
         CGGradient(colorsSpace: space, colors: colors.map { NSColor($0).cgColor } as CFArray, locations: nil)
     }
 }
+
+#if ISLAND_RESIDENT
+/// Keep the exact drawing commands, text, gestures and animations of the
+/// production views. Let AppKit provide the backing store for each plot.
+private struct NativePlot: NSViewRepresentable {
+    let draw: @MainActor (CGContext, CGSize) -> Void
+
+    final class Plot: NSView {
+        var paint: (@MainActor (CGContext, CGSize) -> Void)?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func draw(_ dirtyRect: NSRect) {
+            guard !bounds.isEmpty, let context = NSGraphicsContext.current?.cgContext else { return }
+            context.saveGState()
+            defer { context.restoreGState() }
+            context.clear(dirtyRect)
+            paint?(context, bounds.size)
+        }
+    }
+
+    func makeNSView(context: Context) -> Plot {
+        let view = Plot()
+        view.wantsLayer = true
+        view.layerContentsRedrawPolicy = .duringViewResize
+        return view
+    }
+    func updateNSView(_ view: Plot, context: Context) {
+        view.paint = draw
+        view.needsDisplay = true
+    }
+}
+#endif
 
 extension CGContext {
     func stroke(_ path: Path, color: Color, width: CGFloat, cap: CGLineCap = .butt,

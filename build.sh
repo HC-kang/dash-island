@@ -17,7 +17,12 @@ fi
 
 BUILD_DIR="./build"
 SWIFT_FLAGS="-O"
-if [[ "${1:-}" == "--preview" ]]; then
+if [[ "${1:-}" == "--resident" ]]; then
+  # Same executable identity, settings, pollers and database. Stage away from
+  # the running bundle. Only the drawing backend is experimental.
+  BUILD_DIR="./experiments/resident/out/live"
+  SWIFT_FLAGS="-O -D ISLAND_RESIDENT"
+elif [[ "${1:-}" == "--preview" ]]; then
   APP_NAME="DashIslandPreview"
   DISPLAY_NAME="Dash Island Preview"
   BUNDLE_ID="dev.dashisland.Preview"
