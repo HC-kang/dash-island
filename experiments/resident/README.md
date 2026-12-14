@@ -41,7 +41,7 @@ Python 3.12 이상, Cargo와 Clang을 사용한다. 원본 수집기와 Rust 수
 
 ```sh
 cd experiments/resident
-cargo build --locked --release --manifest-path collector/Cargo.toml
+cargo build --locked --release --manifest-path ../../collector/Cargo.toml
 mkdir -p out
 clang -O2 -Wall -Werror footprint.c -o out/footprint
 python3 -B history.py

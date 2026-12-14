@@ -10,7 +10,7 @@ import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
-RUST = HERE / "collector/target/release/island-ingest-lab"
+RUST = HERE.parents[1] / "collector/target/release/dash-island-collector"
 RATES = {"inputPerMillion": 3, "outputPerMillion": 8,
          "cacheCreationPerMillion": 4, "cacheReadPerMillion": 0.3}
 

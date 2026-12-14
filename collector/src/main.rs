@@ -255,7 +255,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return server::serve(std::path::Path::new(&args[2]), port);
     }
     if args.len() != 3 {
-        return Err("usage: island-ingest-lab NEW_DATABASE PRICE_FIXTURE".into());
+        return Err("usage: dash-island-collector NEW_DATABASE PRICE_FIXTURE".into());
     }
     let rates = prices(&serde_json::from_slice(&fs::read(&args[2])?)?).unwrap_or_default();
     fs::OpenOptions::new()
