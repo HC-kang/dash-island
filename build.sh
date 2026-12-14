@@ -21,7 +21,11 @@ if [[ "${1:-}" == "--resident" ]]; then
   # Same executable identity, settings, pollers and database. Stage away from
   # the running bundle. Only the drawing backend is experimental.
   BUILD_DIR="./experiments/resident/out/live"
-  SWIFT_FLAGS="-O -D ISLAND_RESIDENT"
+  if ps -x -o comm= | grep -Fx "$PWD/experiments/resident/out/live/DashIsland.app/Contents/MacOS/DashIsland" >/dev/null; then
+    echo "Stop the staged build before rebuilding it." >&2
+    exit 1
+  fi
+  SWIFT_FLAGS="-j 6 -O -D ISLAND_RESIDENT"
 elif [[ "${1:-}" == "--preview" ]]; then
   APP_NAME="DashIslandPreview"
   DISPLAY_NAME="Dash Island Preview"

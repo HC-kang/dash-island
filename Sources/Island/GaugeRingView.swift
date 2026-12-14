@@ -84,7 +84,10 @@ struct GaugeRingView: View, Animatable {
     }
 
     private func dial(rings: DrawnRings) -> some View {
-        ZStack {
+        let angle = Self.needleAngleDegrees(unit: BurnRate.needleUnit(ratio: burnRatio))
+        let interval = frameInterval
+        let joined = DashboardCanvas.useNative && interval == nil
+        return ZStack {
             DashboardCanvas { context, canvasSize in
                 let s = min(canvasSize.width, canvasSize.height)
                 let c = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
@@ -104,22 +107,26 @@ struct GaugeRingView: View, Animatable {
                 }
                 drawTicks(context: context, center: c, scale: scale)
                 drawUsageRings(context: context, center: c, scale: scale, rings: rings)
+                // Only a moving needle needs its own surface. Draw static
+                // hands at the same pivot using the same animation samples.
+                if joined {
+                    drawNeedle(context: context, center: c, scale: scale, angle: angle)
+                }
             }
             // Keep the dial and hand out of the timeline. During the opening
             // sweep only the transform changes, about the original center.
-            let angle = Self.needleAngleDegrees(unit: BurnRate.needleUnit(ratio: burnRatio))
             let hand = DashboardCanvas { context, canvasSize in
                 let center = CGPoint(x: canvasSize.width / 2, y: canvasSize.height / 2)
                 drawNeedle(context: context, center: center, scale: min(canvasSize.width, canvasSize.height) / 96,
                            angle: angle)
             }
-            if let frameInterval {
+            if let frameInterval = interval {
                 TimelineView(.animation(minimumInterval: frameInterval)) { timeline in
                     let jitter = BurnMotion.needleJitterDegrees(ratio: burnRatio, at: timeline.date, phaseOffset: phaseOffset)
                     let position = min(Self.limitAngle, max(Self.restAngle, angle + jitter * 0.45))
                     hand.rotationEffect(.degrees(position - angle))
                 }
-            } else {
+            } else if !joined {
                 hand
             }
 
