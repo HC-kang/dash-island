@@ -50,7 +50,7 @@ enum TaskFit: Equatable {
             }
             for point in local where point.at <= observed { samples[point.at] = point }
             let series = example ? DashboardTrend.example(w, now: now) : samples.values.sorted { $0.at < $1.at }
-            let trend = DashboardTrend(samples: series, window: w, at: observed, current: true, now: now)
+            let trend = DashboardTrend(samples: series, window: w, at: observed, current: true, now: now, vendor: row.vendor)
             let pace = DashboardPace(window: w, rate: trend.rate, now: now, reliable: true, observedAt: observed)
             guard pace.rate != nil else { missing = true; continue }
             if let out = pace.exhausts, out <= end, out < (risk?.1 ?? .distantFuture) {

@@ -11,7 +11,7 @@ extension DashboardActivity {
 
     // During reauthentication an old digest can still be on disk. It is not
     // evidence that the new login had no calls.
-    private static func currentMatch(_ url: URL, for account: Account) -> Data? {
+    static func currentMatch(_ url: URL, for account: Account) -> Data? {
         guard let modified = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
               modified >= (account.lastAuthenticatedAt ?? account.createdAt),
               let digest = try? Data(contentsOf: url), digest.count == 32 else { return nil }

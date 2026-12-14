@@ -92,7 +92,16 @@ struct DashboardTrend {
     var rate: Double?
     var span: Int = 0
 
-    init(samples: [Sample], window: StatusExport.Window, at date: Date?, current: Bool, now: Date) {
+    // Codex can report the same weekly reset two seconds apart. Never join
+    // expired windows, even if the next reported timestamp is very close.
+    static func sameReset(_ previous: Date, _ reset: Date, vendor: String?, label: String,
+                          observed: Date, tolerance: TimeInterval) -> Bool {
+        let allowed: TimeInterval = vendor == "codex" && label == "wk" ? 2 : tolerance
+        return previous > observed && reset > observed && abs(previous.timeIntervalSince(reset)) <= allowed
+    }
+
+    init(samples: [Sample], window: StatusExport.Window, at date: Date?, current: Bool, now: Date,
+         vendor: String? = nil) {
         self.samples = []
         guard let date else { return }
         let latest = Sample(at: date, used: Double(window.usedPercent) / 100)
@@ -103,7 +112,9 @@ struct DashboardTrend {
             guard let next = points.last else { break }
             let gap = next.at.timeIntervalSince(sample.at)
             guard sample.at >= (start ?? .distantPast),
-                  sample.resetAt.map({ reset in window.resetAt.map { abs($0.timeIntervalSince(reset)) <= 1 } ?? false }) ?? true,
+                  sample.resetAt.map({ reset in window.resetAt.map {
+                      Self.sameReset(reset, $0, vendor: vendor, label: window.label, observed: date, tolerance: 1)
+                  } ?? false }) ?? true,
                   sample.used <= next.used + 0.005 else { break }
             if gap < 120 { continue }
             guard gap <= 1800, date.timeIntervalSince(sample.at) <= 3600,
@@ -170,12 +181,15 @@ struct DashboardSession {
                 guard window.cached != true, window.blocked != true, let reset = window.resetAt, reset > at,
                       row.windows.filter({ $0.label == label }).count == 1 else { continue }
                 let series = key + "/" + label
-                if seen.contains(series), resets[key]?[label] != reset {
+                let same = resets[key]?[label].map {
+                    DashboardTrend.sameReset($0, reset, vendor: row.vendor, label: label, observed: at, tolerance: 0)
+                } ?? false
+                if seen.contains(series), !same {
                     isolated.insert(series)
                 }
                 seen.insert(series)
                 let point = QuotaHistory.Sample(at: at, used: Double(window.usedPercent) / 100, resetAt: reset)
-                var list = resets[key]?[label] == reset ? readings[key]?[label] ?? [] : []
+                var list = same ? readings[key]?[label] ?? [] : []
                 if let last = list.last, last.at > at || last.used > point.used {
                     isolated.insert(series)
                     list = []

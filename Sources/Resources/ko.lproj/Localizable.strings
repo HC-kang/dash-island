@@ -555,3 +555,29 @@
 "Bars show average usage before reset. Only measured weeks are included." = "막대는 초기화 직전 평균 사용률입니다. 기록이 있는 주만 계산합니다.";
 "Available now" = "현재 사용 가능";
 "%lld unknown, %lld sign-in" = "미확인 %lld개, 로그인 %lld개";
+
+/* Orca */
+"Orca preflight" = "Orca 작업 점검";
+"New tasks only. Running sessions may use other accounts." = "새 작업 기준입니다. 실행 중인 작업은 다른 계정을 쓸 수 있습니다.";
+"Check Orca again" = "Orca 다시 확인";
+"Close" = "닫기";
+"Checking local accounts…" = "이 Mac의 계정을 확인하고 있습니다…";
+"Selection expired. Check Orca again." = "선택 계정을 다시 확인하세요.";
+"Tasks are counted across each service." = "작업 수는 서비스 전체 기준입니다.";
+"Orca checked %@" = "Orca 조회 %@";
+"Open Dash Island and check the account and group data." = "Dash Island에서 계정과 그룹 정보를 확인하세요.";
+"Orca is unavailable. Check that the desktop app is running." = "Orca에 연결할 수 없습니다. 앱이 실행 중인지 확인하세요.";
+"%lld running" = "실행 %lld개";
+"%lld waiting" = "응답 대기 %lld개";
+"Task count unavailable" = "작업 수 미확인";
+"View account in dashboard" = "계기판에서 계정 보기";
+"Same-group alternative" = "같은 그룹의 추천 계정";
+"Limit checked %@" = "한도 조회 %@";
+"Could not match the selected Orca account." = "Orca에서 선택한 계정을 식별하지 못했습니다.";
+"Check the local login and duplicate accounts." = "로그인 상태와 중복 등록 여부를 확인하세요.";
+"%@ full. Recheck at %@" = "%1$@ 한도 소진. %2$@에 다시 확인하세요.";
+"No Fable reading for this account." = "이 계정의 Fable 한도 정보가 없습니다.";
+"Refresh limits on the notch, then check again." = "노치에서 한도를 새로 고친 뒤 다시 확인하세요.";
+"Likely enough for %lld min at the recent pace" = "최근 속도라면 %lld분 작업에 충분해 보입니다.";
+"Too little recent change to predict task completion." = "최근 사용량 변화가 작거나 기록이 부족해 예측을 보류합니다.";
+"%lld%% used" = "%lld%% 사용";

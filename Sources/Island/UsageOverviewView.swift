@@ -124,6 +124,7 @@ struct UsageOverviewView: View {
     @State private var noteVersion = 0
     @State private var failed = false
     @State private var showHelp = false
+    @State private var orcaOpen = false
 
     init(fixture: StatusExport? = nil, initialService: String = "", showGroup: Bool = false, headerHeight: CGFloat = 52) {
         self.headerHeight = headerHeight
@@ -210,6 +211,26 @@ struct UsageOverviewView: View {
         .background(preferences.baseTone.paper).environment(\.colorScheme, .dark)
         .onChange(of: active?.vendor) { _ in choice = "" }
         .alert("Cannot save. Reopen the editor to check for changes.", isPresented: $saveError) { Button("OK") {} }
+        #if ISLAND_DASHBOARD
+        .onAppear {
+            if fixture == nil && CommandLine.arguments.contains("--orca") { orcaOpen = true }
+        }
+        #endif
+        .sheet(isPresented: $orcaOpen) {
+            OrcaPreflightView(minutes: $minutes, session: session) { row in
+                orcaOpen = false
+                guard let row, !example else { return }
+                if let focus, book.profile(row).folder != focus {
+                    store.focus = nil
+                    #if ISLAND_SPLIT
+                    DashboardSessionHost.shared.select(nil)
+                    #endif
+                }
+                query = ""; service = row.vendor; selected = row.id; groupMode = false; choice = ""
+                reload += 1
+            }
+            .environment(\.islandTheme, preferences.islandTheme)
+        }
         .sheet(isPresented: $editing) {
             DashboardEditor(rows: all, book: book, selected: active?.id, example: example) { draft, original in
                 if example { demoBook = draft }
@@ -322,7 +343,7 @@ struct UsageOverviewView: View {
         Task { @MainActor in
             defer { refreshing = false }
             #if ISLAND_DASHBOARD
-            if await DashboardLauncher.openRunningIsland() {
+            if !CommandLine.arguments.contains("--orca"), await DashboardLauncher.openRunningIsland() {
                 NSApp.terminate(nil)
                 return
             }
@@ -490,7 +511,15 @@ struct UsageOverviewView: View {
             }
             if !example && store.readError { Text("Cannot read groups").foregroundStyle(.orange) }
             Spacer()
-            if !example { ResetFeedButton() } else { Label("Example data", systemImage: "flask").foregroundStyle(.orange) }
+            if !example {
+                Button { orcaOpen = true } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checklist")
+                        if !compact { Text("Orca") }
+                    }.frame(minWidth: 24, minHeight: 26).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Orca preflight").accessibilityLabel("Orca preflight")
+                ResetFeedButton()
+            } else { Label("Example data", systemImage: "flask").foregroundStyle(.orange) }
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                 TextField("Search accounts", text: $query).textFieldStyle(.plain)
@@ -604,7 +633,7 @@ private struct AccountOverview: View {
                                         live: example ? DashboardTrend.example(window, now: now) : observed,
                                         window: window, latest: latest, now: now, range: range)
         let trend = DashboardTrend(samples: example ? DashboardTrend.example(window, now: now) : rateSource,
-                                   window: window, at: latest, current: fresh, now: now)
+                                   window: window, at: latest, current: fresh, now: now, vendor: row.vendor)
         let (state, blockers) = row.dashboardState(label: window.label, current: current, now: now)
         let weeklyOnly = row.weeklyOnlyForecast(label: window.label, current: current, now: now)
         return TrendCard(window: window, history: measured, trend: trend, tint: tint,

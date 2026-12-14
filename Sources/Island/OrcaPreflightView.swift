@@ -1,0 +1,198 @@
+import SwiftUI
+
+/// Only visible on request. No background Orca polling or account switching.
+struct OrcaPreflightView: View {
+    @Binding var minutes: Int
+    @State var session: DashboardSession
+    let close: (StatusExport.Account?) -> Void
+    @Environment(\.islandTheme) private var theme
+    @State private var snapshot: OrcaPreflight?
+    @State private var book = DashboardBook()
+    @State private var loading = true
+    @State private var failed: LocalizedStringKey?
+    @State private var revision = 0
+    @State private var fable = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Orca preflight").font(.system(size: 21, weight: .bold))
+                    Text("New tasks only. Running sessions may use other accounts.")
+                        .font(.system(size: 12)).foregroundStyle(DeskColor.muted)
+                }
+                Spacer()
+                Button { revision += 1 } label: {
+                    Image(systemName: "arrow.clockwise").frame(width: 26, height: 26)
+                }.disabled(loading).help("Check Orca again").accessibilityLabel("Check Orca again")
+                Button { close(nil) } label: {
+                    Image(systemName: "xmark").frame(width: 26, height: 26)
+                }.keyboardShortcut(.cancelAction).accessibilityLabel("Close")
+            }.buttonStyle(.plain)
+            HStack(spacing: 12) {
+                Text("Task length").fontWeight(.medium)
+                Picker("Task length", selection: $minutes) {
+                    ForEach(WorkForecast.durations, id: \.self) { Text("\($0) min").tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 207)
+                Spacer()
+                Toggle("Claude Fable", isOn: $fable).toggleStyle(.switch).controlSize(.small)
+            }
+            if loading {
+                ProgressView("Checking local accounts…").controlSize(.small)
+                    .frame(maxWidth: .infinity, minHeight: 204)
+            } else if let failed {
+                VStack(spacing: 16) {
+                    Text(failed).foregroundStyle(DeskColor.muted)
+                    Button("Check Orca again") { revision += 1 }
+                }.frame(maxWidth: .infinity, minHeight: 204)
+            } else if let snapshot {
+                TimelineView(.periodic(from: snapshot.checked, by: 10)) { tick in
+                    let now = max(tick.date, snapshot.checked)
+                    VStack(spacing: 10) {
+                        if now.timeIntervalSince(snapshot.checked) > WorkForecast.maxAge {
+                            Button("Selection expired. Check Orca again.") { revision += 1 }
+                                .frame(maxWidth: .infinity, minHeight: 204)
+                        } else {
+                            ForEach(OrcaPreflight.services, id: \.self) { vendor in
+                                card(snapshot, vendor: vendor, now: now)
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    Text("Tasks are counted across each service.")
+                    Spacer()
+                    Text("Orca checked \(snapshot.checked.formatted(date: .omitted, time: .shortened))")
+                }.font(.system(size: 11)).foregroundStyle(DeskColor.muted)
+            }
+        }
+        .font(.system(size: 13)).foregroundStyle(Color.white)
+        .padding(23).frame(width: 548).background(theme.base.paper)
+        .environment(\.colorScheme, .dark)
+        .task(id: revision) {
+            loading = true
+            failed = nil
+            snapshot = nil
+            do {
+                let fresh = try await OrcaAccountReader.load()
+                guard !Task.isCancelled else { return }
+                let groups = DashboardStore(url: CredentialStore.appSupportURL.deletingLastPathComponent()
+                    .appendingPathComponent("DashIslandDashboard/groups.json"))
+                guard !groups.readError else { throw OrcaAccountReader.Failure.missingData }
+                book = groups.book
+                session.update(fresh.readings.report, accounts: fresh.readings.accounts)
+                snapshot = fresh
+            } catch OrcaAccountReader.Failure.missingData {
+                failed = "Open Dash Island and check the account and group data."
+            } catch {
+                failed = "Orca is unavailable. Check that the desktop app is running."
+            }
+            if !Task.isCancelled { loading = false }
+        }
+    }
+
+    private func card(_ source: OrcaPreflight, vendor: String, now: Date) -> some View {
+        let advice = source.advice(vendor: vendor, book: book, minutes: minutes, fable: fable,
+                                   now: now, session: session)
+        let entry = advice?.selected
+        return VStack(alignment: .leading, spacing: 11) {
+            HStack(spacing: 7) {
+                VendorLogoView(vendorID: vendor, size: 16).foregroundStyle(VendorLogoView.markTint(for: vendor))
+                Text(UsageOverview.name(vendor)).fontWeight(.semibold)
+                if let entry {
+                    Text(book.folderName(entry.row)).lineLimit(1).truncationMode(.middle)
+                        .foregroundStyle(DeskColor.muted)
+                }
+                Spacer()
+                if let counts = source.activity {
+                    let a = counts[vendor] ?? .init()
+                    Text("\(a.working) running").foregroundStyle(DeskColor.muted)
+                    if a.waiting > 0 { Text("\(a.waiting) waiting").foregroundStyle(IslandColor.warning) }
+                } else { Text("Task count unavailable").foregroundStyle(DeskColor.muted) }
+            }.font(.system(size: 12)).monospacedDigit()
+            if let entry {
+                Button { close(entry.row) } label: {
+                    HStack(spacing: 7) {
+                        Text(entry.row.label).font(.system(size: 19, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(DeskColor.muted)
+                        Spacer()
+                        if let window = visibleWindow(entry, now: now) {
+                            Text(WorkForecast.windowName(window.label)).foregroundStyle(DeskColor.muted)
+                            Text("\(window.usedPercent)% used").font(.system(size: 17, weight: .semibold, design: .rounded))
+                        }
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).help("View account in dashboard")
+                if let window = visibleWindow(entry, now: now) {
+                    GeometryReader { frame in
+                        Capsule().fill(.white.opacity(0.09)).overlay(alignment: .leading) {
+                            Capsule().fill(VendorLogoView.markTint(for: vendor))
+                                .frame(width: frame.size.width * CGFloat(window.usedPercent) / 100)
+                        }
+                    }.frame(height: 4).accessibilityHidden(true)
+                }
+                verdict(entry, now: now).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                if let alternative = advice?.alternative {
+                    Divider()
+                    Button { close(alternative.row) } label: {
+                        HStack {
+                            Image(systemName: "arrow.triangle.branch")
+                            Text("Same-group alternative")
+                            Spacer()
+                            Text(alternative.row.label).bold().lineLimit(1).truncationMode(.middle)
+                            Image(systemName: "chevron.right")
+                        }.foregroundStyle(theme.accent.ink).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("View account in dashboard")
+                } else if let observed = entry.row.lastSuccessAt {
+                    HStack {
+                        Text("Limit checked \(UsagePace.clock(observed, now: now))")
+                        Spacer()
+                        if let reset = visibleWindow(entry, now: now)?.resetAt {
+                            Text("Resets \(UsagePace.clock(reset, now: now))")
+                        }
+                    }.font(.system(size: 11)).foregroundStyle(DeskColor.muted)
+                }
+            } else {
+                Text("Could not match the selected Orca account.").fontWeight(.medium)
+                Text("Check the local login and duplicate accounts.").foregroundStyle(DeskColor.muted)
+            }
+        }.padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    private func visibleWindow(_ entry: DashboardPlan.Entry, now: Date) -> StatusExport.Window? {
+        guard entry.state != .incomplete, let window = entry.window,
+              window.cached != true, window.blocked != true, let reset = window.resetAt, reset > now else { return nil }
+        return window
+    }
+
+    @ViewBuilder private func verdict(_ entry: DashboardPlan.Entry, now: Date) -> some View {
+        if entry.state == .full {
+            let names = entry.blocked.sorted().map(WorkForecast.windowName).joined(separator: ", ")
+            if let deadline = entry.deadline {
+                Text("\(names) full. Recheck at \(UsagePace.clock(deadline, now: now))").foregroundStyle(IslandColor.critical)
+            } else { Text("\(names) limit reached").foregroundStyle(IslandColor.critical) }
+        } else if entry.state == .incomplete {
+            if entry.row.vendor == "claude", fable, entry.window == nil {
+                Text("No Fable reading for this account.").foregroundStyle(IslandColor.warning)
+            } else {
+                Text("Refresh limits on the notch, then check again.").foregroundStyle(IslandColor.warning)
+            }
+        } else {
+            switch entry.fit {
+            case .interruption(let name, let out):
+                Text("\(WorkForecast.windowName(name)) may run out at \(UsagePace.clock(out, now: now))")
+                    .foregroundStyle(IslandColor.warning)
+            case .likely:
+                Label("Likely enough for \(minutes) min at the recent pace", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(IslandColor.liveTeal)
+            case .checkReset(let date):
+                Text("Recheck at \(UsagePace.clock(date, now: now))").foregroundStyle(IslandColor.warning)
+            case .unknown:
+                if let deadline = entry.deadline, deadline <= now.addingTimeInterval(Double(minutes * 60)) {
+                    Text("Recheck at \(UsagePace.clock(deadline, now: now))").foregroundStyle(IslandColor.warning)
+                } else {
+                    Text("Too little recent change to predict task completion.").foregroundStyle(DeskColor.muted)
+                }
+            }
+        }
+    }
+}

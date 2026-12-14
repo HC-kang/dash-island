@@ -296,3 +296,29 @@
 "Bars show average usage before reset. Only measured weeks are included." = "Bars show average usage before reset. Only measured weeks are included.";
 "Available now" = "Available now";
 "%lld unknown, %lld sign-in" = "%lld unknown, %lld sign-in";
+
+/* Orca */
+"Orca preflight" = "Orca preflight";
+"New tasks only. Running sessions may use other accounts." = "New tasks only. Running sessions may use other accounts.";
+"Check Orca again" = "Check Orca again";
+"Close" = "Close";
+"Checking local accounts…" = "Checking local accounts…";
+"Selection expired. Check Orca again." = "Selection expired. Check Orca again.";
+"Tasks are counted across each service." = "Tasks are counted across each service.";
+"Orca checked %@" = "Orca checked %@";
+"Open Dash Island and check the account and group data." = "Open Dash Island and check the account and group data.";
+"Orca is unavailable. Check that the desktop app is running." = "Orca is unavailable. Check that the desktop app is running.";
+"%lld running" = "%lld running";
+"%lld waiting" = "%lld waiting";
+"Task count unavailable" = "Task count unavailable";
+"View account in dashboard" = "View account in dashboard";
+"Same-group alternative" = "Same-group alternative";
+"Limit checked %@" = "Limit checked %@";
+"Could not match the selected Orca account." = "Could not match the selected Orca account.";
+"Check the local login and duplicate accounts." = "Check the local login and duplicate accounts.";
+"%@ full. Recheck at %@" = "%@ full. Recheck at %@";
+"No Fable reading for this account." = "No Fable reading for this account.";
+"Refresh limits on the notch, then check again." = "Refresh limits on the notch, then check again.";
+"Likely enough for %lld min at the recent pace" = "Likely enough for %lld min at the recent pace";
+"Too little recent change to predict task completion." = "Too little recent change to predict task completion.";
+"%lld%% used" = "%lld%% used";

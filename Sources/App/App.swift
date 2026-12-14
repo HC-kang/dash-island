@@ -98,10 +98,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         #if ISLAND_DASHBOARD
         Task { @MainActor in
-            if await DashboardLauncher.openRunningIsland() {
+            if !CommandLine.arguments.contains("--orca"), await DashboardLauncher.openRunningIsland() {
                 NSApp.terminate(nil)
             } else {
-                GlobalResetFeed.shared.start()
+                if !CommandLine.arguments.contains("--orca") { GlobalResetFeed.shared.start() }
                 UsageOverviewWindow.open()
             }
         }
@@ -131,7 +131,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false
+        #if ISLAND_DASHBOARD
+        return CommandLine.arguments.contains("--orca")
+        #else
+        return false
+        #endif
     }
 }
 
