@@ -60,7 +60,23 @@ final class GlobalResetFeed: ObservableObject {
         if UserDefaults.standard.bool(forKey: preference) { set(true) }
     }
 
+    #if ISLAND_SPLIT
+    func mirror(_ active: Bool, latest: Date?, checked: Date?, failed: Bool, denied: Bool) {
+        enabled = active
+        self.latest = latest
+        self.checked = checked
+        self.failed = failed
+        self.denied = denied
+    }
+    #endif
+
     func set(_ value: Bool) {
+        #if ISLAND_SPLIT
+        if DashboardSessionHost.isView {
+            DashboardSessionHost.shared.toggleFeed(value)
+            return
+        }
+        #endif
         enabled = value
         UserDefaults.standard.set(value, forKey: preference)
         poller?.cancel()

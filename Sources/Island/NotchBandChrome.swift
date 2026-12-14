@@ -53,7 +53,7 @@ struct NotchBandChrome: View {
             .padding(.leading, 10)
 
             Menu {
-                Button("Dash Island / Dashboard") { UsageOverviewWindow.shared.present() }
+                Button("Dash Island / Dashboard") { UsageOverviewWindow.open() }
                 Divider()
                 Picker("Group", selection: $dashboard.focus) {
                     Text("All groups").tag(nil as UUID?)

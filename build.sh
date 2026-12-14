@@ -17,7 +17,15 @@ fi
 
 BUILD_DIR="./build"
 SWIFT_FLAGS="-O"
-if [[ "${1:-}" == "--resident" ]]; then
+EXTRA=()
+if [[ "${1:-}" == "--on-demand" ]]; then
+  BUILD_DIR="./experiments/resident/out/on-demand"
+  if ps -x -o comm= | grep -F "$PWD/experiments/resident/out/on-demand/DashIsland.app/Contents/" >/dev/null; then
+    echo "Stop the staged build before rebuilding it." >&2
+    exit 1
+  fi
+  SWIFT_FLAGS="-j 6 -O -D ISLAND_RESIDENT -D ISLAND_SPLIT"
+elif [[ "${1:-}" == "--resident" ]]; then
   # Same executable identity, settings, pollers and database. Stage away from
   # the running bundle. Only the drawing backend is experimental.
   BUILD_DIR="./experiments/resident/out/live"
@@ -75,7 +83,14 @@ SWIFT_SOURCES=$(find Sources -name '*.swift' | sort)
 
 DEPLOYMENT_TARGET="13.0"
 
+if [[ "${1:-}" == "--on-demand" ]]; then
+  MACOSX_DEPLOYMENT_TARGET=13.0 "${SESSION_RUSTC:-${RUSTC:-rustc}}" --edition 2021 --crate-type staticlib -O -C panic=abort \
+    resident/session.rs -o "$BUILD_DIR/libsession.a"
+  EXTRA=(-import-objc-header resident/session.h "$BUILD_DIR/libsession.a")
+fi
+
 swiftc \
+  ${EXTRA[@]+"${EXTRA[@]}"} \
   -target "arm64-apple-macos${DEPLOYMENT_TARGET}" \
   $SWIFT_FLAGS \
   -parse-as-library \
@@ -111,6 +126,18 @@ cat > "$CONTENTS/Info.plist" <<EOF
 </dict>
 </plist>
 EOF
+
+if [[ "${1:-}" == "--on-demand" ]]; then
+  VIEW="$CONTENTS/Helpers/IslandView.app"
+  mkdir -p "$VIEW/Contents/"{MacOS,Resources}
+  cp "$MACOS_DIR/$APP_NAME" "$VIEW/Contents/MacOS/IslandView"
+  cp -R "$RES_DIR"/{VendorLogos,*.lproj,AppIcon.icns,usage-prices.json} "$VIEW/Contents/Resources/"
+  cp "$CONTENTS/Info.plist" "$VIEW/Contents/Info.plist"
+  plutil -replace CFBundleIdentifier -string dev.dashisland.View "$VIEW/Contents/Info.plist"
+  plutil -replace CFBundleExecutable -string IslandView "$VIEW/Contents/Info.plist"
+  plutil -replace CFBundleName -string IslandView "$VIEW/Contents/Info.plist"
+  codesign --force --sign - --timestamp=none "$VIEW"
+fi
 
 codesign --force --sign - --timestamp=none "$APP_DIR"
 

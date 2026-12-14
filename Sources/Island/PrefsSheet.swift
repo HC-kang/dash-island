@@ -21,7 +21,7 @@ struct PrefsSheet: View {
                 Spacer(minLength: 0)
                 Button("Usage overview") {
                     onDone()
-                    UsageOverviewWindow.shared.present()
+                    UsageOverviewWindow.open()
                 }
             }
             .padding(.horizontal, 18)

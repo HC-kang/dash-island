@@ -7,6 +7,14 @@ import SwiftUI
 final class UsageOverviewWindow: NSWindowController, NSWindowDelegate {
     static let shared = UsageOverviewWindow()
 
+    static func open() {
+        #if ISLAND_SPLIT
+        DashboardSessionHost.shared.open()
+        #else
+        shared.present()
+        #endif
+    }
+
     private init() {
         let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1060, height: 780),
                          styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
@@ -54,13 +62,22 @@ final class UsageOverviewWindow: NSWindowController, NSWindowDelegate {
     func present() {
         prepareContent()
         guard let window else { return }
+        #if ISLAND_COMPARE
+        window.alphaValue = 0.015
+        window.ignoresMouseEvents = true
+        window.orderFrontRegardless()
+        #else
         NSApp.activate(ignoringOtherApps: true)
         if window.isMiniaturized { window.deminiaturize(nil) }
         window.makeKeyAndOrderFront(nil)
+        #endif
     }
 
     func windowWillClose(_ notification: Notification) {
         window?.contentViewController = nil
+        #if ISLAND_SPLIT
+        DashboardSessionHost.shared.closeView()
+        #endif
     }
 }
 
@@ -217,7 +234,11 @@ struct UsageOverviewView: View {
             do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
             while !Task.isCancelled {
                 if !refreshing, !editing, inventory == nil, UsageOverviewWindow.shared.window?.isKeyWindow == true {
+                    #if ISLAND_SPLIT
+                    _ = await DashboardSessionHost.shared.refresh(scope, manual: false)
+                    #else
                     _ = await UsageOrchestrator.shared.refreshDashboard(scope: scope, manual: false)
+                    #endif
                 }
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
@@ -261,6 +282,13 @@ struct UsageOverviewView: View {
                 #else
                 var combined = result
                 if var accounts = combined?.accounts {
+                    #if ISLAND_SPLIT
+                    let session = DashboardSessionHost.shared
+                    session.sync()
+                    for i in accounts.indices {
+                        if let passes = session.offers[accounts[i].dashboardID] { accounts[i].passes = passes }
+                    }
+                    #endif
                     for widget in UsageOrchestrator.shared.widgets where !widget.identityMismatch {
                         guard let i = accounts.firstIndex(where: { $0.id == widget.id.short && $0.vendor == widget.vendorID }),
                               let passes = LimitResetCenter.shared.dashboardPasses(widget.id, now: now) else { continue }
@@ -302,10 +330,14 @@ struct UsageOverviewView: View {
             #elseif ISLAND_PREVIEW
             refreshNote = String(localized: "Reload local readings")
             #else
+            #if ISLAND_SPLIT
+            let (changed, fresh) = await DashboardSessionHost.shared.refresh(scope, manual: true)
+            #else
             let changed = await UsageOrchestrator.shared.refreshDashboard(scope: scope, manual: true)
+            let report = StatusExport.make(widgets: UsageOrchestrator.shared.widgets, now: Date())
+            let fresh = report.accounts.filter { scope.contains($0.dashboardID) && $0.current(at: Date(), generated: report.generatedAt) }.count
+            #endif
             if !example, scope == Set(rows.map(\.dashboardID)) {
-                let report = StatusExport.make(widgets: UsageOrchestrator.shared.widgets, now: Date())
-                let fresh = report.accounts.filter { scope.contains($0.dashboardID) && $0.current(at: Date(), generated: report.generatedAt) }.count
                 let status = String(localized: "Current readings") + "  " + String(fresh) + "/" + String(scope.count)
                 refreshNote = changed || fresh == scope.count ? status :
                     status + "   " + String(localized: "Waiting for the next allowed request")
@@ -400,7 +432,12 @@ struct UsageOverviewView: View {
         let hot = folder != nil && target == id
         let color = draftColor(id)
         return Button {
-            if example { demoFocus = id } else { store.focus = id }
+            if example { demoFocus = id } else {
+                store.focus = id
+                #if ISLAND_SPLIT
+                DashboardSessionHost.shared.select(id)
+                #endif
+            }
             query = ""; service = ""; selected = nil; groupMode = true
         } label: {
             HStack(spacing: 6) {

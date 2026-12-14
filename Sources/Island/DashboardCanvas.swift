@@ -13,7 +13,11 @@ struct DashboardCanvas: View {
     #if ISLAND_COMPARE
     static var draws = 0
     static var nativeDraws = 0
+    #if ISLAND_SPLIT
+    static let useNative = true // both sides of the on-demand comparison, including the child
+    #else
     static let useNative = CommandLine.arguments.contains("--native")
+    #endif
     #elseif ISLAND_RESIDENT
     static let useNative = true
     #else

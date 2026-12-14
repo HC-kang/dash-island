@@ -10,7 +10,7 @@ struct DashIslandApp: App {
         Settings { EmptyView() }
         #if ISLAND_DASHBOARD
         MenuBarExtra("Dash Island Dashboard", systemImage: "gauge.with.dots.needle.50percent") {
-            Button("Dash Island / Dashboard") { UsageOverviewWindow.shared.present() }
+            Button("Dash Island / Dashboard") { UsageOverviewWindow.open() }
             Button("Quit Dash Island") { NSApp.terminate(nil) }.keyboardShortcut("q")
         }
         #elseif ISLAND_PREVIEW
@@ -31,7 +31,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
         if response.notification.request.content.userInfo["globalReset"] as? Bool == true {
-            await MainActor.run { UsageOverviewWindow.shared.present() }
+            await MainActor.run { UsageOverviewWindow.open() }
             return
         }
         guard let id = UUID(uuidString: response.notification.request.content.userInfo["account"] as? String ?? "") else { return }
@@ -50,6 +50,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #else
         NSApp.setActivationPolicy(.accessory)
         #endif
+        #if ISLAND_SPLIT
+        if DashboardSessionHost.isView {
+            DashboardSessionHost.shared.startView()
+            return
+        }
+        #endif
         let env = ProcessInfo.processInfo.environment
         Log.level = Log.resolveLevel(env: env, defaults: .standard)
         Log.startFile(at: Log.defaultFileURL)
@@ -66,7 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 NSApp.terminate(nil)
             } else {
                 GlobalResetFeed.shared.start()
-                UsageOverviewWindow.shared.present()
+                UsageOverviewWindow.open()
             }
         }
         #else
@@ -81,7 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         #endif
         #if ISLAND_PREVIEW
         // The existing island stays in charge of its accounts and notch.
-        UsageOverviewWindow.shared.present()
+        UsageOverviewWindow.open()
         #else
         island = IslandWindowController()
         island?.show()
@@ -90,7 +96,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        UsageOverviewWindow.shared.present()
+        UsageOverviewWindow.open()
         return true
     }
 
@@ -104,7 +110,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 private struct PreviewMenu: View {
     @ObservedObject private var usage = UsageOrchestrator.shared
     var body: some View {
-        Button("Usage overview") { UsageOverviewWindow.shared.present() }
+        Button("Usage overview") { UsageOverviewWindow.open() }
         Divider()
         ForEach(usage.widgets) { widget in
             Button(widget.title) { UsageDetailPanel.shared.show(model: widget) }
