@@ -37,7 +37,7 @@ In **Group usage**, **Recent sessions** shows Claude and Codex calls matched to 
 
 Expand **Projects and sessions** for the whole period or select a bar and expand **Projects in selected interval**. **Export project CSV** includes folder names, token counts and known API estimates in USD. It omits account names, full paths and session IDs. Unmatched usage has a separate row. See [matching rules and limits](docs/notes/reset-and-session-usage.md).
 
-In **Projects and sessions**, expand **Repeated large inputs** to compare 15-minute windows for the same login, session and model. Select a row for cache reads, tokens and API estimates per call. **Save comparisons** exports matched windows, including increases and cases without a follow-up. Adjacent comparisons can share a window. Never total these rows as savings. **Review before renewal** uses recorded weekly resets and checks for pressure on other limits.
+In **Projects and sessions**, expand **Repeated large inputs** to compare complete quarter-hours for the same login, session and model. Select a row for cache reads, tokens and API estimates per call. **Save comparisons** exports matched windows, including increases and cases without a follow-up. Adjacent comparisons can share a window. Never total these rows as savings. **Review before renewal** uses recorded weekly resets and checks for pressure on other limits.
 
 Select a **Token spike** or **API estimate spike** to inspect the model and interval. The baseline is the median of the preceding 5 to 12 active intervals for that account and model. A spike must reach twice the median and exceed it by at least 4.5 median absolute deviations and either 100,000 tokens or USD 1. Missing prices exclude that interval from cost comparisons. The largest excess in the selected range is shown.
 
@@ -249,7 +249,7 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 
 전체 기간을 보려면 **프로젝트와 세션**을 펼친다. 특정 시간대만 보려면 막대를 누른 뒤 **이 구간의 프로젝트와 세션**을 펼친다. **프로젝트 CSV 저장**을 누르면 파일에 작업 폴더명, 토큰 수, 단가를 확인한 호출의 미국 달러 기준 API 환산액이 들어간다. 앱은 계정 표시명, 전체 경로, 세션 ID를 제외한다. 앱은 프로젝트를 확인하지 못한 사용량을 별도 행에 표시한다. [연결 기준과 제한 사항](docs/notes/reset-and-session-usage.md)을 참고한다.
 
-**프로젝트와 세션**에서 **반복된 대용량 입력**을 펼친다. 앱은 계정, 세션, 모델이 같은 호출만 묶어서 15분 단위로 비교한다. 구간을 누르면 캐시 읽기, 호출당 토큰, 호출당 API 환산액을 볼 수 있다. **비교 내역 CSV 저장**을 누르면 사용량이 늘었거나 비교할 다음 구간이 없는 사례도 파일에 담긴다. 연속된 비교에서 같은 구간을 두 번 쓸 수 있으므로 각 행을 합산하면 안 된다. API 환산액의 변화만으로 실제 요금 절감액을 알 수 없다.
+**프로젝트와 세션**에서 **반복된 대용량 입력**을 펼친다. 앱은 계정, 세션, 모델이 같은 호출만 묶는다. 매시 0분, 15분, 30분, 45분에 시작하는 구간 중 15분이 온전히 지난 구간만 비교한다. 구간을 누르면 캐시 읽기, 호출당 토큰, 호출당 API 환산액을 볼 수 있다. **비교 내역 CSV 저장**을 누르면 사용량이 늘었거나 비교할 다음 구간이 없는 사례도 파일에 담긴다. 연속된 비교에서 같은 구간을 두 번 쓸 수 있으므로 각 행을 합산하면 안 된다. API 환산액의 변화만으로 실제 요금 절감액을 알 수 없다.
 
 **구독 갱신 전 점검**은 같은 요금제와 한도에서 2주 이상 연속으로 주간 사용률이 30% 미만이고 이번 주도 30% 미만인 계정을 찾는다. 최근 3주 안에 한 가지 한도라도 사용률이 80% 이상이면 후보에서 제외한다. 앱은 구독을 변경하지 않는다.
 

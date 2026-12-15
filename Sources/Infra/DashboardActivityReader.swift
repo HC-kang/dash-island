@@ -118,7 +118,7 @@ extension DashboardActivity {
             database: root.deletingLastPathComponent().appendingPathComponent("orca/ai-vault/session-search.sqlite"),
             claudeRoot: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects"),
             since: since, enabled: Set(captures.keys)) : nil
-        var sessions = index.map { SessionUsage(available: $0.available) }
+        var sessions = index.map { SessionUsage(available: $0.available, inputs: InputReview(completedOnly: !recentOnly)) }
         for activity in result.values { sessions?.unmatched(interval.map { activity.bins[$0] } ?? activity.total) }
         for (provider, members) in captures {
             let directory = root.appendingPathComponent("tracking")

@@ -113,7 +113,7 @@ struct SessionUsage: Sendable {
     }
 
     static func example(_ data: GroupActivity, members: [String: String], interval: Int? = nil) -> Self {
-        var report = Self(available: true)
+        var report = Self(available: true, inputs: InputReview(completedOnly: true))
         let scope = UsageAnalysis(data: data, rows: [], interval: interval, money: false)
         for (i, member) in members.keys.sorted().enumerated() {
             guard let activity = data.accounts[member] else { continue }

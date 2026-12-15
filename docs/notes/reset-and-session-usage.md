@@ -28,7 +28,7 @@ Export project CSV uses the snapshot cutoff and optional chart bucket. Each fold
 
 ## Input review
 
-The recent card and the optional project report use the existing scan. Count backwards from the report cutoff in complete 15-minute windows for each login, session and model. Skip truncated windows at the start of the range or login. A window needs six or more calls with at least 64,000 input tokens including cache and no more than 512 output tokens. They must span at least 120 seconds and represent at least 60% of calls. Similar counts cannot prove that the content was identical or that work was unnecessary.
+The recent card and the optional project report use the existing scan. The live card counts backwards from the latest reading. Historical comparisons use complete UTC quarter-hours for each login, session and model. Include the start and exclude the end. Skip truncated windows at the range edges or login boundary. A window needs six or more calls with at least 64,000 input tokens including cache and no more than 512 output tokens. They must span at least 120 seconds and represent at least 60% of calls. Similar counts cannot prove that the content was identical or that work was unnecessary.
 
 Compare all calls in the flagged window to all calls in the immediately following window of the same stream. The latter needs at least six calls spanning at least 120 seconds. Suppress the affected window on a missing session match and withhold price comparisons if any price is missing or the baseline is zero. The local accumulator stops at 8,192 stream windows or 8,192 gaps. At that limit it discards the review, preserving ordinary totals.
 

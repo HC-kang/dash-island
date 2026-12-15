@@ -5,6 +5,15 @@ import Foundation
 /// RecentWork. A selected chart interval has its own start and cutoff.
 struct InputReview: Sendable {
     static let span: TimeInterval = 900
+    private let completedOnly: Bool
+    init(completedOnly: Bool = false) { self.completedOnly = completedOnly }
+
+    // Historical reports must not repartition old calls whenever the view
+    // refreshes. Use half-open UTC quarters. The live card remains rolling.
+    private func cutoff(_ date: Date) -> Date {
+        guard completedOnly else { return date }
+        return Date(timeIntervalSince1970: floor(date.timeIntervalSince1970 / Self.span) * Self.span)
+    }
     struct Key: Hashable, Sendable {
         let session: SessionUsage.Key
         let model: String
@@ -65,6 +74,8 @@ struct InputReview: Sendable {
     mutating func record(_ session: SessionUsage.Key?, member: String, event: LocalUsageEvent,
                          cost: Double?, start: Date, end: Date) {
         guard !limited, start <= event.date, event.date <= end, end.timeIntervalSince(start) <= 31 * 86400 else { return }
+        let end = cutoff(end)
+        if completedOnly && event.date >= end { return }
         let age = end.timeIntervalSince(event.date)
         let offset = max(0, Int(ceil(age / Self.span)) - 1)
         guard end.addingTimeInterval(-Double(offset + 1) * Self.span) >= start else { return }
@@ -84,6 +95,7 @@ struct InputReview: Sendable {
         func missing(_ key: Key) -> Bool {
             gaps.contains(Gap(member: key.session.member, offset: key.offset))
         }
+        let end = cutoff(end)
         var found = [Finding]()
         for (key, window) in windows where window.repeated {
             guard !incomplete.contains(key.session.member), !missing(key) else { continue }

@@ -16,6 +16,24 @@ enum UsageImpactSuite {
                               start: now.addingTimeInterval(-duration), end: now)
             }
         }
+        failures += check("historical evidence keeps fixed calendar windows and excludes partial edges") {
+            let anchor = Date(timeIntervalSince1970: 1_800_000_000)
+            for shift: Double in [0, 120, 899] {
+                var review = InputReview(completedOnly: true)
+                let end = anchor.addingTimeInterval(shift)
+                let start = anchor.addingTimeInterval(-2699)
+                for i in [-2, -1, 0, 1] {
+                    for j in 0..<6 {
+                        let date = anchor.addingTimeInterval(Double((i - 1) * 900 + j * 30))
+                        let event = LocalUsageEvent(id: "", date: date, model: "m", tokens: .init(input: 80000))
+                        review.record(key, member: key.member, event: event, cost: 1, start: start, end: end)
+                    }
+                }
+                review.finish(end: end, incomplete: [])
+                try assertEqual(review.findings.map(\.end), [anchor, anchor.addingTimeInterval(-900)])
+                try assertEqual(review.findings.last?.next?.all.records, 6)
+            }
+        }
         failures += check("large inputs need repeated short responses over at least two minutes, with six qualifying calls") {
             var review = InputReview()
             feed(&review, age: 0, input: 0, cached: 64_000)
