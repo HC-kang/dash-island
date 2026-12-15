@@ -11,6 +11,9 @@ for locale in ko en; do
   (cd "$d"; env -i HOME="$d/home" CFFIXED_USER_HOME="$d/home" PATH=/usr/bin:/bin PREVIEW_SMOKE_CLI="${PREVIEW_SMOKE_CLI:-}" ./PreviewCheck -AppleLanguages "($locale)")
   if [[ -n "${1:-}" ]]; then
     mkdir -p "$1"
+    for name in notch notch-316 notch-576; do
+      cp "$d/$name.png" "$1/$name-$locale.png"
+    done
     cp "$d/dials.png" "$1/dials-$locale.png"
     cp "$d/claude-week.png" "$1/claude-week-$locale.png"
     cp "$d/themes.png" "$1/themes-$locale.png"

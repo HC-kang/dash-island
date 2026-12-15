@@ -14,78 +14,109 @@ struct NotchBandChrome: View {
     @ObservedObject private var work = OrcaGuardCenter.shared
     @ObservedObject private var dashboard = DashboardStore.shared
     @ObservedObject private var orchestrator = UsageOrchestrator.shared
-    @State private var gearHot = false
     @State private var syncHot = false
     @State private var statusOpen = false
 
-    private static let relativeFormatter: RelativeDateTimeFormatter = {
-        let f = RelativeDateTimeFormatter()
-        f.locale = .ui
-        f.unitsStyle = .abbreviated
-        return f
-    }()
+    private var folder: DashboardBook.Folder? {
+        dashboard.book.folders.first { $0.id == dashboard.focus }
+    }
+
+    private var dashboardButton: some View {
+        let name = folder?.name ?? String(localized: "All groups")
+        return Button { UsageOverviewWindow.open() } label: {
+            Image(systemName: "square.grid.2x2")
+                .overlay(alignment: .topTrailing) {
+                    if let folder {
+                        Circle().fill(dashboard.book.accent(folder.id))
+                            .frame(width: 5, height: 5).offset(x: 3, y: -2)
+                    }
+                }
+        }
+        .buttonStyle(BandButtonStyle())
+        .accessibilityLabel("Dashboard")
+        .accessibilityValue(Text(name))
+        .help("Dashboard. Right-click to switch groups.")
+        .contextMenu {
+            if !dashboard.book.folders.isEmpty {
+                groupChoice(nil)
+                ForEach(dashboard.book.folders) { group in groupChoice(group) }
+            }
+        }
+    }
+
+    private func groupChoice(_ group: DashboardBook.Folder?) -> some View {
+        let id = group?.id
+        let name = group?.name ?? String(localized: "All groups")
+        return Button { dashboard.focus = id } label: {
+            if dashboard.focus == id { Label(name, systemImage: "checkmark") }
+            else { Text(name) }
+        }
+    }
 
     private func bandText(_ text: String) -> some View {
         Text(text)
-            .minimumScaleFactor(0.8)
             .font(Typography.glance)
             .foregroundStyle(.white.opacity(Typography.glanceOpacity))
             .lineLimit(1)
-            .truncationMode(.head)
-            .layoutPriority(-1)
     }
 
     var body: some View {
+        // Equal wings keep the center clear even when one side has a longer label.
         HStack(spacing: 0) {
-            // Leading ear — prefs
+            leadingControls.frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+            Color.clear.frame(width: notchWidth)
+            trailingControls.frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
+        }.frame(height: notchHeight)
+    }
+
+    private var leadingControls: some View {
+        HStack(spacing: 0) {
             Button(action: onOpenPrefs) {
                 Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(gearHot ? 0.72 : 0.38))
-                    .frame(width: 28, height: 22)
-                    .background(
-                        Capsule(style: .continuous)
-                            .fill(Color.white.opacity(gearHot ? 0.08 : 0))
-                    )
             }
-            .buttonStyle(.plain)
-            .onHover { gearHot = $0 }
+            .buttonStyle(BandButtonStyle())
+            .accessibilityLabel("Preferences")
             .help("Preferences")
             .padding(.leading, 10)
 
-            Menu {
-                Button("Dash Island / Dashboard") { UsageOverviewWindow.open() }
-                Button("Task allocation") { UsageOverviewWindow.open(.allocation) }
-                Button("Orca preflight") { UsageOverviewWindow.open(.orca) }
-                Divider()
-                Picker("Group", selection: $dashboard.focus) {
-                    Text("All groups").tag(nil as UUID?)
-                    ForEach(dashboard.book.folders) { folder in Text(folder.name).tag(Optional(folder.id)) }
-                }.pickerStyle(.inline)
-            } label: {
-                if let folder = dashboard.book.folders.first(where: { $0.id == dashboard.focus }) {
-                    Text(folder.name).lineLimit(1).font(.caption).frame(maxWidth: 45)
-                } else { Image(systemName: "gauge.with.dots.needle.50percent") }
-            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("Groups & plans")
+            dashboardButton
 
-            if let leading = glance?.leading {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 5) {
-                    Circle().fill(glanceDot).frame(width: Typography.glanceDot, height: Typography.glanceDot)
-                    bandText(leading)
+                    groupName
+                    if let leading = glance?.leading {
+                        glanceIndicator
+                        bandText(leading).fixedSize()
+                    }
+                }.padding(.leading, 4)
+                HStack(spacing: 5) {
+                    groupName
+                    glanceIndicator
                 }
-                .padding(.leading, 4)
-                .accessibilityElement(children: .combine)
-                .accessibilityLabel(glance?.accessibility ?? leading)
+                glanceIndicator
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(glance?.accessibility ?? "")
+        }
+    }
 
-            Spacer(minLength: 4)
+    @ViewBuilder private var groupName: some View {
+        if let folder {
+            Text(folder.name).font(.system(size: 10, weight: .medium))
+                .foregroundStyle(dashboard.book.accent(folder.id))
+                .lineLimit(1).frame(maxWidth: 45).fixedSize(horizontal: true, vertical: false)
+                .help(folder.name)
+        }
+    }
 
-            // Physical notch dead zone — leave empty
-            Color.clear
-                .frame(width: notchWidth, height: notchHeight)
+    @ViewBuilder private var glanceIndicator: some View {
+        if glance?.leading != nil {
+            Circle().fill(glanceDot).frame(width: Typography.glanceDot, height: Typography.glanceDot)
+        }
+    }
 
-            Spacer(minLength: 4)
-
+    private var trailingControls: some View {
+        HStack(spacing: 0) {
             if let summary = work.summary {
                 Button { UsageOverviewWindow.open(.orca) } label: {
                     Image(systemName: summary.tone == "warning" ? "exclamationmark.triangle.fill" : "checklist")
@@ -95,7 +126,10 @@ struct NotchBandChrome: View {
                 }.buttonStyle(.plain).help(summary.text).accessibilityLabel(summary.text)
             }
             if let trailing = glance?.trailing {
-                bandText(trailing).padding(.trailing, 2)
+                ViewThatFits(in: .horizontal) {
+                    bandText(trailing).padding(.trailing, 2)
+                    Color.clear.frame(width: 0)
+                }.layoutPriority(-1)
             }
 
             // Trailing ear — last poll age; click opens per-source status.
@@ -107,19 +141,25 @@ struct NotchBandChrome: View {
             } label: {
                 // Minute steps: a per-second label changed width and shook the glance.
                 TimelineView(.periodic(from: .now, by: 15)) { context in
+                    let age = statusLabel(relativeTo: context.date)
                     HStack(spacing: 5) {
                         Circle()
                             .fill(statusColor)
                             .frame(width: 5, height: 5)
                             .shadow(color: statusColor.opacity(0.5), radius: isLoading ? 0 : 2)
-                        Text(statusLabel(relativeTo: context.date))
-                            .font(.system(size: 10, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.white.opacity(syncHot || statusOpen ? 0.88 : 0.52))
+                        ViewThatFits(in: .horizontal) {
+                            Text(age).font(.system(size: 10, weight: .medium, design: .monospaced))
+                                .foregroundStyle(.white.opacity(syncHot || statusOpen ? 0.88 : 0.52))
+                            Color.clear.frame(width: 0, height: 12)
+                        }
                         Image(systemName: "chevron.down")
                             .font(.system(size: 7, weight: .semibold))
-                            .foregroundStyle(.white.opacity(statusOpen ? 0.55 : 0.28))
+                            .foregroundStyle(.white.opacity(statusOpen ? 0.55 : 0.38))
                             .rotationEffect(.degrees(statusOpen ? 180 : 0))
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Per-account fetch status")
+                    .accessibilityValue(Text(age))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .background(
@@ -158,9 +198,8 @@ struct NotchBandChrome: View {
                     object: open
                 )
             }
-            .padding(.trailing, 10)
+            .padding(.trailing, 8)
         }
-        .frame(height: notchHeight)
         .onDisappear {
             if syncHot {
                 syncHot = false
@@ -205,6 +244,21 @@ struct NotchBandChrome: View {
             return UsageOrchestrator.formatAgeAgo(since: updated, now: now)
         }
         return "—"
+    }
+}
+
+private struct BandButtonStyle: ButtonStyle {
+    @State private var hovering = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(.white.opacity(hovering || configuration.isPressed ? 1 : 0.68))
+            .frame(width: 26, height: 22)
+            .background(.white.opacity(configuration.isPressed ? 0.17 : hovering ? 0.10 : 0),
+                        in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
     }
 }
 

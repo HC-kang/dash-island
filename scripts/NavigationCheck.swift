@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 
 @main @MainActor
 enum NavigationCheck {
@@ -31,10 +32,37 @@ enum NavigationCheck {
         try StatusExport.encode(report).write(to: root.appendingPathComponent("status.json"), options: .withoutOverwriting)
 
         let nav = DashboardNavigation.shared
-        UsageOverviewWindow.open(.allocation)
-        settle()
         let board = UsageOverviewWindow.shared
         let window = board.window!
+        let band = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 576, height: 32),
+                            styleMask: .borderless, backing: .buffered, defer: false)
+        band.contentView = NSHostingView(rootView: NotchBandChrome(notchWidth: 180, notchHeight: 32) {
+            UsageOverviewWindow.open(.settings)
+        }.background(.black))
+        band.alphaValue = 0.015
+        band.ignoresMouseEvents = true
+        band.orderFrontRegardless()
+        settle()
+        click(band, at: NSPoint(x: 49, y: 16))
+        precondition(window.isVisible && nav.settings == nil && nav.request == nil, "One click must open the dashboard")
+        // Ask AppKit for the secondary menu without showing it over another app.
+        let event = NSEvent.mouseEvent(with: .rightMouseDown, location: NSPoint(x: 49, y: 16), modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: band.windowNumber,
+                                       context: nil, eventNumber: 2, clickCount: 1, pressure: 1)!
+        let groups = DashboardStore.shared
+        guard let menu = band.contentView?.menu(for: event) else { fatalError("Missing group menu") }
+        do {
+            menu.update()
+            let names = menu.items.filter { $0.isEnabled && !$0.isSeparatorItem }.map(\.title)
+            precondition(names == [String(localized: "All groups")] + groups.book.folders.map(\.name),
+                         "Unexpected group choices \(names)")
+            print("Group choices verified")
+        }
+        click(band, at: NSPoint(x: 23, y: 16))
+        precondition(nav.settings?.page == .general, "The adjacent settings button must remain separate")
+        band.orderOut(nil)
+        UsageOverviewWindow.open(.allocation)
+        settle()
         window.setContentSize(NSSize(width: 850, height: 540))
         settle()
         // Excluding a row only affects suggestions. Its detail must stay clickable.
@@ -83,6 +111,6 @@ enum NavigationCheck {
         precondition(window.contentViewController === controller && board.windowShouldClose(window))
         window.close()
         precondition(nav.settings == nil && window.contentViewController == nil)
-        print("PASS: excluded account detail, one window, six pages, protected draft, detail click, exact account, missing account, close")
+        print("PASS: notch dashboard and settings, excluded account detail, one window, six pages, protected draft, detail click, exact account, missing account, close")
     }
 }

@@ -250,6 +250,35 @@ struct PreviewCheck {
                 .usingColorSpace(.sRGB)!.blueComponent
         }
         precondition(blues[0] < blues[1] && blues[1] < blues[2])
+        let glance = IslandGlance.make(accounts: [quiet, weeklyOnly, triple, moving, cooling].map(\.glanceAccount),
+                                      now: now, totalVendors: ["codex", "claude"])
+        let band = NotchBandChrome(notchWidth: 180, notchHeight: 32, glance: glance, glanceDot: .orange) {}
+        try capture(VStack(spacing: 2) {
+            band
+            HStack(spacing: 12) {
+                AccountWidget(model: quiet)
+                AccountWidget(model: weeklyOnly)
+                AccountWidget(model: triple)
+                AccountWidget(model: moving)
+                AccountWidget(model: cooling)
+            }
+        }.frame(width: 576).padding(.bottom, 12).background(.black)
+            .environment(\.islandTheme, prefs.islandTheme)
+            .environment(\.islandMotion, .init(reduceMotion: true)), "notch", width: 576, height: 166)
+        DashboardStore.shared.focus = DashboardStore.shared.book.folders.last?.id
+        for width in [316, 576] {
+            let bandImage = try capture(band.frame(width: CGFloat(width)).background(.black),
+                                        "notch-\(width)", width: CGFloat(width), height: 32)
+            let scale = bandImage.pixelsWide / width
+            for x in ((width - 180) / 2 * scale)..<((width + 180) / 2 * scale) {
+                for y in 0..<bandImage.pixelsHigh {
+                    let color = bandImage.colorAt(x: x, y: y)!.usingColorSpace(.sRGB)!
+                    precondition(max(color.redComponent, color.greenComponent, color.blueComponent) < 0.1,
+                                 "Notch controls overlap the camera at width \(width), x=\(x)")
+                }
+            }
+        }
+        DashboardStore.shared.focus = nil
         let strip = try capture(HStack(spacing: 12) {
             AccountWidget(model: quiet)
             AccountWidget(model: weeklyOnly)

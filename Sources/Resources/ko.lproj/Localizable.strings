@@ -368,7 +368,7 @@
 "Isolated login" = "별도 로그인";
 "Model" = "모델";
 "Dash Island / Dashboard" = "Dash Island 대시보드";
-"Groups & plans" = "그룹과 요금제";
+"Dashboard. Right-click to switch groups." = "대시보드 열기. 우클릭하면 그룹을 바꿀 수 있습니다.";
 "Personal" = "개인";
 "Work" = "회사";
 "Group" = "그룹";
