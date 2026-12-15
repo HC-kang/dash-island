@@ -99,17 +99,35 @@ private struct ActivityBars: View {
     }
 }
 
+/// Both units belong to one immutable chart snapshot. A SwiftUI picker
+/// transition must never render the previous unit with the new formatter.
+struct ActivityInsights {
+    let data: GroupActivity
+    private let tokenSpike: UsageAnalysis.Surge?
+    private let costSpike: UsageAnalysis.Surge?
+
+    init(_ data: GroupActivity) {
+        self.data = data
+        tokenSpike = UsageAnalysis.surge(data, money: false)
+        costSpike = UsageAnalysis.surge(data, money: true)
+    }
+
+    func spike(money: Bool) -> UsageAnalysis.Surge? {
+        money ? costSpike : tokenSpike
+    }
+}
+
 /// Pins a time bucket while the surrounding dashboard continues to refresh
 /// quotas. The parent suspends the activity scan until selection clears.
 struct UsageExplorer: View {
-    let data: GroupActivity
+    let snapshot: ActivityInsights
+    private var data: GroupActivity { snapshot.data }
     let rows: [StatusExport.Account]
     let example: Bool
     let money: Bool
     @Binding var interval: Int?
     let open: ((String) -> Void)?
     @Environment(\.islandTheme) private var theme
-    @State private var surge: UsageAnalysis.Surge?
     @State private var inspect: UsageAnalysis.Key?
     @State private var expanded: UsageAnalysis.Key?
     @State private var limit = 3
@@ -128,7 +146,7 @@ struct UsageExplorer: View {
                 Label("Rankings and shares use priced records only. Dots mark price gaps.", systemImage: "circle.fill")
                     .font(.caption).foregroundStyle(IslandColor.warning)
             }
-            if let surge, interval == nil || interval == surge.index,
+            if let surge = snapshot.spike(money: money), interval == nil || interval == surge.index,
                let line = report.lines.first(where: { $0.id == surge.id }) {
                 surgeButton(surge, line: line)
             }
@@ -222,8 +240,6 @@ struct UsageExplorer: View {
                 }
             }
         }
-        .onAppear { surge = UsageAnalysis.surge(data, money: money) }
-        .onChange(of: data.at) { _ in surge = UsageAnalysis.surge(data, money: money) }
         .onChange(of: interval) { index in
             expanded = inspect
             limit = 3
@@ -236,7 +252,6 @@ struct UsageExplorer: View {
         .onChange(of: money) { _ in
             expanded = nil
             limit = 3
-            surge = UsageAnalysis.surge(data, money: money)
         }
         .alert("Could not save the report.", isPresented: $failed) { Button("OK") {} }
     }

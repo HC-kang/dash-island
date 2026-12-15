@@ -287,6 +287,18 @@ struct PreviewCheck {
                                      example: true, history: [:], minutes: .constant(90), select: { _ in })
         try capture(replay.padding(16).frame(width: 512), "replay", width: 512, height: 650)
         let owner = examples.accounts[0]
+        // A picker transition must use new units for both the amount and the winning interval.
+        let bursts = (0..<7).map { i in
+            LocalUsageEvent(id: String(i), date: now.addingTimeInterval(Double(i - 7) * 300 + 1),
+                            model: "Test", tokens: UsageTokens(input: i == 5 ? 900_000 : 100_000),
+                            reportedDollars: i == 6 ? 9 : 1)
+        }
+        let trace = DashboardActivity(events: bursts, catalog: nil, now: now, range: .hour, since: .distantPast)
+        let insights = ActivityInsights(GroupActivity(members: [owner.dashboardID: owner.vendor],
+            readings: [owner.dashboardID: trace], at: now, range: .hour))
+        precondition(insights.spike(money: false)?.observed == 900_000)
+        precondition(insights.spike(money: true)?.observed == 9)
+        precondition(insights.spike(money: true)?.index == 11 && insights.spike(money: false)?.index == 10)
         let events = [(-420, 1.0), (-100, 3.0), (-45, nil)].enumerated().map { index, pair in
             LocalUsageEvent(id: String(index), date: now.addingTimeInterval(Double(pair.0)),
                             model: index == 2 ? "Unpriced" : "Example Pro",
@@ -295,7 +307,7 @@ struct PreviewCheck {
         let activity = DashboardActivity(events: events, catalog: nil, now: now, range: .hour, since: .distantPast)
         let group = GroupActivity(members: [owner.dashboardID: owner.vendor], readings: [owner.dashboardID: activity],
                                   at: now, range: .hour)
-        let drilldown = UsageExplorer(data: group, rows: [owner], example: true, money: true, interval: .constant(11), open: { _ in })
+        let drilldown = UsageExplorer(snapshot: ActivityInsights(group), rows: [owner], example: true, money: true, interval: .constant(11), open: { _ in })
         try capture(drilldown.padding(16), "drilldown", width: 510, height: 534)
         var weekly = examples
         weekly.accounts[2].windows.removeFirst()

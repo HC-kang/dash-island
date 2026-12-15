@@ -28,7 +28,7 @@ struct GroupUsageView: View {
         let reload: Int
     }
 
-    @State private var result: (Request, GroupActivity)?
+    @State private var result: (Request, ActivityInsights)?
     @Environment(\.dashboardVisible) private var visible
     @State private var replay = false
     @State private var money = false
@@ -43,7 +43,8 @@ struct GroupUsageView: View {
 
     var body: some View {
         let key = request
-        let data = result?.0 == key ? result?.1 : nil
+        let snapshot = result?.0 == key ? result?.1 : nil
+        let data = snapshot?.data
         // A selection made through accessibility can arrive while obscured.
         // Resolve it once from disk. Only repeat while the window is visible.
         let read = !replay && interval == nil && (visible || data == nil)
@@ -71,8 +72,8 @@ struct GroupUsageView: View {
                     if replay {
                         QuotaReplayView(rows: rows, book: book, now: now, generated: generated, example: example,
                                         history: history, minutes: $minutes, select: select)
-                    } else if let data {
-                        summary(data)
+                    } else if let data, let snapshot {
+                        summary(snapshot)
                         SubscriptionReviewView(rows: rows, book: book, history: history, activity: data, example: example,
                                                allowScenario: focus != nil && !filtered, select: select)
                     } else {
@@ -100,7 +101,8 @@ struct GroupUsageView: View {
                     records = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
                 }
                 guard !Task.isCancelled else { return }
-                result = (key, GroupActivity(members: key.members, readings: records, at: date, range: key.range))
+                let data = GroupActivity(members: key.members, readings: records, at: date, range: key.range)
+                result = (key, ActivityInsights(data))
                 if key.example { return }
                 do { try await Task.sleep(for: .seconds(records.count < key.members.count ? 15 : 60)) } catch { return }
             }
@@ -138,7 +140,8 @@ struct GroupUsageView: View {
         }
     }
 
-    @ViewBuilder private func summary(_ data: GroupActivity) -> some View {
+    @ViewBuilder private func summary(_ snapshot: ActivityInsights) -> some View {
+        let data = snapshot.data
         let total = data.combined.total
         let services = UsageOverview.services.filter { data.services[$0] != nil }
         VStack(alignment: .leading, spacing: 12) {
@@ -156,7 +159,7 @@ struct GroupUsageView: View {
                 Text(data.partial ? "Waiting for verified account activity" : "No captured calls in this period")
                     .foregroundStyle(DeskColor.muted).frame(maxWidth: .infinity, minHeight: 88)
             } else {
-                UsageExplorer(data: data, rows: rows, example: example, money: money, interval: $interval) { key in
+                UsageExplorer(snapshot: snapshot, rows: rows, example: example, money: money, interval: $interval) { key in
                     guard let row = rows.first(where: { $0.dashboardID == key }) else { return }
                     if let interval, let activity = data.accounts[key] {
                         jump = ActivityJump(member: key, login: accounts[key], range: range, example: example,

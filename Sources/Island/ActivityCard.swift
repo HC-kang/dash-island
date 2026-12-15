@@ -32,8 +32,12 @@ struct ActivityCard: View {
         let reload: Int
     }
     @State private var loaded: Key?
-    @State private var activity: DashboardActivity?
-    @State private var sampledAt: Date?
+    @State private var snapshot: ActivityInsights?
+
+    private func insights(_ activity: DashboardActivity, at date: Date) -> ActivityInsights {
+        ActivityInsights(GroupActivity(members: [memberID: row.vendor], readings: [memberID: activity],
+                                       at: date, range: range))
+    }
     @Environment(\.dashboardVisible) private var visible
     @State private var money = false
     @State private var interval: Int?
@@ -54,7 +58,7 @@ struct ActivityCard: View {
             }
             if loaded != key {
                 ProgressView().controlSize(.small)
-            } else if let activity {
+            } else if let snapshot, let activity = snapshot.data.accounts[memberID] {
                 if activity.total.hasData {
                     HStack(spacing: 16) {
                         VStack(alignment: .leading, spacing: 3) {
@@ -67,9 +71,7 @@ struct ActivityCard: View {
                             Text("API equivalent, not a bill").font(.caption).foregroundStyle(DeskColor.muted)
                         }
                     }
-                    let data = GroupActivity(members: [memberID: row.vendor], readings: [memberID: activity],
-                                             at: sampledAt ?? now, range: range)
-                    UsageExplorer(data: data, rows: [row], example: example, money: money, interval: $interval, open: nil)
+                    UsageExplorer(snapshot: snapshot, rows: [row], example: example, money: money, interval: $interval, open: nil)
                         .id(range.rawValue)
                 } else if activity.notice == nil {
                     Text("No captured calls in this period").foregroundStyle(DeskColor.muted)
@@ -88,8 +90,7 @@ struct ActivityCard: View {
                 jump = nil
                 if selection.member == memberID, selection.login == account, selection.range == range,
                    selection.example == example, example || account != nil {
-                    sampledAt = selection.at
-                    activity = selection.activity
+                    snapshot = insights(selection.activity, at: selection.at)
                     money = selection.money
                     loaded = request
                     interval = selection.index
@@ -97,12 +98,11 @@ struct ActivityCard: View {
                 }
             }
             if example {
-                sampledAt = now
-                activity = DashboardActivity.example(now: now, range: range, key: memberID)
+                snapshot = insights(.example(now: now, range: range, key: memberID), at: now)
                 loaded = request
                 return
             }
-            guard let account else { activity = nil; loaded = request; return }
+            guard let account else { snapshot = nil; loaded = request; return }
             let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
             while !Task.isCancelled {
                 let date = Date()
@@ -111,8 +111,7 @@ struct ActivityCard: View {
                 }
                 let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
                 guard !Task.isCancelled else { return }
-                sampledAt = date
-                activity = result
+                snapshot = result.map { insights($0, at: date) }
                 loaded = request
                 do { try await Task.sleep(for: .seconds(result == nil ? 15 : 60)) } catch { return }
             }
