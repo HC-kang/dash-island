@@ -342,6 +342,77 @@ enum DashboardSuite {
             account.lastAuthenticatedAt = now.addingTimeInterval(1)
             try assertTrue(DashboardActivity.match(account, "test") != digest)
         }
+        failures += check("drilldown reconciles every bin, excludes unverified events and compares adjacent windows") {
+            for range in ChartRange.allCases {
+                let step = range.seconds / Double(range.bins)
+                let events = [0.0, -0.2, -1.5, -2.5, -3.5, 1].enumerated().map { i, offset in
+                    LocalUsageEvent(id: String(i), date: now.addingTimeInterval(offset * step), model: i == 0 ? "A" : "B",
+                                    tokens: .init(input: 2, output: 1, cacheWrite: 2, cacheRead: 5), reportedDollars: i == 3 ? nil : 1)
+                }
+                let a = DashboardActivity(events: events, catalog: nil, now: now, range: range, since: now.addingTimeInterval(-3 * step))
+                let group = GroupActivity(members: [anchor.dashboardID: anchor.vendor],
+                                          readings: [anchor.dashboardID: a, peer.dashboardID: a], at: now, range: range)
+                func analyze(_ i: Int?) -> UsageAnalysis {
+                    UsageAnalysis(data: group, rows: [anchor, peer], interval: i, money: false)
+                }
+                let overall = analyze(nil)
+                try assertEqual(overall.lines.count, 2)
+                try assertEqual(overall.lines.first?.volume.tokens.cacheRead, 15)
+                try assertEqual(overall.total.tokens, 40)
+                try assertEqual(overall.unpricedTokens, 10)
+                let peak = UsageAnalysis.peak(group, money: true)
+                try assertEqual(peak, range.bins - 1)
+                try assertEqual(analyze(peak).change(money: true), 1)
+                try assertEqual(analyze(peak).start, now.addingTimeInterval(-step))
+                try assertEqual(analyze(peak).end, now)
+                try assertEqual(analyze(range.bins - 2).change(money: false), 0)
+                try assertTrue(analyze(range.bins - 2).change(money: true) == nil)
+                try assertTrue(analyze(0).change(money: false) == nil && analyze(0).lines.isEmpty)
+                for i in a.bins.indices {
+                    try assertEqual(analyze(i).lines.reduce(Int64(0)) { $0 + $1.volume.tokens.total }, a.bins[i].tokens)
+                }
+            }
+        }
+        failures += check("increases require a comparable model on the same login, price gaps are never zero") {
+            var alias = peer
+            alias.label = anchor.label
+            func graph(_ price: Double?, _ after: Double, _ count: Int64) -> DashboardActivity {
+                let pair = [
+                    LocalUsageEvent(id: "a", date: now.addingTimeInterval(-450), model: "M", tokens: .init(input: 1), reportedDollars: price),
+                    LocalUsageEvent(id: "b", date: now, model: "M", tokens: .init(input: count), reportedDollars: after),
+                    LocalUsageEvent(id: "c", date: now, model: "New", tokens: .init(input: 2), reportedDollars: 200)
+                ]
+                return DashboardActivity(events: pair, catalog: nil, now: now, range: .hour, since: .distantPast)
+            }
+            let group = GroupActivity(members: [anchor.dashboardID: anchor.vendor, alias.dashboardID: alias.vendor],
+                                      readings: [anchor.dashboardID: graph(nil, 10, 15), alias.dashboardID: graph(1, 2, 3)],
+                                      at: now, range: .hour)
+            let report = UsageAnalysis(data: group, rows: [anchor, alias], interval: 11, money: true)
+            try assertTrue(report.change(money: true) == nil)
+            try assertEqual(report.largestIncrease(money: true)?.id.account, alias.dashboardID)
+            try assertEqual(report.largestIncrease(money: true)?.model, "M")
+            try assertEqual(report.largestIncrease(money: false)?.id.account, anchor.dashboardID)
+            let csv = String(decoding: report.csv(example: false), as: UTF8.self)
+            try assertTrue(csv.contains(anchor.label + " (1)") && csv.contains(anchor.label + " (2)"))
+        }
+        failures += check("drilldown keeps price gaps visible and exports only safe summary fields") {
+            var row = anchor
+            row.label = "  =example, \"name\""
+            let events = (0..<90).map { i in
+                LocalUsageEvent(id: "SECRET", date: now, model: "@model-\(i)", tokens: .init(input: 1))
+            }
+            let a = DashboardActivity(events: events, catalog: nil, now: now, range: .hour, since: .distantPast)
+            let group = GroupActivity(members: [row.dashboardID: row.vendor, peer.dashboardID: peer.vendor],
+                                      readings: [row.dashboardID: a], at: now, range: .hour)
+            let report = UsageAnalysis(data: group, rows: [row, peer], interval: nil, money: true)
+            try assertTrue(report.partial && report.lines.count <= 65 && report.total.usd == nil)
+            try assertEqual(report.unpricedTokens, 90)
+            try assertTrue(UsageAnalysis.peak(group, money: true) == nil)
+            let text = String(decoding: report.csv(example: true), as: UTF8.self)
+            try assertTrue(text.contains("'  =example, \"\"name\"\"") && text.contains("'@model-"))
+            try assertTrue(text.contains("example,true") && text.contains(",,unpriced"))
+            try assertTrue(!text.contains("SECRET") && !text.contains(row.id))
+        }
         failures += check("group time buckets reconcile across providers and exclude accounts outside the filter") {
             for range in ChartRange.allCases {
                 let shared = LocalUsageEvent(id: "one", date: now.addingTimeInterval(-5), model: "unknown",

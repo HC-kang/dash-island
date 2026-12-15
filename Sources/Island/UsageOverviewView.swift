@@ -114,6 +114,7 @@ struct UsageOverviewView: View {
     @State private var session = DashboardSession()
     @State private var groupMode = false
     @State private var chartRange: ChartRange = .week
+    @State private var activityJump: ActivityJump?
     @State private var matchedAccounts: [String: Account] = [:]
     @State private var history: [String: QuotaHistory] = [:]
     @State private var dragKey = UUID().uuidString
@@ -214,7 +215,7 @@ struct UsageOverviewView: View {
                     GroupUsageView(rows: rows, book: book, focus: focus, filtered: !query.isEmpty, service: service,
                                    now: now, generated: export.generatedAt, example: example, reload: reload,
                                    accounts: matchedAccounts, history: history, live: session.readings,
-                                   range: $chartRange) { selected = $0; groupMode = false }
+                                   range: $chartRange, jump: $activityJump) { selected = $0; groupMode = false }
                 } else if let row = active, let export {
                     DashboardPlanView(row: row, export: export, book: book, now: now, choice: $choice,
                                       minutes: $minutes, history: history, session: session, example: example, select: {
@@ -223,12 +224,17 @@ struct UsageOverviewView: View {
                     }, edit: { settings(.accounts) }, tickets: { settings(.passes) })
                     .frame(width: 302).background(preferences.baseTone.sidebar)
                     Rectangle().fill(DeskColor.rule).frame(width: 1)
-                    DashboardScroll(surface: preferences.baseTone.paper) {
-                        AccountOverview(row: row, tier: book.tier(row), now: now, current: current(row), example: example,
-                                        remaining: $remaining, minutes: $minutes, history: history[row.dashboardID], session: session,
-                                        live: session.readings[row.dashboardID] ?? [:], choice: $choice,
-                                        range: $chartRange, account: example ? nil : matchedAccounts[row.dashboardID])
-                            .padding(18)
+                    ScrollViewReader { scroll in
+                        DashboardScroll(surface: preferences.baseTone.paper) {
+                            AccountOverview(row: row, tier: book.tier(row), now: now, current: current(row), example: example,
+                                            remaining: $remaining, minutes: $minutes, history: history[row.dashboardID], session: session,
+                                            live: session.readings[row.dashboardID] ?? [:], choice: $choice,
+                                            range: $chartRange, account: example ? nil : matchedAccounts[row.dashboardID], jump: $activityJump, reload: reload)
+                                .padding(18)
+                        }
+                        .onChange(of: activityJump?.member) { member in
+                            if member == nil { scroll.scrollTo("account-activity", anchor: .top) }
+                        }
                     }.id(row.id)
                 } else {
                     empty.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -625,6 +631,8 @@ private struct AccountOverview: View {
     @Binding var choice: String
     @Binding var range: ChartRange
     let account: Account?
+    @Binding var jump: ActivityJump?
+    let reload: Int
     @State private var duplicate: StatusExport.Window?
 
     private var tint: Color { VendorLogoView.markTint(for: row.vendor) }
@@ -678,7 +686,8 @@ private struct AccountOverview: View {
                     Button("Show reported limits") { choice = "" }
                 }
             }
-            ActivityCard(account: account, example: example, memberID: row.dashboardID, range: range, now: now, tint: tint)
+            ActivityCard(account: account, example: example, row: row, range: range, now: now, jump: $jump, reload: reload)
+                .id("account-activity")
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 

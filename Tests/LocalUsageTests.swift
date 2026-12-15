@@ -390,6 +390,9 @@ enum LocalUsageSuite {
             try assertTrue(group.combined.total.unpriced)
             try assertEqual(group.combined.bins.last?.tokens, 187)
             try assertEqual(group.services["codex"]?.total.tokens, 187)
+            let modelTotal = group.accounts.values.flatMap { $0.models.values }.map { $0.total.tokens.total }
+            try assertEqual(modelTotal.reduce(0, +), 187)
+            try assertTrue(result["alias"]?.models.isEmpty == true)
             let single = await DashboardActivity.load(accounts: ["a": accounts["a"]!], root: dir, now: now, range: .week)
             try assertEqual(single["a"]?.total.tokens, 17)
             accounts["a"]?.lastAuthenticatedAt = now

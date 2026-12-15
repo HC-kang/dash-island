@@ -16,6 +16,7 @@ struct GroupUsageView: View {
     let history: [String: QuotaHistory]
     let live: [String: [String: [QuotaHistory.Sample]]]
     @Binding var range: ChartRange
+    @Binding var jump: ActivityJump?
     let select: (String) -> Void
 
     private struct Request: Equatable, Sendable {
@@ -29,6 +30,8 @@ struct GroupUsageView: View {
     @State private var result: (Request, GroupActivity)?
     @Environment(\.dashboardVisible) private var visible
     @State private var money = false
+    @State private var interval: Int?
+    @ObservedObject private var rates = ExchangeRateStore.shared
 
     private var request: Request {
         let members = Dictionary(uniqueKeysWithValues: rows.map { ($0.dashboardID, $0.vendor) })
@@ -66,8 +69,10 @@ struct GroupUsageView: View {
                 }.padding(18)
             }
         }
-        .task(id: visible ? key : nil) {
-            guard visible else { return }
+        .onAppear { if PreferencesStore.shared.displayCurrency == .krw && !example { rates.refreshIfNeeded() } }
+        .onChange(of: key) { _ in interval = nil }
+        .task(id: visible && interval == nil ? key : nil) {
+            guard visible, interval == nil else { return }
             let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
             while !Task.isCancelled {
                 let date = key.example ? now : Date()
@@ -137,16 +142,19 @@ struct GroupUsageView: View {
             if !total.hasData {
                 Text(data.partial ? "Waiting for verified account activity" : "No captured calls in this period")
                     .foregroundStyle(DeskColor.muted).frame(maxWidth: .infinity, minHeight: 88)
-            } else if !money || total.usd != nil {
-                GroupBars(data: data, services: services, money: money)
-                    .id(range.rawValue).frame(height: 144)
+            } else {
+                UsageExplorer(data: data, rows: rows, example: example, money: money, interval: $interval) { key in
+                    guard let row = rows.first(where: { $0.dashboardID == key }) else { return }
+                    if let interval, let activity = data.accounts[key] {
+                        jump = ActivityJump(member: key, login: accounts[key], range: range, example: example,
+                                            money: money, index: interval, at: data.at, activity: activity)
+                    }
+                    select(row.id)
+                }.id(range.rawValue)
             }
             if data.partial {
                 Label("Partial total. Check account details.", systemImage: "exclamationmark.circle")
                     .font(.caption).foregroundStyle(IslandColor.warning)
-            }
-            if total.unpriced {
-                Text("Models without prices are excluded from cost.").font(.caption).foregroundStyle(IslandColor.warning)
             }
         }.padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
         VStack(spacing: 10) {
@@ -261,88 +269,5 @@ struct GroupUsageView: View {
                 ctx.fill(Path(ellipseIn: CGRect(x: p.x-2, y: p.y-2, width: 4, height: 4)), color: color)
             }
         }
-    }
-}
-
-private struct GroupBars: View {
-    let data: GroupActivity
-    let services: [String]
-    let money: Bool
-    @State private var hover: Int?
-
-    private func stamp(_ index: Int) -> String {
-        let at = data.at.addingTimeInterval(data.range.seconds * (Double(index) / Double(data.range.bins) - 1))
-        let time = UsagePace.clock(at, now: at)
-        if data.range == .hour { return time }
-        return at.formatted(.dateTime.month(.twoDigits).day(.twoDigits).locale(.ui)) + " " + time
-    }
-
-    var body: some View {
-        let bins = data.combined.bins
-        func amount(_ bin: DashboardActivity.Bin) -> Double { money ? bin.usd ?? 0 : Double(bin.tokens) }
-        let peak = bins.filter { !money || $0.usd != nil }.max { amount($0) < amount($1) } ?? DashboardActivity.Bin()
-        let maxValue = max(0.000001, amount(peak))
-        return VStack(spacing: 6) {
-            HStack {
-                if let hover, bins.indices.contains(hover) {
-                    let bin = bins[hover]
-                    Text(stamp(hover) + " – " + stamp(hover + 1))
-                    Spacer()
-                    if bin.hasData {
-                        Text(ActivityFormat.tokens(bin.tokens) + " " + String(localized: "Tokens") + "    " + ActivityFormat.cost(bin))
-                            .foregroundStyle(.white)
-                    } else { Text("No captured calls in this period") }
-                } else {
-                    Text("Usage trend").fontWeight(.medium)
-                    Spacer()
-                    Text("Peak")
-                    Text(money ? ActivityFormat.cost(peak) : ActivityFormat.tokens(peak.tokens))
-                }
-            }.lineLimit(1).minimumScaleFactor(0.7)
-            GeometryReader { geo in
-                let stride = geo.size.width / CGFloat(bins.count)
-                DashboardCanvas { ctx, size in
-                    for y in [0, size.height / 2, size.height] {
-                        var line = Path()
-                        line.move(to: CGPoint(x: 0, y: y))
-                        line.addLine(to: CGPoint(x: size.width, y: y))
-                        ctx.stroke(line, color: DeskColor.rule, width: 1, dash: [3, 4])
-                    }
-                    for i in bins.indices {
-                        var bottom = size.height
-                        let x = stride * (Double(i) + 0.11)
-                        let width = stride * 0.78
-                        let height = size.height * amount(bins[i]) / maxValue
-                        if height == 0 { continue }
-                        ctx.saveGState()
-                        defer { ctx.restoreGState() }
-                        let rect = CGRect(x: x, y: bottom-height, width: width, height: height)
-                        ctx.addPath(Path(roundedRect: rect, cornerRadius: min(3, width/3)).cgPath)
-                        ctx.clip()
-                        ctx.setAlpha(hover == nil || hover == i ? 1 : 0.44)
-                        for vendor in services {
-                            guard let part = data.services[vendor]?.bins[i] else { continue }
-                            let h = size.height * amount(part) / maxValue
-                            guard h > 0 else { continue }
-                            bottom -= h
-                            ctx.fill(Path(CGRect(x: x, y: bottom, width: width, height: h)),
-                                     color: VendorLogoView.markTint(for: vendor))
-                        }
-                    }
-                }.contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        if case .active(let point) = phase, stride > 0 {
-                            hover = min(bins.count-1, max(0, Int(point.x / stride)))
-                        } else { hover = nil }
-                    }
-            }
-            HStack {
-                Text(stamp(0))
-                Spacer()
-                Text(data.range == .hour ? "5 min bins" : data.range == .day ? "Hourly" : data.range == .week ? "3 hour bins" : "Daily")
-                Spacer()
-                Text(stamp(bins.count))
-            }
-        }.font(.caption).monospacedDigit().foregroundStyle(DeskColor.muted)
     }
 }

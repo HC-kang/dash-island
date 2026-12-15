@@ -283,6 +283,17 @@ struct PreviewCheck {
         try capture(UsageOverviewView(fixture: examples), "insight", width: 1060, height: 1060)
         try capture(UsageOverviewView(fixture: examples, showGroup: true), "group-usage", width: 1060, height: 1090)
         try capture(UsageOverviewView(fixture: examples, showGroup: true), "group-narrow", width: 850, height: 805)
+        let owner = examples.accounts[0]
+        let events = [(-420, 1.0), (-100, 3.0), (-45, nil)].enumerated().map { index, pair in
+            LocalUsageEvent(id: String(index), date: now.addingTimeInterval(Double(pair.0)),
+                            model: index == 2 ? "Unpriced" : "Example Pro",
+                            tokens: UsageTokens(input: 500, output: 100, cacheRead: 400), reportedDollars: pair.1)
+        }
+        let activity = DashboardActivity(events: events, catalog: nil, now: now, range: .hour, since: .distantPast)
+        let group = GroupActivity(members: [owner.dashboardID: owner.vendor], readings: [owner.dashboardID: activity],
+                                  at: now, range: .hour)
+        let drilldown = UsageExplorer(data: group, rows: [owner], example: true, money: true, interval: .constant(11), open: { _ in })
+        try capture(drilldown.padding(16), "drilldown", width: 510, height: 534)
         var weekly = examples
         weekly.accounts[2].windows.removeFirst()
         weekly.accounts[2].windows[0].usedPercent = 8

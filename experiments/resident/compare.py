@@ -47,6 +47,9 @@ def freeze(home):
         with contextlib.closing(sqlite3.connect(db.as_uri()+"?mode=ro", uri=True)) as source, \
                 contextlib.closing(sqlite3.connect(root / "tracking" / db.name)) as target:
             source.backup(target, pages=256)
+            # A standalone copy has no WAL sidecars. Apple's read-only SQLite
+            # may otherwise reject the first query, silently skipping activity.
+            target.execute("PRAGMA journal_mode=DELETE").fetchone()
     pref = Path("Library/Preferences/dev.dashisland.DashIsland.plist")
     if (Path.home() / pref).is_file():
         prefs = plistlib.loads((Path.home() / pref).read_bytes())

@@ -27,6 +27,8 @@ Build with `bash build.sh --dashboard` and open `build-dashboard/DashIslandDashb
 
 **My accounts** reads Claude, Codex, Grok and Antigravity quotas from the running Dash Island app’s local status report every 15 seconds. Manage connections in the main island. **Example** works offline. Pick a limit. Dash Island estimates usage from recent local readings and marks the forecast with a dashed line. The chart never sends requests or switches accounts. Select a widget, then **Dashboard** to open that account. The notch settings control, dashboard gear and ⌘, all open the same window. Display preferences apply immediately. Account groups and reset passes share a draft until you save or discard it.
 
+In **Group usage** or **Account activity**, click a bar or **Inspect peak** to pin an interval. Expand a model for input, output, cache reads and cache writes. The largest increase compares the same model and account across two adjacent intervals with captured activity. Yellow dots flag missing prices. CSV exports include the visible scope and all its models, including collapsed rows. They contain account labels and API-equivalent estimates in USD, not invoices. Select **Full period** to resume live activity updates.
+
 Drag a gauge to a group or use **Organize accounts** to move several at once. Pick a period or model on the dashboard to see the next resets and track expiring passes. Group usage is weighted by reported limits or published Claude session ratios for unambiguous tiers. The optional Codex Reset alert reads the public tracker every 15 minutes. It never changes individual quotas.
 
 
@@ -222,6 +224,10 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 **내 계정**은 기본 앱이 저장한 Claude, Codex, Grok, Antigravity 사용량을 15초마다 읽는다. 연결은 기본 앱의 노치에서 관리한다. **예시**는 로그인 없이 사용할 수 있다. 한도를 선택하면 최근 기록에서 사용 속도를 구하고 20분, 90분, 180분 뒤의 사용량을 예측한다. 그래프는 서비스에 요청을 보내거나 계정을 바꾸지 않는다.
 
 노치에서 위젯을 누른 뒤 **대시보드**를 누르면 선택한 계정의 사용량을 볼 수 있다. 노치 왼쪽의 설정 버튼, 대시보드의 톱니바퀴, 단축키 ⌘,로 같은 창에서 설정을 연다. 표시 설정은 바꾸는 즉시 적용된다. **계정과 그룹**, **초기화권**에서 바꾼 내용은 한 번에 저장하거나 취소할 수 있다.
+
+**그룹 사용량**이나 **계정 사용량**에서 막대를 누르거나 **최대 구간 보기**를 선택한다. 모델을 펼치면 입력, 출력, 캐시 읽기, 캐시 쓰기 토큰 수를 볼 수 있다. 앱은 직전 구간과 선택한 구간에 모두 기록이 있는 계정과 모델을 비교해 증가폭이 가장 큰 조합을 표시한다. 노란 점은 단가를 확인할 수 없는 기록이 있는 구간을 나타낸다. **전체 기간**을 누르면 사용량 그래프가 다시 자동으로 갱신된다.
+
+저장 버튼을 누르면 현재 필터와 기간에 속하는 모든 모델의 내역을 CSV로 저장한다. 접힌 행도 포함한다. 파일에는 계정 표시명과 미국 달러 기준 API 환산 추정액이 들어간다. 실제 구독 청구액과 다를 수 있다.
 
 대시보드에서 계정을 그룹으로 끌어 옮긴다. **계정 정리**에서 여러 계정을 한 번에 옮길 수 있다. 기간이나 모델을 고르면 계정별 초기화 순서와 초기화권 만료일을 볼 수 있다. 그룹 사용률은 서비스가 알려 준 한도 크기나 Claude가 공개한 5시간 한도 비율로 계산한다. **Codex Reset** 알림을 켜면 15분마다 공개 사이트를 조회한다. [검증 방법과 제한 사항](docs/notes/work-planner-preview.md)을 참고한다.
 

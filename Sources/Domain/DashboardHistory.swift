@@ -124,6 +124,7 @@ struct DashboardActivity: Sendable {
         }
     }
     var bins: [Bin]
+    private(set) var models = [String: ModelSeries]()
     var total = Bin()
     var notice: String?
 
@@ -139,10 +140,15 @@ struct DashboardActivity: Sendable {
     mutating func record(_ event: LocalUsageEvent, catalog: UsagePriceCatalog?, now: Date, range: ChartRange) {
         let start = now.addingTimeInterval(-range.seconds)
         guard event.date >= start, event.date <= now, event.tokens.valid else { return }
-        let cost = event.reportedDollars ?? catalog?.price(for: event.model, at: event.date)?.estimate(event.tokens)
+        let raw = event.reportedDollars ?? catalog?.price(for: event.model, at: event.date)?.estimate(event.tokens)
+        let cost = raw.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         let index = min(bins.count - 1, Int(event.date.timeIntervalSince(start) / range.seconds * Double(bins.count)))
         bins[index].add(event.tokens.total, cost)
         total.add(event.tokens.total, cost)
+        // Bound memory for malformed or high-cardinality local model names.
+        let key = event.model.utf8.count <= 160 && (models.count < 64 || models[event.model] != nil)
+            ? event.model : ""
+        models[key, default: .init()].record(event.tokens, cost: cost, index: index)
     }
 
     static func example(now: Date, range: ChartRange, key: String = "") -> Self {
@@ -151,7 +157,9 @@ struct DashboardActivity: Sendable {
             let at = now.addingTimeInterval(-range.seconds * (Double(i) + 0.5) / Double(range.bins))
             let phase = (i * 19 + 7 + seed) % 31
             let count = Int64(phase * ((i + seed) % 5 + 1) * (3000 + seed * 120))
-            return .init(id: String(i), date: at, model: "sample", tokens: .init(input: count),
+            let label = i.isMultiple(of: 3) ? "Sample Pro" : "Sample Fast"
+            return .init(id: String(i), date: at, model: label,
+                         tokens: .init(input: count / 4, output: count / 8, cacheRead: count - count / 4 - count / 8),
                          reportedDollars: Double(count) * Double(1 + seed % 5) / 1_000_000)
         }
         return Self(events: events, catalog: nil, now: now, range: range, since: .distantPast)
