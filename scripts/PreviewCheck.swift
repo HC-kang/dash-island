@@ -344,7 +344,7 @@ struct PreviewCheck {
         let activity = DashboardActivity(events: events, catalog: nil, now: now, range: .hour, since: .distantPast)
         let group = GroupActivity(members: [owner.dashboardID: owner.vendor], readings: [owner.dashboardID: activity],
                                   at: now, range: .hour)
-        let drilldown = UsageExplorer(snapshot: ActivityInsights(group), rows: [owner], example: true, money: true, interval: .constant(11), open: { _ in })
+        let drilldown = UsageExplorer(snapshot: ActivityInsights(group), rows: [owner], example: true, money: true, interval: .constant(11), open: { _ in }) { EmptyView() }
         try capture(drilldown.padding(16), "drilldown", width: 510, height: 534)
         var weekly = examples
         weekly.accounts[2].windows.removeFirst()

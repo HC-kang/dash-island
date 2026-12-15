@@ -19,6 +19,7 @@ struct TestMain {
         failures += OrcaPreflightSuite.run()
         failures += TaskAllocationSuite.run()
         failures += SessionUsageSuite.run()
+        failures += RecentWorkSuite.run()
         failures += QuotaHistorySuite.run()
         failures += CurrencyDisplaySuite.run()
         failures += CollectorUpdaterSuite.run()

@@ -155,7 +155,7 @@ struct DashboardActivity: Sendable {
 
     static func example(now: Date, range: ChartRange, key: String = "") -> Self {
         let seed = key.utf8.reduce(0) { ($0 * 31 + Int($1)) % 127 }
-        let events = (0..<range.bins).map { i -> LocalUsageEvent in
+        var events = (0..<range.bins).map { i -> LocalUsageEvent in
             let at = now.addingTimeInterval(-range.seconds * (Double(i) + 0.5) / Double(range.bins))
             let phase = (i * 19 + 7 + seed) % 31
             let count = Int64(phase * ((i + seed) % 5 + 1) * (3000 + seed * 120))
@@ -163,6 +163,10 @@ struct DashboardActivity: Sendable {
             return .init(id: String(i), date: at, model: label,
                          tokens: .init(input: count / 4, output: count / 8, cacheRead: count - count / 4 - count / 8),
                          reportedDollars: Double(count) * Double(1 + seed % 5) / 1_000_000)
+        }
+        if key.hasPrefix("claude/") || key.hasPrefix("codex/") {
+            events.removeAll { now.timeIntervalSince($0.date) <= 1800 }
+            events += RecentWork.sampleCalls(now: now, key: key)
         }
         return Self(events: events, catalog: nil, now: now, range: range, since: .distantPast)
     }

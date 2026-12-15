@@ -109,13 +109,15 @@ struct UsageAnalysis {
     }
 
     /// Labels are user-controlled. Keep them as literal text in spreadsheet apps.
+    static func csvField(_ raw: String) -> String {
+        let flat = raw.components(separatedBy: .newlines).joined(separator: " ")
+        let first = flat.trimmingCharacters(in: .whitespacesAndNewlines).first
+        let prefix = first.map { "=+-@".contains($0) } == true || flat.hasPrefix("\t") ? "'" : ""
+        return "\"" + prefix + flat.replacingOccurrences(of: "\"", with: "\"\"") + "\""
+    }
+
     func csv(example: Bool) -> Data {
-        func field(_ raw: String) -> String {
-            let flat = raw.components(separatedBy: .newlines).joined(separator: " ")
-            let first = flat.trimmingCharacters(in: .whitespacesAndNewlines).first
-            let prefix = first.map { "=+-@".contains($0) } == true || flat.hasPrefix("\t") ? "'" : ""
-            return "\"" + prefix + flat.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-        }
+        let field = Self.csvField
         let from = start.ISO8601Format(), to = end.ISO8601Format()
         var output = "\u{feff}start_utc,end_utc,source,partial,service,account,model,records,input,output,cache_write,cache_read,total_tokens,unpriced_tokens,api_equivalent_usd,price_coverage\r\n"
         for line in lines {

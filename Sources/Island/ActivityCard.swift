@@ -71,7 +71,7 @@ struct ActivityCard: View {
                             Text("API equivalent, not a bill").font(.caption).foregroundStyle(DeskColor.muted)
                         }
                     }
-                    UsageExplorer(snapshot: snapshot, rows: [row], example: example, money: money, interval: $interval, open: nil)
+                    UsageExplorer(snapshot: snapshot, rows: [row], example: example, money: money, interval: $interval, open: nil) { EmptyView() }
                         .id(range.rawValue)
                 } else if activity.notice == nil {
                     Text("No captured calls in this period").foregroundStyle(DeskColor.muted)

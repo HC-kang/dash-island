@@ -449,3 +449,9 @@
 "Tokens doubled from %@" = "Token use at %@ was at least twice the previous interval.";
 "Start by %@ at this pace" = "Suggested start by %@";
 "%lld passes expire %@" = "Reset passes remaining: %1$lld, expire %2$@";
+"Multiple terminal matches" = "Could not identify one open terminal. No switch was made.";
+"No matching terminal" = "No matching Orca terminal found. Closed terminals and chat tabs cannot be opened.";
+"Only verified session matches shown" = "Only calls with a verified account and session are shown.";
+"Project CSV privacy" = "Includes folder names and usage. Excludes full paths, account names and session IDs.";
+"Projects in selected interval" = "Projects in selected interval";
+"Interval unavailable" = "Unable to reload this interval.";

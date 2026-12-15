@@ -119,7 +119,7 @@ struct ActivityInsights {
 
 /// Pins a time bucket while the surrounding dashboard continues to refresh
 /// quotas. The parent suspends the activity scan until selection clears.
-struct UsageExplorer: View {
+struct UsageExplorer<Projects: View>: View {
     let snapshot: ActivityInsights
     private var data: GroupActivity { snapshot.data }
     let rows: [StatusExport.Account]
@@ -127,6 +127,7 @@ struct UsageExplorer: View {
     let money: Bool
     @Binding var interval: Int?
     let open: ((String) -> Void)?
+    @ViewBuilder let projects: () -> Projects
     @Environment(\.islandTheme) private var theme
     @State private var inspect: UsageAnalysis.Key?
     @State private var expanded: UsageAnalysis.Key?
@@ -212,6 +213,7 @@ struct UsageExplorer: View {
                     } else { Text("Models without prices are excluded from cost.") }
                 }.font(.caption).foregroundStyle(IslandColor.warning)
             }
+            if interval != nil && report.total.hasData { projects() }
             if let driver = report.largestIncrease(money: money), let prior = driver.prior {
                 let name = open == nil ? driver.model : driver.account + " / " + driver.model
                 let before = money ? ActivityFormat.cost(prior) : ActivityFormat.tokens(prior.tokens)

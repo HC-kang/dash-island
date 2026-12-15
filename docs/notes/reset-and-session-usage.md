@@ -1,6 +1,6 @@
 # Work before a reset and usage by session
 
-Task allocation and Group usage keep their existing top-level navigation. The dashboard never redeems a pass, changes the selected login or modifies Orca.
+Task allocation and Group usage keep their existing top-level navigation. The dashboard never redeems a pass or changes the selected login. Only an explicit navigation request can change the visible Orca terminal.
 
 ## Task allocation
 
@@ -12,11 +12,19 @@ Show a matching expiring pass only within 24 hours and before scheduled recovery
 
 ## Group usage
 
-Expand Projects and sessions to request a local snapshot. The group chart continues updating independently. Refresh the snapshot with its button or reopen the disclosure. Selecting a chart interval closes the snapshot. The working directory in the Orca index is the project boundary. A matching session may have started outside Orca. Display folder names and per-snapshot numbers, never full paths or raw request IDs. A session spanning multiple accounts has one row per verified account.
+Recent sessions reads the last 30 minutes of verified Claude and Codex calls once per minute while the group view is visible. Automatic matching reads local databases only. It never scans transcripts or invokes the Orca CLI. The card requires at least one direct match in the last 15 minutes. A call exactly 15 minutes old belongs to the current window. Calls less than three minutes old rank first, then surges, then volume in the selected unit.
+
+Compare one session on one account over adjacent 15-minute windows. Require a login covering both windows, at least three calls in each, a doubling and a gain of at least 100,000 tokens or USD 1. Any unmatched call for the account or a reader warning suppresses the comparison. A missing price on either side suppresses the cost comparison. The displayed factor is the larger of the change in call count and the change in average per call. A surge alone cannot establish waste or actual billing.
+
+Find in Orca requires a unique local provider link in both directions, a single matching local terminal pane in the correct worktree and a connected terminal of the same provider. Refuse truncated lists, recheck location and identity, then ask Orca to show the terminal. A terminal can still close during navigation. Never send input, start a session or switch accounts. Session IDs stay in memory for matching and the local lookup only.
+
+Expand Projects and sessions to request a local snapshot. The group chart continues updating independently. Refresh the snapshot with its button or reopen the disclosure. Selecting a chart interval closes the snapshot. Expand Projects in selected interval to reload the chart at the pinned cutoff and inspect only that bucket. Recent sessions continues to show the current 15 minutes. The working directory in the Orca index is the project boundary. A matching session may have started outside Orca. Display folder names and per-snapshot numbers, never full paths or raw request IDs. A session spanning multiple accounts has one row per verified account.
 
 Use the existing login-specific match, login cutoff, duplicate removal, chart intervals and price calculation. Open Orca's SQLite session index read-only. Match Codex by conversation UUID. For Claude, prefer the session digest stored by collector v4. A missing or ambiguous Orca match for a stored digest remains unlinked. For records without a digest, try a legacy UUID and sequence key first. Only then load the bounded local JSONL tails once per snapshot and check exact request IDs on assistant records with a matching session UUID. Decode only envelope fields. The dashboard persists neither chat text nor file paths. Keep Grok and Antigravity in the group total without inferred session matches.
 
 Bounds per snapshot are 5,000 index rows, 500 candidate Claude paths, 2 MiB of complete recent lines per file, 64 MiB total, 60,000 request IDs and 1,024 session-account rows. Unresolved or conflicting mappings stay unlinked. A snapshot is a lower bound on project coverage. Only compare adjacent positive bins with no unmatched calls for that account in either bin. Require a doubling and an increase of at least 100,000 tokens or one USD. Withhold monetary comparisons with missing prices.
+
+Export project CSV uses the snapshot cutoff and optional chart bucket. Each folder row counts unique sessions across accounts, calls, input, output, cache writes, cache reads, total tokens and known API equivalents in USD. Unmatched usage contributes only aggregate tokens and known costs. The partial column signals incomplete account readings. The price_coverage column distinguishes complete, partial and unpriced rows. Folder names can identify private projects. Review them before sharing. The separate model CSV includes account labels.
 
 ## Collector v4
 

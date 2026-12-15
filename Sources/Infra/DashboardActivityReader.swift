@@ -41,8 +41,31 @@ extension DashboardActivity {
         await loadDetail(accounts: accounts, root: root, now: now, range: range, includeSessions: false).0
     }
 
+    static func recentWork(accounts: [String: Account], root: URL, now: Date) async -> RecentWork? {
+        let supported = accounts.filter { OrcaPreflight.services.contains($0.value.vendorID) }
+        guard !supported.isEmpty else { return nil }
+        let (readings, report) = await read(accounts: supported, root: root, now: now, range: .hour,
+                                            includeSessions: true, recentOnly: true)
+        guard let report, !report.entries.isEmpty else { return nil }
+        let incomplete = supported.compactMap { key, account -> String? in
+            let start = account.lastAuthenticatedAt ?? account.createdAt
+            guard let reading = readings[key], reading.notice == nil,
+                  RecentWork.hasBothWindows(since: start, now: now) else { return key }
+            return nil
+        }
+        return RecentWork(at: now, report: report, incomplete: Set(incomplete))
+    }
+
     static func loadDetail(accounts: [String: Account], root: URL, now: Date, range: ChartRange,
-                           includeSessions: Bool) async -> ([String: Self], SessionUsage?) {
+                           includeSessions: Bool, interval: Int? = nil) async -> ([String: Self], SessionUsage?) {
+        await read(accounts: accounts, root: root, now: now, range: range, includeSessions: includeSessions,
+                   recentOnly: false, interval: interval)
+    }
+
+    private static func read(accounts: [String: Account], root: URL, now: Date, range: ChartRange,
+                             includeSessions: Bool, recentOnly: Bool, interval: Int? = nil) async -> ([String: Self], SessionUsage?) {
+        if let interval, !(0..<range.bins).contains(interval) { return ([:], nil) }
+        let since = now.addingTimeInterval(recentOnly ? -RecentWork.lookback : -range.seconds)
         func local(_ url: URL) -> Bool {
             url.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path
         }
@@ -90,15 +113,15 @@ extension DashboardActivity {
         let index = includeSessions ? OrcaSessionIndex.load(
             database: root.deletingLastPathComponent().appendingPathComponent("orca/ai-vault/session-search.sqlite"),
             claudeRoot: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects"),
-            since: now.addingTimeInterval(-range.seconds), enabled: Set(captures.keys)) : nil
+            since: since, enabled: Set(captures.keys)) : nil
         var sessions = index.map { SessionUsage(available: $0.available) }
-        for activity in result.values { sessions?.unmatched(activity.total) }
+        for activity in result.values { sessions?.unmatched(interval.map { activity.bins[$0] } ?? activity.total) }
         for (provider, members) in captures {
             let directory = root.appendingPathComponent("tracking")
             var owners = [String: (key: String, since: Date)]()
             var missing = Set<String>()
             let notice = AccountUsageReader.scan(provider: provider, directory: directory,
-                                                 start: now.addingTimeInterval(-range.seconds), now: now, includeID: includeSessions,
+                                                 start: since, now: now, includeID: includeSessions,
                                                  includeSessions: includeSessions) { identity, event, digest in
                 guard !missing.contains(identity) else { return }
                 if owners[identity] == nil {
@@ -111,9 +134,13 @@ extension DashboardActivity {
                 }
                 guard let owner = owners[identity], event.date >= owner.since else { return }
                 guard let item = result[owner.key]?.record(event, catalog: catalog, now: now, range: range),
-                      let index else { return }
-                sessions?.record(index.resolve(provider, event: event.id, digest: digest), member: owner.key, event: event,
-                                 cost: item.cost, index: item.index)
+                      let index, interval == nil || item.index == interval else { return }
+                let ref = index.resolve(provider, event: event.id, digest: digest, allowLogs: !recentOnly)
+                if recentOnly {
+                    sessions?.recordRecent(ref, member: owner.key, event: event, cost: item.cost, now: now)
+                } else {
+                    sessions?.record(ref, member: owner.key, event: event, cost: item.cost, index: item.index)
+                }
             }
             if let notice {
                 for member in members { result[member.key]?.notice = notice }

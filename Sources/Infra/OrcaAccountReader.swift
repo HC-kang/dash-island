@@ -37,7 +37,7 @@ enum OrcaAccountReader {
         return counts
     }
 
-    private static func query(_ args: [String]) throws -> Data {
+    static func query(_ args: [String]) throws -> Data {
         let cli = URL(fileURLWithPath: "/Applications/Orca.app/Contents/Resources/bin/orca")
         guard FileManager.default.isExecutableFile(atPath: cli.path) else { throw Failure.unavailable }
         let process = Process()

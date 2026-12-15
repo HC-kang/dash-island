@@ -18,13 +18,14 @@ final class OrcaSessionIndex {
     private var ambiguous = Set<String>()
     private(set) var available = false
 
-    func resolve(_ provider: String, event: String, digest: Data? = nil) -> Reference? {
+    func resolve(_ provider: String, event: String, digest: Data? = nil, allowLogs: Bool = true) -> Reference? {
         if provider == "claude" {
             if let digest { return claudeSessions[digest] }
             if let split = event.firstIndex(of: ":"), UInt64(event[event.index(after: split)...]) != nil,
                let id = UUID(uuidString: String(event[..<split])) {
                 return claudeSessions[Self.sessionDigest(id)]
             }
+            guard allowLogs else { return nil }
             if !checkedLogs { readLegacyLogs() }
             return ambiguous.contains(event) ? nil : requests[event]
         }
@@ -89,7 +90,7 @@ final class OrcaSessionIndex {
                 if prior.directory != directory { conflicts.insert(key) }
             } else {
                 let name = String((cwd as NSString).lastPathComponent.prefix(90))
-                refs[key] = Reference(session: refs.count, directory: directory, project: name)
+                refs[key] = Reference(session: refs.count, directory: directory, project: name, providerSession: id)
             }
             if agent == "claude" { logs.append((key, field(3))) }
         }

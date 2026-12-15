@@ -1,11 +1,15 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SessionUsageView: View {
     let report: SessionUsage
     let data: GroupActivity
     let rows: [StatusExport.Account]
     let money: Bool
+    let example: Bool
+    let interval: Int?
     let reload: () -> Void
+    @State private var saveFailed = false
     @Environment(\.islandTheme) private var theme
     @State private var open: Int?
     @State private var limit = 5
@@ -13,19 +17,26 @@ struct SessionUsageView: View {
 
     var body: some View {
         let projects = report.projects(money: money)
-        let total = data.combined.total.tokens
+        let total = report.linked.tokens + report.unlinked.tokens
         let ratio = total > 0 ? Double(report.linked.tokens) / Double(total) : 0
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
                 let stamp = data.at.formatted(.dateTime.month().day().hour().minute())
-                Text("Session snapshot at \(stamp)").foregroundStyle(DeskColor.muted)
+                if interval == nil { Text("Session snapshot at \(stamp)").foregroundStyle(DeskColor.muted) }
                 Spacer()
+                if !projects.isEmpty {
+                    Button(action: export) {
+                        Label("Export project CSV", systemImage: "square.and.arrow.up")
+                            .padding(.horizontal, 9).frame(height: 24).background(DeskColor.rule, in: Capsule())
+                    }.buttonStyle(.plain).help("Project CSV privacy")
+                }
                 Button(action: reload) {
                     Label("Refresh sessions", systemImage: "arrow.clockwise")
                         .padding(.horizontal, 9).frame(height: 24)
                         .background(DeskColor.rule, in: Capsule())
                 }.buttonStyle(.plain)
             }.font(.caption)
+            if saveFailed { Text("Unable to save project usage.").foregroundStyle(IslandColor.warning) }
             HStack {
                 Label("Linked to Orca", systemImage: "link").foregroundStyle(theme.accent.ink)
                 if total > 0 {
@@ -83,6 +94,20 @@ struct SessionUsageView: View {
             .padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
     }
 
+    private func export() {
+        guard let window = UsageOverviewWindow.shared.window else { return }
+        saveFailed = false
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [.commaSeparatedText]
+        panel.nameFieldStringValue = example ? "Example-Projects.csv" : "Dash-Island-Projects.csv"
+        panel.message = String(localized: "Project CSV privacy")
+        panel.beginSheetModal(for: window) { result in
+            guard result == .OK, let url = panel.url else { return }
+            do { try report.csv(data: data, example: example, interval: interval).write(to: url, options: .atomic) }
+            catch { saveFailed = true }
+        }
+    }
+
     private func amounts(_ bin: DashboardActivity.Bin) -> some View {
         HStack(spacing: 12) {
             Text("\(ActivityFormat.tokens(bin.tokens)) tokens").foregroundStyle(money ? DeskColor.muted : Color.white)
@@ -104,6 +129,9 @@ struct SessionUsageView: View {
                     .font(.caption).foregroundStyle(DeskColor.muted).help("Last captured call")
                 Spacer(minLength: 4)
                 amounts(entry.amount)
+                if let row, let session = entry.id.ref.providerSession {
+                    OrcaFocusButton(provider: row.vendor, session: session).id(entry.id)
+                }
             }.lineLimit(1).minimumScaleFactor(0.8)
             ForEach(models, id: \.self) { name in
                 if let bin = entry.models[name] {

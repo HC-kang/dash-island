@@ -33,7 +33,9 @@ struct GroupUsageView: View {
     private struct LoadKey: Equatable {
         let request: Request
         let revision: Int
+        let interval: Int?
     }
+    @State private var recent: (Request, RecentWork)?
     @State private var showSessions = false
     @State private var sessionRevision = 0
     @State private var sessionSnapshot: (LoadKey, GroupActivity, SessionUsage)?
@@ -61,9 +63,10 @@ struct GroupUsageView: View {
         let data = snapshot?.data
         // A selection made through accessibility can arrive while obscured.
         // Resolve it once from disk. Only repeat while the window is visible.
-        let enrich = showSessions && !planning && interval == nil && data != nil
-        let detailKey = LoadKey(request: key, revision: sessionRevision)
-        let read = !planning && interval == nil && (visible || data == nil)
+        let enrich = showSessions && !planning && data != nil
+        let detailKey = LoadKey(request: key, revision: sessionRevision, interval: interval)
+        let readRecent = !planning && (visible || data == nil)
+        let read = readRecent && interval == nil
         return HStack(spacing: 0) {
             DashboardScroll(surface: theme.base.sidebar) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -121,21 +124,12 @@ struct GroupUsageView: View {
                             }
                         }.font(.system(size: 13, weight: .medium))
                     } else if let data, let snapshot {
-                        summary(snapshot)
-                        if interval == nil && data.combined.total.hasData &&
-                            key.members.values.contains(where: { $0 == "codex" || $0 == "claude" }) {
-                            DisclosureGroup("Projects and sessions", isExpanded: $showSessions) {
-                                if showSessions {
-                                    if let snapshot = sessionSnapshot, snapshot.0 == detailKey {
-                                        SessionUsageView(report: snapshot.2, data: snapshot.1, rows: rows, money: money) {
-                                            sessionRevision += 1
-                                        }.id(snapshot.1.at).padding(.top, 10)
-                                    } else {
-                                        ProgressView("Matching local sessions").controlSize(.small).padding()
-                                    }
-                                }
-                            }.font(.system(size: 13, weight: .medium))
+                        if let recent, recent.0 == key,
+                           (-60..<120).contains(now.timeIntervalSince(recent.1.at)) || example {
+                            RecentWorkView(work: recent.1, rows: rows, money: money, select: select)
                         }
+                        summary(snapshot, detailKey: detailKey)
+                        if interval == nil { projects(data, key: key, detailKey: detailKey) }
                         SubscriptionReviewView(rows: rows, book: book, history: history, activity: data, example: example,
                                                allowScenario: focus != nil && !filtered, select: select)
                     } else {
@@ -151,25 +145,45 @@ struct GroupUsageView: View {
             showReplay = false
             showSessions = false
         }
-        .onChange(of: interval) { if $0 != nil { showSessions = false } }
+        .onChange(of: interval) { _ in showSessions = false; sessionSnapshot = nil }
         .onChange(of: showSessions) { if !$0 { sessionSnapshot = nil } }
-        .task(id: read && enrich ? detailKey : nil) {
-            guard read && enrich, sessionSnapshot?.0 != detailKey else { return }
-            let date = key.example ? now : Date()
-            if key.example, let data {
-                sessionSnapshot = (detailKey, data, SessionUsage.example(data, members: key.members))
+        .task(id: readRecent ? key : nil) {
+            guard readRecent, key.members.values.contains(where: { OrcaPreflight.services.contains($0) }) else { return }
+            if key.example {
+                recent = (key, RecentWork.example(now: now, members: key.members))
                 return
             }
-            guard !key.example else { return }
+            let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
+            while !Task.isCancelled {
+                let task = Task.detached(priority: .utility) {
+                    await DashboardActivity.recentWork(accounts: key.accounts, root: root, now: Date())
+                }
+                let work = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+                guard !Task.isCancelled else { return }
+                recent = work.map { (key, $0) }
+                do { try await Task.sleep(for: .seconds(60)) } catch { return }
+            }
+        }
+        .task(id: enrich ? detailKey : nil) {
+            guard enrich, let data, sessionSnapshot?.0 != detailKey else { return }
+            let date = detailKey.interval != nil || key.example ? data.at : Date()
+            if key.example {
+                sessionSnapshot = (detailKey, data, SessionUsage.example(data, members: key.members, interval: detailKey.interval))
+                return
+            }
             let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
             let task = Task.detached(priority: .utility) {
-                await DashboardActivity.loadDetail(accounts: key.accounts, root: root, now: date, range: key.range, includeSessions: true)
+                await DashboardActivity.loadDetail(accounts: key.accounts, root: root, now: date, range: key.range,
+                                                   includeSessions: true, interval: detailKey.interval)
             }
             let (records, report) = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             guard !Task.isCancelled, let report else { return }
             let detail = GroupActivity(members: key.members, readings: records, at: date, range: key.range)
             sessionSnapshot = (detailKey, detail, report)
-            if result?.0 != key || (result?.1.data.at ?? .distantPast) < date {
+            // Keep the time axis pinned. Delayed records must update both
+            // the chart and its project breakdown at the same cutoff.
+            if let index = detailKey.interval, !detail.combined.bins[index].hasData { return }
+            if detailKey.interval != nil || result?.0 != key || (result?.1.data.at ?? .distantPast) < date {
                 result = (key, ActivityInsights(detail))
             }
         }
@@ -234,7 +248,32 @@ struct GroupUsageView: View {
         }
     }
 
-    @ViewBuilder private func summary(_ snapshot: ActivityInsights) -> some View {
+    @ViewBuilder private func projects(_ data: GroupActivity, key: Request, detailKey: LoadKey) -> some View {
+        if data.combined.total.hasData &&
+            key.members.values.contains(where: { $0 == "codex" || $0 == "claude" }) {
+            DisclosureGroup(interval == nil ? "Projects and sessions" : "Projects in selected interval", isExpanded: $showSessions) {
+                if showSessions {
+                    if let snapshot = sessionSnapshot, snapshot.0 == detailKey {
+                        if let index = interval, !snapshot.1.combined.bins[index].hasData {
+                            HStack {
+                                Text("Interval unavailable").foregroundStyle(IslandColor.warning)
+                                Button("Refresh sessions") { sessionRevision += 1 }
+                            }.padding(.top, 10)
+                        } else {
+                            SessionUsageView(report: snapshot.2, data: snapshot.1, rows: rows, money: money,
+                                             example: example, interval: interval) {
+                                sessionRevision += 1
+                            }.id(sessionRevision).padding(.top, 10)
+                        }
+                    } else {
+                        ProgressView("Matching local sessions").controlSize(.small).padding()
+                    }
+                }
+            }.font(.system(size: 13, weight: .medium))
+        }
+    }
+
+    @ViewBuilder private func summary(_ snapshot: ActivityInsights, detailKey: LoadKey) -> some View {
         let data = snapshot.data
         let total = data.combined.total
         let services = UsageOverview.services.filter { data.services[$0] != nil }
@@ -253,13 +292,15 @@ struct GroupUsageView: View {
                 Text(data.partial ? "Waiting for verified account activity" : "No captured calls in this period")
                     .foregroundStyle(DeskColor.muted).frame(maxWidth: .infinity, minHeight: 88)
             } else {
-                UsageExplorer(snapshot: snapshot, rows: rows, example: example, money: money, interval: $interval) { key in
+                UsageExplorer(snapshot: snapshot, rows: rows, example: example, money: money, interval: $interval, open: { key in
                     guard let row = rows.first(where: { $0.dashboardID == key }) else { return }
                     if let interval, let activity = data.accounts[key] {
                         jump = ActivityJump(member: key, login: accounts[key], range: range, example: example,
                                             money: money, index: interval, at: data.at, activity: activity)
                     }
                     select(row.id)
+                }) {
+                    projects(data, key: detailKey.request, detailKey: detailKey)
                 }.id(range.rawValue)
             }
             if data.partial {

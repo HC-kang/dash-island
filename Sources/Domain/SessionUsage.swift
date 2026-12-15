@@ -8,6 +8,8 @@ struct SessionUsage: Sendable {
         let session: Int
         let directory: Int
         let project: String
+        // In-memory lookup for an explicit navigation request only.
+        var providerSession: UUID? = nil
     }
     struct Key: Hashable, Sendable {
         let ref: Reference
@@ -17,6 +19,8 @@ struct SessionUsage: Sendable {
         let id: Key
         var last: Date
         var amount = Bin()
+        var calls = 0
+        var tokens = UsageTokens()
         var models = [String: Bin]()
         var bins = [Int: Bin]()
 
@@ -40,10 +44,26 @@ struct SessionUsage: Sendable {
         let total: Bin
     }
     let available: Bool
+    private(set) var prior = [Key: UsageComposition]()
     private(set) var entries = [Key: Entry]()
     private(set) var missing = [String: Set<Int>]()
     private(set) var linked = Bin()
     private(set) var unlinked = Bin()
+
+    // A disjoint pair of rolling 15-minute windows. Only direct matches
+    // participate. Historical transcript scans are reserved for manual detail.
+    mutating func recordRecent(_ ref: Reference?, member: String, event: LocalUsageEvent, cost: Double?, now: Date) {
+        let age = now.timeIntervalSince(event.date)
+        guard (0...RecentWork.lookback).contains(age) else { return }
+        if age > 900 {
+            guard let ref else { missing[member, default: []].insert(-1); return }
+            let key = Key(ref: ref, member: member)
+            guard prior.count < 1024 || prior[key] != nil else { missing[member, default: []].insert(-1); return }
+            prior[key, default: .init()].record(event.tokens, cost: cost)
+        } else {
+            record(ref, member: member, event: event, cost: cost, index: min(14, Int((900 - age) / 60)))
+        }
+    }
 
     mutating func record(_ ref: Reference?, member: String, event: LocalUsageEvent, cost: Double?, index: Int) {
         let bin = Bin(tokens: event.tokens.total, usd: cost, unpriced: cost == nil)
@@ -54,7 +74,7 @@ struct SessionUsage: Sendable {
             return
         }
         linked.merge(bin)
-        entries[key, default: Entry(id: key, last: event.date)].add(bin, model: event.model, date: event.date, index: index)
+        entries[key, default: Entry(id: key, last: event.date)].add(bin, event: event, index: index)
     }
 
     mutating func unmatched(_ bin: Bin) { unlinked.merge(bin) }
@@ -77,20 +97,37 @@ struct SessionUsage: Sendable {
         }
     }
 
-    static func example(_ data: GroupActivity, members: [String: String]) -> Self {
+    static func sampleReference(_ member: String, index: Int) -> Reference {
+        let lab = member.hasSuffix("-lab")
+        return Reference(session: index, directory: lab ? 0 : 1, project: lab ? "Aurora" : "Canvas")
+    }
+
+    static func example(_ data: GroupActivity, members: [String: String], interval: Int? = nil) -> Self {
         var report = Self(available: true)
         for (i, member) in members.keys.sorted().enumerated() {
             guard let activity = data.accounts[member] else { continue }
+            if let interval, !activity.bins.indices.contains(interval) { continue }
+            let amount = interval.map { activity.bins[$0] } ?? activity.total
+            guard amount.hasData else { continue }
             guard members[member] == "codex" || members[member] == "claude" else {
-                report.unmatched(activity.total); continue
+                report.unmatched(amount); continue
             }
-            let directory = i % 2
-            let ref = Reference(session: i, directory: directory, project: directory == 0 ? "Aurora" : "Canvas")
+            let ref = sampleReference(member, index: i)
             let key = Key(ref: ref, member: member)
-            var entry = Entry(id: key, last: data.at.addingTimeInterval(-Double(i + 1) * 60))
-            entry.amount = activity.total
-            entry.models = activity.models.mapValues { $0.total.amount }
-            entry.bins = Dictionary(uniqueKeysWithValues: activity.bins.enumerated().map { ($0.offset, $0.element) })
+            let step = data.range.seconds / Double(data.range.bins)
+            let last = interval ?? (data.range.bins - 1)
+            let midpoint = data.at.addingTimeInterval((Double(last) + 0.5) * step - data.range.seconds)
+            let end = data.at.addingTimeInterval((Double(last) + 1) * step - data.range.seconds)
+            let latest = RecentWork.sampleCalls(now: data.at, key: member).last { $0.date < end }?.date
+            var entry = Entry(id: key, last: latest ?? midpoint)
+            entry.amount = amount
+            for (model, series) in activity.models {
+                guard let volume = interval.map({ series.bins[$0] }) ?? series.total else { continue }
+                entry.calls += volume.records
+                entry.tokens = entry.tokens + volume.tokens
+                entry.models[model] = volume.amount
+            }
+            for i in activity.bins.indices where interval == nil || interval == i { entry.bins[i] = activity.bins[i] }
             report.entries[key] = entry
             report.linked.merge(entry.amount)
         }
@@ -99,11 +136,42 @@ struct SessionUsage: Sendable {
 }
 
 private extension SessionUsage.Entry {
-    mutating func add(_ bin: DashboardActivity.Bin, model: String, date: Date, index: Int) {
+    mutating func add(_ bin: DashboardActivity.Bin, event: LocalUsageEvent, index: Int) {
+        let model = event.model
+        calls += 1
+        tokens = tokens + event.tokens
         let name = model.utf8.count <= 160 && (models.count < 32 || models[model] != nil) ? model : ""
         amount.merge(bin)
         models[name, default: .init()].merge(bin)
         bins[index, default: .init()].merge(bin)
-        last = max(last, date)
+        last = max(last, event.date)
+    }
+}
+
+extension SessionUsage {
+    /// One line per folder. Unassigned usage stays visible so adding the
+    /// reported tokens and known costs reproduces this exact snapshot.
+    func csv(data: GroupActivity, example: Bool, interval: Int? = nil) -> Data {
+        let scope = UsageAnalysis(data: data, rows: [], interval: interval, money: false)
+        let prefix = [scope.start.ISO8601Format(), scope.end.ISO8601Format(), example ? "example" : "local", data.partial ? "true" : "false"]
+        var output = "\u{feff}start_utc,end_utc,source,partial,assignment,project,sessions,calls,input,output,cache_write,cache_read,total_tokens,api_equivalent_usd,price_coverage\r\n"
+        func row(_ project: Project?, _ amount: Bin) {
+            var fields = prefix
+            if let project {
+                let tokens = project.sessions.reduce(UsageTokens()) { $0 + $1.tokens }
+                let calls = project.sessions.reduce(0) { $0 + $1.calls }
+                fields += ["linked", UsageAnalysis.csvField(project.name),
+                           String(Set(project.sessions.map { $0.id.ref.session }).count), String(calls),
+                           String(tokens.input), String(tokens.output), String(tokens.cacheWrite), String(tokens.cacheRead)]
+            } else {
+                fields += ["unlinked", "", "", "", "", "", "", ""]
+            }
+            let coverage = amount.usd == nil ? "unpriced" : amount.unpriced ? "partial" : "complete"
+            fields += [String(amount.tokens), amount.usd.map { String($0) } ?? "", coverage]
+            output += fields.joined(separator: ",") + "\r\n"
+        }
+        for project in projects(money: false) { row(project, project.total) }
+        if unlinked.hasData { row(nil, unlinked) }
+        return Data(output.utf8)
     }
 }
