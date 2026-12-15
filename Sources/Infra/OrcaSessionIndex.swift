@@ -1,24 +1,36 @@
 import Foundation
 import SQLite3
+import CryptoKit
 
 /// Ephemeral join keys only. The dashboard never needs Orca titles or message text.
-struct OrcaSessionIndex {
+final class OrcaSessionIndex {
     typealias Reference = SessionUsage.Reference
     private var conversations = [UUID: Reference]()
-    private var claudeSessions = [UUID: Reference]()
+    private var claudeSessions = [Data: Reference]()
+    private var pendingLogs = [(UUID, String, Reference)]()
+    private(set) var checkedLogs = false
+
+    static func sessionDigest(_ id: UUID) -> Data {
+        Data(SHA256.hash(data: Data(("claude-session-v1:" + id.uuidString.lowercased()).utf8)))
+    }
+
     private var requests = [String: Reference]()
     private var ambiguous = Set<String>()
     private(set) var available = false
 
-    func resolve(_ provider: String, event: String) -> Reference? {
+    func resolve(_ provider: String, event: String, digest: Data? = nil) -> Reference? {
         if provider == "claude" {
-            if ambiguous.contains(event) { return nil }
-            if let ref = requests[event] { return ref }
+            if let digest { return claudeSessions[digest] }
+            if let split = event.firstIndex(of: ":"), UInt64(event[event.index(after: split)...]) != nil,
+               let id = UUID(uuidString: String(event[..<split])) {
+                return claudeSessions[Self.sessionDigest(id)]
+            }
+            if !checkedLogs { readLegacyLogs() }
+            return ambiguous.contains(event) ? nil : requests[event]
         }
         guard let split = event.firstIndex(of: ":"),
               let id = UUID(uuidString: String(event[..<split])) else { return nil }
         let stamp = event[event.index(after: split)...]
-        if provider == "claude", UInt64(stamp) != nil { return claudeSessions[id] }
         guard provider == "codex", (Int64(stamp) ?? 0) > 0 ||
                 (try? Date.ISO8601FormatStyle(includingFractionalSeconds: stamp.contains(".")).parse(String(stamp))) != nil
         else { return nil }
@@ -81,28 +93,37 @@ struct OrcaSessionIndex {
             }
             if agent == "claude" { logs.append((key, field(3))) }
         }
-        var index = Self()
+        let index = Self()
         guard !Task.isCancelled else { return index }
         index.available = true
         for (key, ref) in refs where !conflicts.contains(key) {
             if key.provider == "codex" { index.conversations[key.id] = ref }
-            else { index.claudeSessions[key.id] = ref }
+            else { index.claudeSessions[sessionDigest(key.id)] = ref }
         }
-        // Limit work on every explicit expansion, including for oversized transcripts.
-        var remaining = 64 << 20
-        var visited = Set<String>()
         for (key, path) in logs.prefix(500) {
-            if Task.isCancelled || remaining <= 0 || index.requests.count >= 60_000 { break }
-            guard !conflicts.contains(key), let ref = refs[key], path.hasPrefix(claudeRoot.path + "/"),
-                  visited.insert(path).inserted else { continue }
-            let file = URL(fileURLWithPath: path, isDirectory: false)
-            guard file.pathExtension == "jsonl", UUID(uuidString: file.deletingPathExtension().lastPathComponent) == key.id,
-                  regular(file) else { continue }
-            autoreleasepool {
-                index.read(file, id: key.id, ref: ref, remaining: &remaining)
-            }
+            guard !conflicts.contains(key), let ref = refs[key], path.hasPrefix(claudeRoot.path + "/") else { continue }
+            index.pendingLogs.append((key.id, path, ref))
         }
         return index
+    }
+
+    // Delay all transcript I/O until a verified Claude call needs the
+    // legacy path. Do this at most once per snapshot, even for mixed data.
+    private func readLegacyLogs() {
+        checkedLogs = true
+        defer { pendingLogs.removeAll() }
+        var remaining = 64 << 20
+        var visited = Set<String>()
+        for (id, path, ref) in pendingLogs {
+            if Task.isCancelled || remaining <= 0 || requests.count >= 60_000 { break }
+            guard visited.insert(path).inserted else { continue }
+            let file = URL(fileURLWithPath: path, isDirectory: false)
+            guard file.pathExtension == "jsonl", UUID(uuidString: file.deletingPathExtension().lastPathComponent) == id,
+                  Self.regular(file) else { continue }
+            autoreleasepool {
+                read(file, id: id, ref: ref, remaining: &remaining)
+            }
+        }
     }
 
     private struct Envelope: Decodable {
@@ -111,7 +132,7 @@ struct OrcaSessionIndex {
         let requestId: String
     }
 
-    private mutating func read(_ file: URL, id: UUID, ref: Reference, remaining: inout Int) {
+    private func read(_ file: URL, id: UUID, ref: Reference, remaining: inout Int) {
         guard let handle = try? FileHandle(forReadingFrom: file) else { return }
         defer { try? handle.close() }
         guard let size = try? handle.seekToEnd() else { return }

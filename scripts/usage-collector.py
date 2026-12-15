@@ -15,11 +15,12 @@ import shutil
 import time
 from pathlib import Path
 import sqlite3
+import uuid
 
 
 # Bump on every behavior change: connect-usage.py replaces an installed copy with a lower
 # VERSION, and collector-status.json reports which copy is running.
-VERSION = 3
+VERSION = 4
 MAX_BODY = 4 * 1024 * 1024
 RETENTION_DAYS = 400  # The app reads at most 30 days; keep a year for comparisons.
 LOG_LIMIT = 1024 * 1024  # launchd appends stderr to collector-errors.log forever otherwise.
@@ -32,6 +33,16 @@ CREATE TABLE IF NOT EXISTS usage_events (
  dollars REAL, PRIMARY KEY(provider, identity, event_id)
 );
 CREATE INDEX IF NOT EXISTS usage_events_time ON usage_events(provider, timestamp);
+CREATE TABLE IF NOT EXISTS claude_sessions (
+ identity TEXT NOT NULL, event_id TEXT NOT NULL, digest BLOB NOT NULL,
+ PRIMARY KEY(identity, event_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS claude_legacy_sequence ON usage_events(identity,lower(substr(event_id,1,36)),ltrim(substr(event_id,38),'0'))
+WHERE provider='claude' AND substr(event_id,37,1)=':';
+CREATE TRIGGER IF NOT EXISTS prune_claude_session AFTER DELETE ON usage_events
+WHEN OLD.provider='claude' BEGIN
+ DELETE FROM claude_sessions WHERE identity=OLD.identity AND event_id=OLD.event_id;
+END;
 """
 
 
@@ -95,6 +106,18 @@ def estimate(prices, model, tokens):
     return sum(count * rate for count, rate in zip(tokens, rates)) / 1_000_000
 
 
+def session_digest(value):
+    if not isinstance(value, str) or len(value) != 36:
+        return None
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return None
+    if not parsed.int or str(parsed) != value.lower():
+        return None
+    return hashlib.sha256(('claude-session-v1:' + str(parsed)).encode()).digest()
+
+
 def parse_record(record, resource, prices=None):
     a = dict(resource)
     a.update(attributes(record.get("attributes")))
@@ -112,6 +135,7 @@ def parse_record(record, resource, prices=None):
         if date.tzinfo is None:
             return None
         timestamp = date.timestamp()
+    legacy = None
     if name in ("claude_code.api_request", "api_request"):
         provider = "claude"
         owner = identity(provider, a.get("user.account_uuid"), a.get("organization.id", ""))
@@ -120,9 +144,12 @@ def parse_record(record, resource, prices=None):
         event_id = a.get("request_id") or a.get("client_request_id")
         if not event_id:
             session, sequence = a.get("session.id"), a.get("event.sequence")
-            if not session or sequence is None:
+            digest = session_digest(session)
+            seq = str(sequence)
+            if not digest or len(seq) > 20 or not seq.isascii() or not seq.isdigit() or int(seq) >= 2**64:
                 return None
-            event_id = str(session) + ":" + str(sequence)
+            legacy = (owner, session.lower(), str(int(seq)))
+            event_id = f"session-v4:{digest.hex()}:{int(seq)}"
         dollars = a.get("cost_usd")
         if dollars is not None:
             dollars = float(dollars)
@@ -159,7 +186,8 @@ def parse_record(record, resource, prices=None):
         dollars = estimate(prices, model, tokens)
         if dollars is not None and not 0 <= dollars <= 1e6:
             dollars = None
-    return (provider, owner, event_id, timestamp, model, *tokens, dollars)
+    digest = session_digest(a.get('session.id')) if provider == 'claude' else None
+    return (provider, owner, event_id, timestamp, model, *tokens, dollars), digest, legacy
 
 
 def ingest(db, payload, prices=None):
@@ -169,12 +197,22 @@ def ingest(db, payload, prices=None):
         for scope in resource.get("scopeLogs", []):
             for record in scope.get("logRecords", []):
                 try:
-                    row = parse_record(record, common, prices)
+                    parsed = parse_record(record, common, prices)
                 except (ValueError, TypeError, KeyError, OverflowError, AttributeError):
                     continue
-                if row:
+                if parsed:
+                    row, digest, legacy = parsed
+                    if legacy:
+                        prior = db.execute("""SELECT event_id FROM usage_events WHERE provider='claude' AND substr(event_id,37,1)=':'
+ AND identity=? AND lower(substr(event_id,1,36))=? AND ltrim(substr(event_id,38),'0')=ltrim(?,'0')
+ AND length(event_id)>37 LIMIT 1""", legacy).fetchone()
+                        if prior:
+                            row = (*row[:2], prior[0], *row[3:])
                     cursor = db.execute("INSERT OR IGNORE INTO usage_events VALUES (?,?,?,?,?,?,?,?,?,?)", row)
                     accepted += cursor.rowcount
+                    if digest is not None:
+                        db.execute("""INSERT INTO claude_sessions(identity,event_id,digest) VALUES (?,?,?)
+ON CONFLICT(identity,event_id) DO UPDATE SET digest=X'' WHERE digest<>excluded.digest""", (row[1], row[2], digest))
     db.commit()
     return accepted
 

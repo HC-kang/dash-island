@@ -442,7 +442,7 @@
 "For parallel work: %@" = "For parallel work: %@";
 "For a second task" = "For a second task";
 "20 min backup" = "20 min backup";
-"Session coverage note" = "Codex and Claude sessions are grouped by working folder. Only recent excerpts are checked for Claude. Amounts are API estimates.";
+"Session coverage note" = "Codex and Claude sessions are grouped by working folder. Only recent records are checked for Claude calls missing a session ID. Amounts are API estimates.";
 "Orca index unavailable" = "Could not read the Orca session index.";
 "No sessions matched" = "No sessions matched this period.";
 "API estimate doubled from %@" = "API estimate at %@ was at least twice the previous interval.";

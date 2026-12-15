@@ -1,7 +1,7 @@
 //! Local OTLP/JSON collector. The replay path uses only a new database.
 mod server;
 use chrono::DateTime;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -20,7 +20,17 @@ CREATE TABLE IF NOT EXISTS usage_events (
  cache_write INTEGER NOT NULL, cache_read INTEGER NOT NULL,
  dollars REAL, PRIMARY KEY(provider, identity, event_id)
 );
-CREATE INDEX IF NOT EXISTS usage_events_time ON usage_events(provider,timestamp);";
+CREATE INDEX IF NOT EXISTS usage_events_time ON usage_events(provider,timestamp);
+CREATE TABLE IF NOT EXISTS claude_sessions (
+ identity TEXT NOT NULL, event_id TEXT NOT NULL, digest BLOB NOT NULL,
+ PRIMARY KEY(identity, event_id)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS claude_legacy_sequence ON usage_events(identity,lower(substr(event_id,1,36)),ltrim(substr(event_id,38),'0'))
+WHERE provider='claude' AND substr(event_id,37,1)=':';
+CREATE TRIGGER IF NOT EXISTS prune_claude_session AFTER DELETE ON usage_events
+WHEN OLD.provider='claude' BEGIN
+ DELETE FROM claude_sessions WHERE identity=OLD.identity AND event_id=OLD.event_id;
+END;";
 
 type Attributes<'a> = HashMap<&'a str, &'a Value>;
 type Prices = HashMap<String, [f64; 4]>;
@@ -101,7 +111,24 @@ fn estimate(rates: &Prices, model: &str, tokens: [i64; 4]) -> Option<f64> {
     Some((sum + compensation) / 1e6)
 }
 
+// Match the UUID representation used by the dashboard. Never persist an
+// arbitrary telemetry attribute. A bad session must not drop a valid call.
+fn session_digest(id: &str) -> Option<[u8; 32]> {
+    if id.len() != 36
+        || !id.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+        || id == "00000000-0000-0000-0000-000000000000"
+    {
+        return None;
+    }
+    Some(Sha256::digest(format!("claude-session-v1:{}", id.to_ascii_lowercase())).into())
+}
+
 struct Event<'a> {
+    session: Option<[u8; 32]>,
+    legacy: Option<(String, String)>,
     provider: &'static str,
     owner: String,
     id: String,
@@ -138,18 +165,24 @@ fn parse<'a>(record: &'a Value, common: &Attributes<'a>, rates: &Prices) -> Opti
             iso.to_owned(),
         )
     };
+    let mut legacy = None;
     let (provider, account, org, id, tokens, dollars) = match name {
         "claude_code.api_request" | "api_request" => {
             let id = if let Some(id) = text("request_id").or_else(|| text("client_request_id")) {
                 id.to_owned()
             } else {
-                let seq = get("event.sequence")?;
-                let seq = if let Some(s) = seq.as_str() {
-                    s.to_owned()
-                } else {
-                    seq.as_i64()?.to_string()
+                let session = text("session.id")?;
+                let digest = session_digest(session)?;
+                let raw = get("event.sequence")?;
+                let seq = match raw.as_str() {
+                    Some(s) if s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit()) => {
+                        s.parse::<u64>().ok()?
+                    }
+                    _ => raw.as_u64()?,
                 };
-                format!("{}:{}", text("session.id")?, seq)
+                legacy = Some((session.to_ascii_lowercase(), seq.to_string()));
+                let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+                format!("session-v4:{hex}:{seq}")
             };
             let org = match get("organization.id") {
                 None => "",
@@ -204,6 +237,12 @@ fn parse<'a>(record: &'a Value, common: &Attributes<'a>, rates: &Prices) -> Opti
     );
     let owner = format!("{:x}", Sha256::digest(key));
     Some(Event {
+        legacy,
+        session: if provider == "claude" {
+            text("session.id").and_then(session_digest)
+        } else {
+            None
+        },
         provider,
         owner,
         id,
@@ -220,13 +259,31 @@ fn ingest(db: &mut Connection, payload: &Value, rates: &Prices) -> rusqlite::Res
     {
         let mut stmt =
             tx.prepare_cached("INSERT OR IGNORE INTO usage_events (provider, identity, event_id, timestamp, model, input, output, cache_write, cache_read, dollars) VALUES (?,?,?,?,?,?,?,?,?,?)")?;
+        let mut prior = tx.prepare_cached("SELECT event_id FROM usage_events WHERE provider='claude' AND substr(event_id,37,1)=':'
+ AND identity=? AND lower(substr(event_id,1,36))=? AND ltrim(substr(event_id,38),'0')=ltrim(?,'0')
+ AND length(event_id)>37 LIMIT 1")?;
+        // Retried events can supply a missing link. A conflicting retry
+        // permanently marks the link ambiguous (empty blob), never last-wins.
+        let mut link = tx.prepare_cached(
+            "INSERT INTO claude_sessions(identity,event_id,digest) VALUES (?,?,?)
+ON CONFLICT(identity,event_id) DO UPDATE SET digest=X'' WHERE digest<>excluded.digest",
+        )?;
         for resource in payload["resourceLogs"].as_array().into_iter().flatten() {
             let common = attributes(&resource["resource"]["attributes"]);
             for scope in resource["scopeLogs"].as_array().into_iter().flatten() {
                 for record in scope["logRecords"].as_array().into_iter().flatten() {
-                    let Some(row) = parse(record, &common, rates) else {
+                    let Some(mut row) = parse(record, &common, rates) else {
                         continue;
                     };
+                    // Preserve a v3 event key on a retry, including mixed-case UUIDs.
+                    if let Some((session, seq)) = &row.legacy {
+                        if let Some(id) = prior
+                            .query_row(params![row.owner, session, seq], |r| r.get(0))
+                            .optional()?
+                        {
+                            row.id = id;
+                        }
+                    }
                     let [input, output, write, read] = row.tokens;
                     accepted += stmt.execute(params![
                         row.provider,
@@ -240,6 +297,9 @@ fn ingest(db: &mut Connection, payload: &Value, rates: &Prices) -> rusqlite::Res
                         read,
                         row.dollars
                     ])?;
+                    if let Some(digest) = row.session {
+                        link.execute(params![row.owner, row.id, digest.as_slice()])?;
+                    }
                 }
             }
         }

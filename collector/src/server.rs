@@ -203,7 +203,7 @@ pub fn serve(
         .and_then(|d| serde_json::from_slice::<Value>(&d).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
-    status["version"] = json!(3);
+    status["version"] = json!(4);
     status["engine"] = json!("rust");
     status["startedAt"] = json!(now());
     let mut sink = Receiver {

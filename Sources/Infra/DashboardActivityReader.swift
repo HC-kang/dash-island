@@ -98,7 +98,8 @@ extension DashboardActivity {
             var owners = [String: (key: String, since: Date)]()
             var missing = Set<String>()
             let notice = AccountUsageReader.scan(provider: provider, directory: directory,
-                                                 start: now.addingTimeInterval(-range.seconds), now: now, includeID: includeSessions) { identity, event in
+                                                 start: now.addingTimeInterval(-range.seconds), now: now, includeID: includeSessions,
+                                                 includeSessions: includeSessions) { identity, event, digest in
                 guard !missing.contains(identity) else { return }
                 if owners[identity] == nil {
                     let matches = members.filter { match($0.account, identity) == $0.digest }
@@ -111,7 +112,7 @@ extension DashboardActivity {
                 guard let owner = owners[identity], event.date >= owner.since else { return }
                 guard let item = result[owner.key]?.record(event, catalog: catalog, now: now, range: range),
                       let index else { return }
-                sessions?.record(index.resolve(provider, event: event.id), member: owner.key, event: event,
+                sessions?.record(index.resolve(provider, event: event.id, digest: digest), member: owner.key, event: event,
                                  cost: item.cost, index: item.index)
             }
             if let notice {

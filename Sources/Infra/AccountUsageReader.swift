@@ -228,6 +228,12 @@ enum AccountUsageReader {
     /// Do not materialize the provider's event history for a chart.
     static func scan(provider: String, directory: URL, start: Date, now: Date, includeID: Bool = false,
                      visit: (String, LocalUsageEvent) -> Void) -> String? {
+        scan(provider: provider, directory: directory, start: start, now: now, includeID: includeID,
+             includeSessions: false) { key, event, _ in visit(key, event) }
+    }
+
+    static func scan(provider: String, directory: URL, start: Date, now: Date, includeID: Bool,
+                     includeSessions: Bool, visit: (String, LocalUsageEvent, Data?) -> Void) -> String? {
         let file = directory.appendingPathComponent("account-usage.sqlite")
         guard FileManager.default.fileExists(atPath: file.path) else {
             return String(localized: "Account tracking is not connected yet.")
@@ -241,9 +247,16 @@ enum AccountUsageReader {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 500)
         var statement: OpaquePointer?
+        // Optional v4 metadata. Keep older databases and routine chart reads
+        // on the original query. A scalar lookup cannot multiply event rows.
+        let links = includeSessions && provider == "claude" &&
+            sqlite3_table_column_metadata(db, "main", "claude_sessions", "digest", nil, nil, nil, nil, nil) == SQLITE_OK
+        let column = links ? """
+            ,(SELECT digest FROM claude_sessions AS s WHERE s.identity=e.identity AND s.event_id=e.event_id)
+            """ : ""
         let sql = """
-        SELECT event_id,timestamp,model,input,output,cache_write,cache_read,dollars,identity
-        FROM usage_events WHERE provider=? AND timestamp>=? AND timestamp<=?
+        SELECT event_id,timestamp,model,input,output,cache_write,cache_read,dollars,identity\(column)
+        FROM usage_events AS e WHERE provider=? AND timestamp>=? AND timestamp<=?
         """
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             return String(localized: "Account history format could not be read.")
@@ -263,9 +276,18 @@ enum AccountUsageReader {
             let tokens = UsageTokens(input: sqlite3_column_int64(statement, 3), output: sqlite3_column_int64(statement, 4),
                                      cacheWrite: sqlite3_column_int64(statement, 5), cacheRead: sqlite3_column_int64(statement, 6))
             guard tokens.valid else { continue }
+            // NULL means a legacy/missing link. An empty or invalid blob is
+            // an explicit veto and must not fall back to a transcript match.
+            var digest: Data?
+            if links, sqlite3_column_type(statement, 9) != SQLITE_NULL {
+                if sqlite3_column_type(statement, 9) == SQLITE_BLOB, sqlite3_column_bytes(statement, 9) == 32,
+                   let bytes = sqlite3_column_blob(statement, 9) {
+                    digest = Data(bytes: bytes, count: 32)
+                } else { digest = Data() }
+            }
             visit(String(cString: identity), LocalUsageEvent(id: includeID ? String(cString: id) : "", date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
                 model: String(cString: model), tokens: tokens,
-                reportedDollars: sqlite3_column_type(statement, 7) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 7)))
+                reportedDollars: sqlite3_column_type(statement, 7) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 7)), digest)
         }
         return String(localized: "Some account records could not be read.")
     }

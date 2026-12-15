@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 
 HERE = Path(__file__).resolve().parent
 RUST = HERE.parents[1] / "collector/target/release/dash-island-collector"
@@ -44,7 +45,7 @@ def frame(batch, edge=False):
                 data["model"] = "unpriced"
             if i == 3:
                 data.pop("request_id")
-                data.update({"session.id": "test", "event.sequence": 0})
+                data.update({"session.id": str(uuid.UUID(int=1)), "event.sequence": 0})
             if i == 4:
                 data["event.kind"] = "incomplete"
             if i == 5:

@@ -1,5 +1,7 @@
 """Install, switch, restart, and fail over using only private test directories."""
 import contextlib
+import hashlib
+import uuid
 import http.client
 import importlib.util
 import json
@@ -21,6 +23,69 @@ runtime = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(runtime)
 native = HERE.parent / 'collector/target/release' / runtime.NATIVE
 assert native.is_file(), 'build the Rust collector first'
+
+
+def test_session_links(root):
+    collector = runpy.run_path(str(HERE / runtime.SCRIPT))
+    one, two = str(uuid.uuid4()), str(uuid.uuid4())
+
+    def digest(session):
+        return hashlib.sha256(('claude-session-v1:' + session).encode()).digest()
+
+    def attributes(fields):
+        return [{'key': k, 'value': {'stringValue': v}} for k, v in fields.items()]
+
+    def call(key, session=None, account='a', **extra):
+        fields = {'event.name': 'api_request', 'user.account_uuid': account, 'model': 'm',
+                  'input_tokens': '1', 'output_tokens': '2', **extra}
+        if key:
+            fields['request_id'] = key
+        if session:
+            fields['session.id'] = session
+        return {'attributes': attributes(fields), 'timeUnixNano': '1800000000000000000'}
+
+    def batch(*records, common=None):
+        resource = {'attributes': attributes({'session.id': common} if common else {})}
+        return {'resourceLogs': [{'resource': resource, 'scopeLogs': [{'logRecords': list(records)}]}]}
+
+    frames = [
+        batch(call('retry'), call('conflict', one), call('bad', 'not-a-uuid'), call('old')),
+        batch(call('retry', one.upper()), call('retry', two, 'b'), call('conflict', two)),
+        batch(call('retry', one), call('conflict', one), call('resource'), call('override', two),
+              call(None, **{'client_request_id': 'client'}), common=one),
+        batch(call(None, one, **{'event.sequence': '007'}),
+              call(None, one.upper(), **{'event.sequence': '7'}),
+              call(None, one, **{'event.sequence': '-1'}),
+              call(None, 'not-a-session', **{'event.sequence': '7'})),
+        batch(call(None, one.upper(), **{'event.sequence': '7'})),
+    ]
+    price = root / 'empty.json'
+    price.write_text('{}')
+    path = root / 'native.sqlite'
+    result = subprocess.run([native, path, price], input=''.join(json.dumps(f) + '\n' for f in frames),
+                            text=True, capture_output=True, check=True)
+    assert result.stdout.splitlines() == ['ready', '4', '1', '3', '1', '0']
+    with contextlib.closing(sqlite3.connect(':memory:')) as db, contextlib.closing(sqlite3.connect(path)) as rust:
+        # Upgrade a populated v3 database in place.
+        db.executescript(collector['SCHEMA'].split('CREATE TABLE IF NOT EXISTS claude_sessions')[0])
+        db.execute("INSERT INTO usage_events VALUES('claude','legacy','pre-v4',100,'m',1,2,0,0,NULL)")
+        db.executescript(collector['SCHEMA'])
+        assert [collector['ingest'](db, f) for f in frames] == [4, 1, 3, 1, 0]
+        assert db.execute("SELECT COUNT(*) FROM usage_events WHERE identity='legacy'").fetchone() == (1,)
+        query = "SELECT * FROM usage_events WHERE identity!='legacy' ORDER BY identity,event_id"
+        assert db.execute(query).fetchall() == rust.execute(query).fetchall()
+        for conn in (db, rust):
+            items = dict(((identity, key), value) for identity, key, value in conn.execute(
+                'SELECT identity,event_id,digest FROM claude_sessions'))
+            a = collector['identity']('claude', 'a')
+            b = collector['identity']('claude', 'b')
+            fallback = 'session-v4:' + digest(one).hex() + ':7'
+            assert items == {(a, fallback): digest(one), (a, 'retry'): digest(one), (b, 'retry'): digest(two),
+                             (a, 'conflict'): b'', (a, 'client'): digest(one),
+                             (a, 'resource'): digest(one), (a, 'override'): digest(two)}
+            conn.execute("DELETE FROM usage_events WHERE provider='claude' AND identity=? AND event_id='retry'", (a,))
+            assert conn.execute("SELECT identity FROM claude_sessions WHERE event_id='retry'").fetchall() == [(b,)]
+    print('PASS: v3 upgrade, Rust/Python session digests, replay conflicts, account isolation and expiry')
 
 
 def test_bundled_update(root):
@@ -57,7 +122,14 @@ def test(home):
     token = directory / 'collector-token'
     token.write_text('fake-authorization')
     db = directory / 'account-usage.sqlite'
-    db.touch()
+    legacy = str(uuid.uuid4())
+    owner = runpy.run_path(str(HERE / runtime.SCRIPT))['identity']('claude', 'example')
+    schema = runpy.run_path(str(HERE / runtime.SCRIPT))['SCHEMA']
+    with contextlib.closing(sqlite3.connect(db)) as seeded:
+        seeded.executescript(schema.split('CREATE TABLE IF NOT EXISTS claude_sessions')[0])
+        seeded.execute("INSERT INTO usage_events VALUES ('claude',?,?,?,'example',26,17,0,0,NULL)",
+                       (owner, legacy.upper() + ':004', time.time()))
+        seeded.commit()
     agent = home / 'Library/LaunchAgents' / (runtime.LABEL + '.plist')
     agent.parent.mkdir(parents=True)
     args = [sys.executable, str(script), '--directory', str(directory), '--port', '43190']
@@ -88,6 +160,9 @@ def test(home):
         fields = {'event.name': 'api_request', 'request_id': str(index), 'model': 'example',
                   'user.account_uuid': 'example', 'input_tokens': '26', 'output_tokens': '17',
                   'cost_usd': '0.000019'}
+        if index is None:
+            del fields['request_id']
+            fields.update({'session.id': legacy, 'event.sequence': '4'})
         record = {'attributes': [{'key': k, 'value': {'stringValue': v}} for k, v in fields.items()],
                   'timeUnixNano': str(time.time_ns())}
         body = json.dumps({'resourceLogs': [{'scopeLogs': [{'logRecords': [record]}]}]})
@@ -101,9 +176,13 @@ def test(home):
         assert health(directory, None, 'python', 0)
         submit(1)
         first = read_status()
+        assert first['version'] == 4
         runtime.switch(home, 'rust', native, reboot, health)
+        assert read_status()['version'] == 4
         assert child.poll() is None and read_status()['lastBatchAt'] == first['lastBatchAt']
         assert not (directory / '.native-starting').exists()
+        submit(None)
+        assert read_status()['accepted'] == 0
         submit(1)
         assert read_status()['accepted'] == 0
         with socket.create_connection(('127.0.0.1', port), timeout=1):
@@ -118,6 +197,8 @@ def test(home):
         submit(2)
         assert read_status()['accepted'] == 0
         runtime.switch(home, 'python', native, reboot, health)
+        submit(None)
+        assert read_status()['accepted'] == 0
         submit(3)
         assert read_status()['engine'] == 'python'
         # Force the post-restart check to fail. Restore the previous selection.
@@ -137,12 +218,15 @@ def test(home):
         assert agent.read_bytes() == config and token.read_text() == 'fake-authorization'
         with contextlib.closing(sqlite3.connect(db)) as conn:
             assert conn.execute('PRAGMA integrity_check').fetchone() == ('ok',)
-            assert conn.execute('SELECT COUNT(*), SUM(input), SUM(output) FROM usage_events').fetchone() == (4,104,68)
+            assert conn.execute('SELECT COUNT(*), SUM(input), SUM(output) FROM usage_events').fetchone() == (5,130,85)
+            assert conn.execute('SELECT event_id,digest FROM claude_sessions').fetchall() == [
+                (legacy.upper() + ':004', hashlib.sha256(('claude-session-v1:' + legacy).encode()).digest())]
         print('PASS: Python to Rust to Python, crash recovery, dedup, idle timeout, rollback, unchanged configuration')
     finally:
         stop()
 
 
 with tempfile.TemporaryDirectory() as work:
+    test_session_links(Path(work))
     test_bundled_update(Path(work))
     test(Path(work))

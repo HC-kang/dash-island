@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import SQLite3
 
 enum SessionUsageSuite {
@@ -30,7 +31,15 @@ enum SessionUsageSuite {
             }
             let index = OrcaSessionIndex.load(database: file, claudeRoot: root, since: Date().addingTimeInterval(-3600), enabled: ["codex","claude"])
             let one = index.resolve("codex", event: "\(a):1000")
+            let digest = Data(SHA256.hash(data: Data(("claude-session-v1:" + a.uuidString.lowercased()).utf8)))
+            let direct = index.resolve("claude", event: "no-transcript", digest: digest)
+            try assertTrue(direct != nil && !index.checkedLogs)
+            try assertEqual(index.resolve("claude", event: a.uuidString, digest: Data()), nil)
+            try assertEqual(index.resolve("claude", event: a.uuidString, digest: Data(repeating: 1, count: 32)), nil)
+            try assertEqual(index.resolve("claude", event: "\(a):51"), direct)
+            try assertTrue(!index.checkedLogs)
             let two = index.resolve("claude", event: a.uuidString)
+            try assertTrue(index.checkedLogs && two == direct)
             try assertTrue(index.available && one != nil && two != nil && one?.directory != two?.directory)
             try assertEqual(index.resolve("claude", event: "\(a):51"), two)
             try assertEqual(index.resolve("codex", event: "\(a):"), nil)
@@ -43,6 +52,45 @@ enum SessionUsageSuite {
             try assertEqual(index.resolve("agy", event: "\(a):51"), nil)
             let missing = OrcaSessionIndex.load(database: base.appendingPathComponent("missing"), claudeRoot: root, since: Date(), enabled:["codex"])
             try assertTrue(!missing.available && !fm.fileExists(atPath: base.appendingPathComponent("missing").path))
+        }
+        failures += check("v4 session lookup isolates identities, preserves missing links and reads old databases") {
+            let fm = FileManager.default
+            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+            try fm.createDirectory(at: base, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: base) }
+            var db: OpaquePointer?
+            try assertEqual(sqlite3_open(base.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            func sql(_ text: String) throws { try assertEqual(sqlite3_exec(db, text, nil, nil, nil), SQLITE_OK) }
+            try sql("""
+                CREATE TABLE usage_events(provider,identity,event_id,timestamp,model,input,output,cache_write,cache_read,dollars);
+                INSERT INTO usage_events VALUES ('claude','a','same',100,'m',1,2,0,0,1);
+                INSERT INTO usage_events VALUES ('claude','b','same',100,'m',1,2,0,0,1);
+                INSERT INTO usage_events VALUES ('claude','c','same',100,'m',1,2,0,0,1);
+                INSERT INTO usage_events VALUES ('codex','a','same',100,'m',1,2,0,0,1);
+                """)
+            func read(_ provider: String, sessions: Bool = true) throws -> [String: Data] {
+                var result = [String: Data]()
+                var count: Int64 = 0
+                let notice = AccountUsageReader.scan(provider: provider, directory: base, start: .init(timeIntervalSince1970: 1),
+                        now: Date(), includeID: true, includeSessions: sessions) { key, event, digest in
+                    count += event.tokens.total
+                    result[key] = digest
+                }
+                try assertTrue(notice == nil)
+                try assertEqual(count, provider == "claude" ? 9 : 3)
+                return result
+            }
+            try assertTrue(try read("claude").isEmpty)
+            try sql("""
+                CREATE TABLE claude_sessions(identity,event_id,digest BLOB,PRIMARY KEY(identity,event_id)) WITHOUT ROWID;
+                INSERT INTO claude_sessions VALUES ('a','same',zeroblob(32));
+                INSERT INTO claude_sessions VALUES ('b','same',X'');
+                """)
+            let links = try read("claude")
+            try assertEqual(links, ["a": Data(repeating: 0, count: 32), "b": Data()])
+            try assertTrue(try read("codex").isEmpty)
+            try assertTrue(try read("claude", sessions: false).isEmpty)
         }
         failures += check("sessions keep distinct members and directories, preserve unpriced usage and skip gaps") {
             var report = SessionUsage(available: true)
