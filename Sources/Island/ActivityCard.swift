@@ -41,6 +41,7 @@ struct ActivityCard: View {
     private var key: Key { Key(account: account, example: example, range: range, reload: reload) }
 
     var body: some View {
+        let read = interval == nil && (visible || loaded != key)
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Text("Account activity").font(.system(size: 14, weight: .semibold))
@@ -80,8 +81,8 @@ struct ActivityCard: View {
         }.padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
         .onAppear { if PreferencesStore.shared.displayCurrency == .krw && !example { rates.refreshIfNeeded() } }
         .onChange(of: key) { _ in interval = nil }
-        .task(id: visible && interval == nil ? key : nil) {
-            guard visible, interval == nil else { return }
+        .task(id: read ? key : nil) {
+            guard read else { return }
             let request = key
             if let selection = jump {
                 jump = nil

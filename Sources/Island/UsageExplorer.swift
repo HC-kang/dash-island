@@ -280,7 +280,7 @@ struct UsageExplorer: View {
                 }.buttonStyle(DashboardHeaderButton(selected: selected)).help("Show input, output and cache tokens")
                 if let open {
                     Button { open(line.id.account) } label: {
-                        Image(systemName: "arrow.up.right").font(.caption).frame(width: 22, height: 28)
+                        Image(systemName: "arrow.up.right").font(.caption).frame(width: 26, height: 34).contentShape(Rectangle())
                     }.buttonStyle(DashboardHeaderButton()).help("View account in dashboard")
                         .accessibilityLabel("View account in dashboard")
                 }

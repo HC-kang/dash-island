@@ -42,6 +42,9 @@ struct GroupUsageView: View {
     var body: some View {
         let key = request
         let data = result?.0 == key ? result?.1 : nil
+        // A selection made through accessibility can arrive while obscured.
+        // Resolve it once from disk. Only repeat while the window is visible.
+        let read = interval == nil && (visible || data == nil)
         return HStack(spacing: 0) {
             DashboardScroll(surface: theme.base.sidebar) {
                 VStack(alignment: .leading, spacing: 0) {
@@ -71,8 +74,8 @@ struct GroupUsageView: View {
         }
         .onAppear { if PreferencesStore.shared.displayCurrency == .krw && !example { rates.refreshIfNeeded() } }
         .onChange(of: key) { _ in interval = nil }
-        .task(id: visible && interval == nil ? key : nil) {
-            guard visible, interval == nil else { return }
+        .task(id: read ? key : nil) {
+            guard read else { return }
             let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
             while !Task.isCancelled {
                 let date = key.example ? now : Date()
