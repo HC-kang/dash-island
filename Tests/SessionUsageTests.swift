@@ -1,0 +1,75 @@
+import Foundation
+import SQLite3
+
+enum SessionUsageSuite {
+    static func run() -> Int {
+        var failures = 0
+        failures += check("local Orca index joins only scoped, unambiguous ids in permitted files") {
+            let fm = FileManager.default
+            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+            let root = base.appendingPathComponent("projects")
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: base) }
+            let file = base.appendingPathComponent("index.sqlite")
+            let a = UUID(), b = UUID(), c = UUID(), d = UUID()
+            var db: OpaquePointer?
+            try assertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            func sql(_ text: String) throws { try assertEqual(sqlite3_exec(db, text, nil, nil, nil), SQLITE_OK) }
+            try sql("CREATE TABLE sessions(agent, session_id, cwd, file_path, updated_at)")
+            for (vendor, id, path) in [("codex", a, "/one/demo"), ("codex", c, "/two/demo"), ("codex", c, "/else"),
+                                       ("claude", a, "/two/demo"), ("claude", b, "/other"), ("claude", d, "/else")] {
+                let log = (id == d ? base : root).appendingPathComponent(id.uuidString + ".jsonl")
+                try sql("INSERT INTO sessions VALUES('\(vendor)','\(id)','\(path)','\(log.path)', datetime('now'))")
+                if vendor == "claude" {
+                    let lines = ["shared", id.uuidString].map {
+                        "{\"type\":\"assistant\",\"sessionId\":\"\(id)\",\"requestId\":\"\($0)\"}\n"
+                    }.joined()
+                    try (lines + "{\"type\":\"user\",\"sessionId\":\"\(id)\",\"requestId\":\"user\"}\n{").write(to: log, atomically: true, encoding: .utf8)
+                }
+            }
+            let index = OrcaSessionIndex.load(database: file, claudeRoot: root, since: Date().addingTimeInterval(-3600), enabled: ["codex","claude"])
+            let one = index.resolve("codex", event: "\(a):1000")
+            let two = index.resolve("claude", event: a.uuidString)
+            try assertTrue(index.available && one != nil && two != nil && one?.directory != two?.directory)
+            try assertEqual(index.resolve("claude", event: "\(a):51"), two)
+            try assertEqual(index.resolve("codex", event: "\(a):"), nil)
+            try assertEqual(index.resolve("codex", event: "\(a):2026-01-01T12:00:00.000Z"), one)
+            try assertEqual(index.resolve("codex", event: "\(a):not-a-time"), nil)
+            try assertEqual(index.resolve("codex", event: "\(c):20"), nil)
+            try assertEqual(index.resolve("claude", event: "user"), nil)
+            try assertEqual(index.resolve("claude", event: d.uuidString), nil)
+            try assertEqual(index.resolve("claude", event: "shared"), nil)
+            try assertEqual(index.resolve("agy", event: "\(a):51"), nil)
+            let missing = OrcaSessionIndex.load(database: base.appendingPathComponent("missing"), claudeRoot: root, since: Date(), enabled:["codex"])
+            try assertTrue(!missing.available && !fm.fileExists(atPath: base.appendingPathComponent("missing").path))
+        }
+        failures += check("sessions keep distinct members and directories, preserve unpriced usage and skip gaps") {
+            var report = SessionUsage(available: true)
+            let a = SessionUsage.Reference(session: 1, directory: 1, project: "demo")
+            let b = SessionUsage.Reference(session: 2, directory: 2, project: "demo")
+            func add(_ ref: SessionUsage.Reference?, _ member: String, _ i: Int, _ n: Int64, _ cost: Double?) {
+                report.record(ref, member: member, event: .init(id: "", date: Date(), model: "m", tokens: .init(input: n)), cost: cost, index: i)
+            }
+            add(a,"a",0,1_000,1)
+            add(a,"a",1,150_000,nil)
+            add(a,"a",3,500_000,10)
+            add(a,"b",1,10,1)
+            add(b,"a",1,20,1)
+            add(nil,"a",1,30,2)
+            let projects = report.projects(money:false)
+            try assertEqual(Set(projects.map(\.name)).count, 2)
+            try assertEqual(projects[0].sessions.count, 2)
+            try assertTrue(projects[0].total.unpriced)
+            try assertEqual(projects[0].sessions[0].spike(money:false), 1)
+            try assertEqual(projects[0].sessions[0].spike(money:true), nil)
+            try assertEqual(report.linked.tokens + report.unlinked.tokens, 651_060)
+            try assertEqual(report.unlinked.usd, 2)
+            let entry = projects[0].sessions[0]
+            try assertEqual(entry.spike(money: false, missing: report.missing["a"] ?? []), nil)
+            try assertEqual(entry.spike(money: false, missing: [0]), nil)
+            try assertEqual(entry.spike(money: false, missing: [3]), 1)
+        }
+        return failures
+    }
+}

@@ -28,6 +28,47 @@ enum TaskAllocationSuite {
                            history: history ? [a.dashboardID: log, b.dashboardID: log] : [:], matched: Set(rows.map(\.dashboardID)),
                            excluded: excluded).sections.flatMap(\.lanes)
         }
+        failures += check("reset suggestions require headroom, an idle login and recent evidence") {
+            var row = a
+            row.windows = row.windows.filter { $0.label == "wk" }
+            row.claudeWeeklyOnly = true
+            row.plan = "Pro"
+            let end = now.addingTimeInterval(7200)
+            var history = QuotaHistory()
+            func hint(active: Bool = false, until: Date? = end) -> ResetOpportunity? {
+                ResetOpportunity.assess(row, label: "wk", history: history, minutes: 20, now: now,
+                                        until: until, margin: nil, active: active, example: false)
+            }
+            try assertTrue(hint()?.repeated == false && hint(active: true) == nil && hint(until: nil) == nil)
+            try assertEqual(hint()?.startBy, end.addingTimeInterval(-1201))
+            let basis = QuotaHistory.Basis(tier: row.plan, limit: row.windows[0].limit)
+            for week in [2, 1] {
+                let reset = end.addingTimeInterval(-604800 * Double(week))
+                history.samples["wk", default: []].append(.init(at: reset.addingTimeInterval(-200), used: 0.5, resetAt: reset, basis: basis))
+                history.samples["wk", default: []].append(.init(at: reset.addingTimeInterval(200), used: 0.01, resetAt: reset.addingTimeInterval(604800), basis: basis))
+            }
+            try assertTrue(hint()?.repeated == true)
+            row.plan = "Max"
+            try assertTrue(hint()?.repeated == false)
+            row.windows[0].usedPercent = 71
+            try assertTrue(hint() == nil)
+        }
+        failures += check("expiring tickets must cover every blocker and precede recovery") {
+            var row = a
+            row.passes = [.init(scope: .fable, count: 1, expiry: now.addingTimeInterval(600))]
+            try assertEqual(lanes([row])[1].expiry?.pass.scope, .fable)
+            row.windows[0].usedPercent = 100
+            try assertTrue(lanes([row])[1].expiry == nil)
+            row.passes?[0].scope = .all
+            try assertEqual(lanes([row])[1].expiry?.pass.scope, .all)
+            var unknown = row
+            unknown.windows.removeLast()
+            var blocked = b
+            blocked.windows[2].usedPercent = 100
+            try assertTrue(lanes([unknown, blocked])[1].expiry == nil)
+            row.passes?[0].expiry = now.addingTimeInterval(7200)
+            try assertTrue(lanes([row])[1].expiry == nil)
+        }
         failures += check("display order leads with supported tasks, preserves risks and groups refresh requests") {
             let model = sample.accounts[4]
             let candidate = TaskAllocation.Pick(row: model, window: model.windows[0], evidence: .pace,

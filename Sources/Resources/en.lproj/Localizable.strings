@@ -442,3 +442,10 @@
 "For parallel work: %@" = "For parallel work: %@";
 "For a second task" = "For a second task";
 "20 min backup" = "20 min backup";
+"Session coverage note" = "Codex and Claude sessions are grouped by working folder. Only recent excerpts are checked for Claude. Amounts are API estimates.";
+"Orca index unavailable" = "Could not read the Orca session index.";
+"No sessions matched" = "No sessions matched this period.";
+"API estimate doubled from %@" = "API estimate at %@ was at least twice the previous interval.";
+"Tokens doubled from %@" = "Token use at %@ was at least twice the previous interval.";
+"Start by %@ at this pace" = "Suggested start by %@";
+"%lld passes expire %@" = "Reset passes remaining: %1$lld, expire %2$@";

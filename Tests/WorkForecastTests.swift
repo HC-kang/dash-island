@@ -169,6 +169,10 @@ enum WorkForecastSuite {
             try assertEqual(evaluate([changed]), .unknown)
             try assertEqual(evaluate([point(15,1)]), .depleted)
             let result = ForecastAudit.evaluate(row: row, log: log, minutes: 20, now: now.addingTimeInterval(1200))
+            var days = result
+            days.record(.observed, at: now)
+            days.record(.unknown, at: now.addingTimeInterval(86400))
+            try assertEqual(days.weekdays.count + days.weekends.count, 1)
             try assertEqual(result.early, 1)
             try assertEqual(result.observed, 0)
             try assertEqual(result.replayVeto, 0)

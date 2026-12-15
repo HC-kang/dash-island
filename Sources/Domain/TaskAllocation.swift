@@ -17,6 +17,7 @@ struct TaskAllocation {
         let active: Bool
         let preservesFable: Bool
         let reset: Date
+        var opportunity: ResetOpportunity? = nil
 
         func valid(at now: Date, generated: Date, minutes: Int) -> Bool {
             let end = now.addingTimeInterval(Double(minutes) * 60)
@@ -24,11 +25,16 @@ struct TaskAllocation {
                 reset > end && (until ?? .distantFuture) > end
         }
     }
+    struct Expiry {
+        let row: Row
+        let pass: ResetPass
+    }
     struct Lane: Identifiable {
         let vendor: String
         let fable: Bool
         let pick: Pick?
         let hold: Hold?
+        var expiry: Expiry? = nil
         var suggested: Bool { pick.map { $0.evidence != .limits } ?? false }
         var id: String { vendor + (fable ? "/Fable" : "") }
     }
@@ -48,6 +54,12 @@ struct TaskAllocation {
     private struct Pool {
         var choices = [Pick]()
         var holds = [Hold]()
+        var expiring = [Expiry]()
+        var expiry: Expiry? {
+            guard case .full(let date) = fallback else { return nil }
+            return expiring.filter { ($0.pass.expiry ?? .distantFuture) < date }
+                .min { ($0.pass.expiry ?? .distantFuture) < ($1.pass.expiry ?? .distantFuture) }
+        }
         var fallback: Hold {
             if !choices.isEmpty { return .shared }
             if let first = holds.compactMap({ h -> Date? in
@@ -78,6 +90,15 @@ struct TaskAllocation {
                     let fresh = row.current(at: now, generated: generated)
                     let (state, full) = row.dashboardState(label: label, current: fresh, now: now)
                     if state == .full, let date = full.compactMap(\.resetAt).max() {
+                        let relevant = row.workWindows(label)
+                        if (example || row.uniqueLogin == true), row.missingPair == nil,
+                           relevant.contains(where: { $0.label == label }),
+                           Set(relevant.map(\.label)).count == relevant.count,
+                           relevant.allSatisfy({ $0.cached != true && $0.blocked != true && ($0.resetAt ?? .distantPast) > now }),
+                           let pass = ResetOpportunity.expiringPass(row, book: book, labels: Set(full.map(\.label)),
+                                                                   now: now, reset: date) {
+                            pool.expiring.append(Expiry(row: row, pass: pass))
+                        }
                         pool.holds.append(.full(date)); continue
                     }
                     let windows = row.workWindows(label)
@@ -107,15 +128,20 @@ struct TaskAllocation {
                     let evidence: Evidence = until != nil ? (margin == nil ? .pace : .both) : (margin == nil ? .limits : .replay)
                     let spent = row.vendor == "claude" && !fable &&
                         row.dashboardState(label: "Fable", current: fresh, now: now).1.contains { $0.label == "Fable" }
-                    let active = DialActivity.signal(call: row.recentCallAt, increase: row.lastIncreaseAt, at: now) != .quiet
+                    let active = !DialActivity.quietPeer(verified: row.verifiedCallAt, call: row.recentCallAt,
+                                                         increase: row.lastIncreaseAt, at: now)
+                    let opportunity = ResetOpportunity.assess(row, label: label, history: log, minutes: minutes,
+                        now: now, until: until, margin: margin, active: active, example: example)
                     pool.choices.append(Pick(row: row, window: target, evidence: evidence, margin: margin,
-                                             until: until, active: active, preservesFable: spent, reset: reset))
+                                             until: until, active: active, preservesFable: spent, reset: reset, opportunity: opportunity))
                 }
             }
             pool.choices.sort { a,b in
                 if (a.evidence == .limits) != (b.evidence == .limits) { return b.evidence == .limits }
                 if a.active != b.active { return !a.active }
                 if a.preservesFable != b.preservesFable { return a.preservesFable }
+                let aFirst = a.opportunity?.repeated == true, bFirst = b.opportunity?.repeated == true
+                if aFirst != bFirst { return aFirst }
                 if a.evidence != b.evidence { return a.evidence.rawValue > b.evidence.rawValue }
                 return a.reset < b.reset
             }
@@ -165,9 +191,9 @@ struct TaskAllocation {
                             second = candidate
                         }
                     }
-                    special = Lane(vendor: vendor, fable: true, pick: second, hold: second == nil ? model.fallback : nil)
+                    special = Lane(vendor: vendor, fable: true, pick: second, hold: second == nil ? model.fallback : nil, expiry: second == nil ? model.expiry : nil)
                 }
-                lanes.append(Lane(vendor: vendor, fable: false, pick: first, hold: first == nil ? general.fallback : nil))
+                lanes.append(Lane(vendor: vendor, fable: false, pick: first, hold: first == nil ? general.fallback : nil, expiry: first == nil ? general.expiry : nil))
                 if let special { lanes.append(special) }
             }
             result.append(Section(id: key, folder: UUID(uuidString: key), lanes: lanes))

@@ -38,6 +38,11 @@ extension DashboardActivity {
     /// Read each provider once per selection. Duplicate registrations of the same
     /// login share a stream. Its earliest valid login includes the full union.
     static func load(accounts: [String: Account], root: URL, now: Date, range: ChartRange) async -> [String: Self] {
+        await loadDetail(accounts: accounts, root: root, now: now, range: range, includeSessions: false).0
+    }
+
+    static func loadDetail(accounts: [String: Account], root: URL, now: Date, range: ChartRange,
+                           includeSessions: Bool) async -> ([String: Self], SessionUsage?) {
         func local(_ url: URL) -> Bool {
             url.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path
         }
@@ -82,12 +87,18 @@ extension DashboardActivity {
                                range: range, since: start(account),
                                notice: include ? snapshot.notice : String(localized: "Duplicate login counted once"))
         }
+        let index = includeSessions ? OrcaSessionIndex.load(
+            database: root.deletingLastPathComponent().appendingPathComponent("orca/ai-vault/session-search.sqlite"),
+            claudeRoot: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects"),
+            since: now.addingTimeInterval(-range.seconds), enabled: Set(captures.keys)) : nil
+        var sessions = index.map { SessionUsage(available: $0.available) }
+        for activity in result.values { sessions?.unmatched(activity.total) }
         for (provider, members) in captures {
             let directory = root.appendingPathComponent("tracking")
             var owners = [String: (key: String, since: Date)]()
             var missing = Set<String>()
             let notice = AccountUsageReader.scan(provider: provider, directory: directory,
-                                                 start: now.addingTimeInterval(-range.seconds), now: now) { identity, event in
+                                                 start: now.addingTimeInterval(-range.seconds), now: now, includeID: includeSessions) { identity, event in
                 guard !missing.contains(identity) else { return }
                 if owners[identity] == nil {
                     let matches = members.filter { match($0.account, identity) == $0.digest }
@@ -98,12 +109,15 @@ extension DashboardActivity {
                     }
                 }
                 guard let owner = owners[identity], event.date >= owner.since else { return }
-                result[owner.key]?.record(event, catalog: catalog, now: now, range: range)
+                guard let item = result[owner.key]?.record(event, catalog: catalog, now: now, range: range),
+                      let index else { return }
+                sessions?.record(index.resolve(provider, event: event.id), member: owner.key, event: event,
+                                 cost: item.cost, index: item.index)
             }
             if let notice {
                 for member in members { result[member.key]?.notice = notice }
             }
         }
-        return result
+        return (result, sessions)
     }
 }

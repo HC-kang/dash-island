@@ -137,9 +137,10 @@ struct DashboardActivity: Sendable {
         }
     }
 
-    mutating func record(_ event: LocalUsageEvent, catalog: UsagePriceCatalog?, now: Date, range: ChartRange) {
+    @discardableResult
+    mutating func record(_ event: LocalUsageEvent, catalog: UsagePriceCatalog?, now: Date, range: ChartRange) -> (cost: Double?, index: Int)? {
         let start = now.addingTimeInterval(-range.seconds)
-        guard event.date >= start, event.date <= now, event.tokens.valid else { return }
+        guard event.date >= start, event.date <= now, event.tokens.valid else { return nil }
         let raw = event.reportedDollars ?? catalog?.price(for: event.model, at: event.date)?.estimate(event.tokens)
         let cost = raw.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         let index = min(bins.count - 1, Int(event.date.timeIntervalSince(start) / range.seconds * Double(bins.count)))
@@ -149,6 +150,7 @@ struct DashboardActivity: Sendable {
         let key = event.model.utf8.count <= 160 && (models.count < 64 || models[event.model] != nil)
             ? event.model : ""
         models[key, default: .init()].record(event.tokens, cost: cost, index: index)
+        return (cost, index)
     }
 
     static func example(now: Date, range: ChartRange, key: String = "") -> Self {

@@ -30,6 +30,13 @@ struct GroupUsageView: View {
         let reload: Int
     }
 
+    private struct LoadKey: Equatable {
+        let request: Request
+        let revision: Int
+    }
+    @State private var showSessions = false
+    @State private var sessionRevision = 0
+    @State private var sessionSnapshot: (LoadKey, GroupActivity, SessionUsage)?
     @State private var result: (Request, ActivityInsights)?
     @Environment(\.dashboardVisible) private var visible
     let planning: Bool
@@ -54,6 +61,8 @@ struct GroupUsageView: View {
         let data = snapshot?.data
         // A selection made through accessibility can arrive while obscured.
         // Resolve it once from disk. Only repeat while the window is visible.
+        let enrich = showSessions && !planning && interval == nil && data != nil
+        let detailKey = LoadKey(request: key, revision: sessionRevision)
         let read = !planning && interval == nil && (visible || data == nil)
         return HStack(spacing: 0) {
             DashboardScroll(surface: theme.base.sidebar) {
@@ -113,6 +122,20 @@ struct GroupUsageView: View {
                         }.font(.system(size: 13, weight: .medium))
                     } else if let data, let snapshot {
                         summary(snapshot)
+                        if interval == nil && data.combined.total.hasData &&
+                            key.members.values.contains(where: { $0 == "codex" || $0 == "claude" }) {
+                            DisclosureGroup("Projects and sessions", isExpanded: $showSessions) {
+                                if showSessions {
+                                    if let snapshot = sessionSnapshot, snapshot.0 == detailKey {
+                                        SessionUsageView(report: snapshot.2, data: snapshot.1, rows: rows, money: money) {
+                                            sessionRevision += 1
+                                        }.id(snapshot.1.at).padding(.top, 10)
+                                    } else {
+                                        ProgressView("Matching local sessions").controlSize(.small).padding()
+                                    }
+                                }
+                            }.font(.system(size: 13, weight: .medium))
+                        }
                         SubscriptionReviewView(rows: rows, book: book, history: history, activity: data, example: example,
                                                allowScenario: focus != nil && !filtered, select: select)
                     } else {
@@ -122,10 +145,33 @@ struct GroupUsageView: View {
             }.id(planning)
         }
         .onAppear { if PreferencesStore.shared.displayCurrency == .krw && !example { rates.refreshIfNeeded() } }
-        .onChange(of: key) { _ in interval = nil }
+        .onChange(of: key) { _ in interval = nil; showSessions = false; sessionSnapshot = nil }
         .onChange(of: planning) { _ in
             interval = nil
             showReplay = false
+            showSessions = false
+        }
+        .onChange(of: interval) { if $0 != nil { showSessions = false } }
+        .onChange(of: showSessions) { if !$0 { sessionSnapshot = nil } }
+        .task(id: read && enrich ? detailKey : nil) {
+            guard read && enrich, sessionSnapshot?.0 != detailKey else { return }
+            let date = key.example ? now : Date()
+            if key.example, let data {
+                sessionSnapshot = (detailKey, data, SessionUsage.example(data, members: key.members))
+                return
+            }
+            guard !key.example else { return }
+            let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
+            let task = Task.detached(priority: .utility) {
+                await DashboardActivity.loadDetail(accounts: key.accounts, root: root, now: date, range: key.range, includeSessions: true)
+            }
+            let (records, report) = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+            guard !Task.isCancelled, let report else { return }
+            let detail = GroupActivity(members: key.members, readings: records, at: date, range: key.range)
+            sessionSnapshot = (detailKey, detail, report)
+            if result?.0 != key || (result?.1.data.at ?? .distantPast) < date {
+                result = (key, ActivityInsights(detail))
+            }
         }
         .task(id: read ? key : nil) {
             guard read else { return }
@@ -145,7 +191,9 @@ struct GroupUsageView: View {
                 }
                 guard !Task.isCancelled else { return }
                 let data = GroupActivity(members: key.members, readings: records, at: date, range: key.range)
-                result = (key, ActivityInsights(data))
+                if result?.0 != key || (result?.1.data.at ?? .distantPast) <= date {
+                    result = (key, ActivityInsights(data))
+                }
                 if key.example { return }
                 do { try await Task.sleep(for: .seconds(records.count < key.members.count ? 15 : 60)) } catch { return }
             }

@@ -84,7 +84,19 @@ struct TaskAllocationView: View {
                         account(pick)
                         if !example, accounts[pick.row.dashboardID] != nil { copyButton(pick) }
                     } else if let hold = lane.hold {
-                        reason(hold).foregroundStyle(holdTint(hold)).font(.callout)
+                        VStack(alignment: .leading, spacing: 5) {
+                            reason(hold).foregroundStyle(holdTint(hold)).font(.callout)
+                            if let item = lane.expiry, let expiry = item.pass.expiry {
+                                Button { select(item.row.id) } label: {
+                                    HStack(spacing: 5) {
+                                        Image(systemName: "ticket")
+                                        Text(item.row.label).lineLimit(1).truncationMode(.middle)
+                                        Text(item.pass.scope.title)
+                                        Text("\(item.pass.count) passes expire \(UsagePace.clock(expiry, now: now))")
+                                    }.font(.caption).foregroundStyle(IslandColor.warning).lineLimit(1).minimumScaleFactor(0.8)
+                                }.buttonStyle(.plain).help("View account in dashboard")
+                            }
+                        }
                         Spacer(minLength: 0)
                         if hold == .shared {
                             Button {
@@ -150,6 +162,25 @@ struct TaskAllocationView: View {
                     Spacer(minLength: 1)
                     Text("Next reset \(UsagePace.clock(pick.reset, now: now))")
                 }.font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.78)
+                if let hint = pick.opportunity {
+                    HStack(spacing: 5) {
+                        Image(systemName: "clock.arrow.circlepath")
+                        Text("\(WorkForecast.windowName(hint.label))  \(hint.remaining)% left")
+                        Spacer(minLength: 2)
+                        Text("Start by \(UsagePace.clock(hint.startBy, now: now)) at this pace")
+                    }.font(.system(size: 11, weight: .medium)).foregroundStyle(accent)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .help(hint.repeated ? "At least 30% remained before both previous weekly resets." :
+                                "Based on the current readings. Recheck before starting later.")
+                }
+                if let pass = ResetOpportunity.expiringPass(row, book: book, labels: [pick.window.label],
+                                                           now: now, reset: pick.reset), let expiry = pass.expiry {
+                    HStack(spacing: 5) {
+                        Image(systemName: "ticket")
+                        Text(pass.scope.title)
+                        Text("\(pass.count) passes expire \(UsagePace.clock(expiry, now: now))")
+                    }.font(.caption).foregroundStyle(IslandColor.warning).lineLimit(1).minimumScaleFactor(0.8)
+                }
                 if pick.preservesFable {
                     Text("Fable limit reached. General work is still available.")
                         .font(.caption).foregroundStyle(accent)

@@ -74,6 +74,21 @@ enum ForecastAudit {
     struct Totals {
         var noEvidence = 0, held = 0, atRisk = 0, early = 0, observed = 0, unknown = 0
         var replayVeto = 0
+        // Count distinct local days with an observed outcome. Many overlapping
+        // forecasts on the same afternoon are not independent days of history.
+        var weekdays = Set<Date>()
+        var weekends = Set<Date>()
+
+        mutating func record(_ outcome: Outcome, at date: Date, calendar: Calendar = .current) {
+            switch outcome {
+            case .depleted: early += 1
+            case .observed: observed += 1
+            case .unknown: unknown += 1; return
+            }
+            let day = calendar.startOfDay(for: date)
+            if calendar.isDateInWeekend(date) { weekends.insert(day) }
+            else { weekdays.insert(day) }
+        }
     }
 
     static func evaluate(row: Row, log: QuotaHistory, minutes: Int, now: Date, fable: Bool = false) -> Totals {
@@ -121,11 +136,7 @@ enum ForecastAudit {
                                               fable: label == "Fable", now: at)
                     if advice?.pick == nil { totals.replayVeto += 1; continue }
                 }
-                switch outcome(log, row: past, label: label, start: at, minutes: minutes) {
-                case .depleted: totals.early += 1
-                case .observed: totals.observed += 1
-                case .unknown: totals.unknown += 1
-                }
+                totals.record(outcome(log, row: past, label: label, start: at, minutes: minutes), at: at)
             }
         }
         return totals
