@@ -1,6 +1,6 @@
 # Work before a reset and usage by session
 
-Task allocation and Group usage keep their existing top-level navigation. This iteration does not redeem a pass, change the selected login, modify Orca or alter the collector.
+Task allocation and Group usage keep their existing top-level navigation. The dashboard never redeems a pass, changes the selected login or modifies Orca.
 
 ## Task allocation
 
@@ -14,11 +14,21 @@ Show a matching expiring pass only within 24 hours and before scheduled recovery
 
 Expand Projects and sessions to request a local snapshot. The group chart continues updating independently. Refresh the snapshot with its button or reopen the disclosure. Selecting a chart interval closes the snapshot. The working directory in the Orca index is the project boundary. A matching session may have started outside Orca. Display folder names and per-snapshot numbers, never full paths or raw request IDs. A session spanning multiple accounts has one row per verified account.
 
-Use the existing login-specific match, login cutoff, duplicate removal, chart intervals and price calculation. Open Orca's SQLite session index read-only. Match Codex by conversation UUID and Claude by the collector's session-sequence fallback or exact request ID from an assistant record with the same session UUID. Decode only envelope fields from recent local JSONL records. Store no chat text, paths or join tables on disk. Keep Grok and Antigravity in the group total without inferred session matches.
+Use the existing login-specific match, login cutoff, duplicate removal, chart intervals and price calculation. Open Orca's SQLite session index read-only. Match Codex by conversation UUID. For Claude, prefer the session digest stored by collector v4. A missing or ambiguous Orca match for a stored digest remains unlinked. For records without a digest, try a legacy UUID and sequence key first. Only then load the bounded local JSONL tails once per snapshot and check exact request IDs on assistant records with a matching session UUID. Decode only envelope fields. The dashboard persists neither chat text nor file paths. Keep Grok and Antigravity in the group total without inferred session matches.
 
 Bounds per snapshot are 5,000 index rows, 500 candidate Claude paths, 2 MiB of complete recent lines per file, 64 MiB total, 60,000 request IDs and 1,024 session-account rows. Unresolved or conflicting mappings stay unlinked. A snapshot is a lower bound on project coverage. Only compare adjacent positive bins with no unmatched calls for that account in either bin. Require a doubling and an increase of at least 100,000 tokens or one USD. Withhold monetary comparisons with missing prices.
 
+## Collector v4
+
+Rust and the Python fallback use the same SQLite schema. The original usage table stays unchanged. The new claude_sessions table uses the existing identity hash and event ID as its primary key. The digest is SHA-256 of the UTF-8 string `claude-session-v1:` followed by the lowercase hyphenated UUID. Missing or malformed session data leaves a valid request-ID event unlinked. Retries can complete a missing association. Contradictory digests leave a permanent empty blob until that event expires. A trigger deletes the association when the usage event is deleted.
+
+If both request IDs are absent, require a nonzero UUID and an unsigned decimal sequence. Normalize both before deriving the fallback event ID. Reuse the existing v3 key if the same identity already reported the UUID and sequence with different case or zero padding. Do not rewrite historical events or mass import transcripts. Existing duplicates are not repaired. A v3 reader can still read usage totals. Downgrading a writer can lose new session links and its old fallback keys cannot recognize new hashed fallback keys.
+
+The session association is optional. Account authentication boundaries, provider separation and repeated login checks still apply before resolving a project. A hash is a lookup key, never proof of account ownership.
+
 ## Checks
+
+- Build with `cargo build --locked --release --manifest-path collector/Cargo.toml`. Run `python3 scripts/test-rust-collector.py` and `python3 scripts/test-usage-collector.py` on isolated data. Compare both engines with `python3 experiments/resident/replay.py --batches 100 --runs 1`.
 
 - Run `bash scripts/run-tests.sh`, `bash scripts/check-dashboard-navigation.sh` and `bash scripts/check-preview.sh`.
 - Run `bash scripts/forecast-report.sh` to count distinct local weekdays and weekend days with observed outcomes per service and duration. The final column counts matched accounts with two or more comparable weekly resets. These are evidence counts, not personalized accuracy or a subscription recommendation.
