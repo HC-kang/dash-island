@@ -19,7 +19,7 @@ enum WorkForecastSuite {
             return WidgetViewModel(usageSnapshot: series.last, id: UUID(), title: "Studio", vendorID: "codex",
                 tint: .codex, primaryFraction: 0.85, secondaryFraction: 0.6, usedPrimaryFraction: 0.85,
                 centerPercent: 85, burnRatio: 0, hoverWindows: [], errorCaption: nil,
-                lastSuccessAt: series.last?.fetchedAt, isAwaitingFirstSample: false, workHistory: h)
+                lastSuccessAt: series.last?.fetchedAt, isAwaitingFirstSample: false, workHistory: h, uniqueLogin: true)
         }
         func decide(_ series: [UsageSnapshot], _ duration: Int = 90) -> WorkForecast {
             widget(series).forecast(minutes: duration, now: now)
@@ -92,6 +92,86 @@ enum WorkForecastSuite {
             try assertTrue(PlanningSignal.evaluate([busy,spare], book: book, now: now.addingTimeInterval(301)).isEmpty)
             try assertTrue(busy.readingIssue(at: now.addingTimeInterval(600), maxAge: WorkForecast.displayAge) == nil)
             try assertEqual(busy.readingIssue(at: now.addingTimeInterval(600)), .stale)
+        }
+        f += check("Warning chooses one current spare, revalidates on click and never exposes names in a notification") {
+            var busy = widget([sample(-20,85,58),sample(-10,90,59),sample(0,95,60)])
+            busy.verifiedCallAt = now
+            var spare = widget(base)
+            spare.title = "private@example.invalid"
+            let book = DashboardBook.demo(StatusExport.make(widgets: [busy,spare], now: now))
+            let signal = PlanningSignal.evaluate([busy,spare], book: book, now: now).first { $0.kind == .switchSoon }!
+            func route() -> AccountID? { signal.destination(in: [busy, spare], book: book, now: now) }
+            try assertEqual(route(), spare.id)
+            try assertTrue(!signal.message(at: now).contains("private"))
+            let risk = ActiveQuotaRisk.resolve([busy,spare], book: book, now: now).first!
+            try assertEqual(risk.destination(at: now), spare.id)
+            try assertEqual(risk.destination(at: now.addingTimeInterval(180)), busy.id)
+            let brief = OrcaBrief.risk(risk, now: now)
+            try assertTrue(!brief.tooltip.contains("private") && brief.tooltip.contains("***"))
+            try assertEqual(signal.destination(in: [busy,spare], book: DashboardBook(), now: now), busy.id)
+            try assertEqual(signal.destination(in: [busy,spare], book: book, now: now.addingTimeInterval(301)), busy.id)
+            spare.verifiedCallAt = now
+            try assertEqual(route(), busy.id)
+            spare.verifiedCallAt = nil
+            spare.lastIncreaseAt = now
+            try assertEqual(route(), busy.id)
+            spare.lastIncreaseAt = nil
+            spare.uniqueLogin = false
+            try assertEqual(route(), busy.id)
+            spare.uniqueLogin = true
+            spare.needsReauth = true
+            try assertEqual(route(), busy.id)
+            spare.needsReauth = false
+            busy.usageSnapshot?.primary.resetAt = now.addingTimeInterval(3900)
+            try assertEqual(route(), busy.id)
+        }
+        f += check("Concurrent alerts share one plan and never double-book the only spare") {
+            var first = widget([sample(-20,89,58),sample(-10,94,59),sample(0,99,60)])
+            var later = widget([sample(-20,85,58),sample(-10,90,59),sample(0,95,60)])
+            first.verifiedCallAt = now
+            later.verifiedCallAt = now
+            let spare = widget(base)
+            let rows = [later,spare,first]
+            let book = DashboardBook.demo(StatusExport.make(widgets: rows, now: now))
+            let risks = ActiveQuotaRisk.resolve(rows, book:book, now:now)
+            try assertEqual(risks.count, 2)
+            try assertEqual(risks.first?.id, first.id)
+            try assertEqual(risks.first?.backup?.id, spare.id)
+            try assertTrue(risks.last?.backup == nil)
+            let signals = PlanningSignal.evaluate(rows, book: book, now: now)
+            try assertEqual(signals.filter { $0.kind == .switchSoon }.map { $0.source }, [first.id])
+            try assertTrue(signals.contains { $0.kind == .interruption && $0.target == later.id })
+        }
+        f += check("Audit needs an explicitly observed scope with real activity and a covered deadline") {
+            var weekly = sample(0,12,12)
+            weekly.primary = weekly.secondary!
+            weekly.secondary = nil
+            try assertTrue(ForecastAudit.scope(weekly, vendor: "codex", unique: true).isEmpty)
+            weekly.codexWeeklyOnly = true
+            try assertTrue(ForecastAudit.scope(weekly, vendor: "codex", unique: false).isEmpty)
+            try assertEqual(ForecastAudit.scope(weekly, vendor: "codex", unique: true)["wk"], ["wk"])
+            let row = StatusExport.make(widgets: [widget([weekly])], now: now).accounts[0]
+            func point(_ minute: Int, _ fraction: Double) -> QuotaHistory.Sample {
+                .init(at: now.addingTimeInterval(Double(minute)*60), used: fraction, resetAt: week,
+                      basis: .init(tier: "Pro", limit: nil), scope: ["wk"])
+            }
+            var log = QuotaHistory()
+            let points = [point(-30,0.10),point(-15,0.11),point(0,0.12)]
+            func evaluate(_ future: [QuotaHistory.Sample]) -> ForecastAudit.Outcome {
+                log.samples["wk"] = points + future
+                return ForecastAudit.outcome(log, row: row, label: "wk", start: now, minutes: 20)
+            }
+            try assertEqual(evaluate([point(15,0.13),point(30,0.14)]), .observed)
+            try assertEqual(evaluate([point(15,0.12),point(30,0.12)]), .unknown)
+            try assertEqual(evaluate([point(15,0.13),point(30,1)]), .unknown)
+            var changed = point(20,1)
+            changed.resetAt = week.addingTimeInterval(600)
+            try assertEqual(evaluate([changed]), .unknown)
+            try assertEqual(evaluate([point(15,1)]), .depleted)
+            let result = ForecastAudit.evaluate(row: row, log: log, minutes: 20, now: now.addingTimeInterval(1200))
+            try assertEqual(result.early, 1)
+            try assertEqual(result.observed, 0)
+            try assertEqual(result.replayVeto, 0)
         }
         f += check("short, medium and long tasks use the same evidence") {
             try assertEqual(decide(base, 20).code, "room")

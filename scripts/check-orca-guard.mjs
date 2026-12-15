@@ -42,6 +42,22 @@ try {
     await deadline(async () => (await hint()).agent === agent)
     assert.deepEqual(Object.keys(await hint()).sort(), ['agent','at','nonce'])
   }
+  // A cancelled request can still reply after a later launch. A different
+  // nonce must never display a leftover account even for the same provider.
+  const abandoned = await hint()
+  for (const agent of ['codex', 'claude', 'codex']) {
+    const event = Object.freeze({agent})
+    assert.equal(hook(event, x => x), event)
+  }
+  await deadline(async () => {
+    const next = await hint()
+    return next.agent === 'codex' && next.nonce !== abandoned.nonce
+  })
+  const sent = events.length
+  await writeFile(result + '.temp', JSON.stringify({...example, text:'Abandoned', nonce:abandoned.nonce, until:Date.now()+3000}))
+  await rename(result + '.temp',result)
+  await deadline(() => events.length > sent)
+  assert(!events.some(({value}) => value.text === 'Abandoned'))
   await command()
   assert.equal((await hint()).agent, 'all')
   const marker = events.length

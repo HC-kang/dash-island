@@ -17,6 +17,67 @@ enum NavigationCheck {
         settle()
     }
 
+    static func continuity(_ report: StatusExport, id: UUID) throws {
+        let now = report.generatedAt
+        var source = report
+        var history = [String:QuotaHistory]()
+        var links = [String:OrcaPreflight.Link]()
+        source.accounts = Array(source.accounts.prefix(3))
+        for i in source.accounts.indices {
+            var row = source.accounts[i]
+            row.uniqueLogin = true
+            row.verifiedCallAt = i == 0 ? now : nil
+            row.recentCallAt = row.verifiedCallAt
+            row.lastIncreaseAt = nil
+            row.windows = [.init(label: "wk", usedPercent: [45,32,96][i], resetAt: now.addingTimeInterval(92000))]
+            row.claudeWeeklyOnly = row.vendor == "claude"
+            row.codexWeeklyOnly = row.vendor == "codex"
+            source.accounts[i] = row
+            var h = QuotaHistory()
+            h.samples["wk"] = [2,1].map { step in
+                .init(at: now.addingTimeInterval(-600 * Double(step)),
+                      used: Double(row.windows[0].usedPercent - step * (i == 2 ? 4 : 1)) / 100,
+                      resetAt: row.windows[0].resetAt)
+            }
+            history[row.dashboardID] = h
+        }
+        for vendor in OrcaPreflight.services {
+            let ids = source.accounts.filter { $0.vendor == vendor }.map(\.dashboardID)
+            links[vendor] = .init(selected: ids[0], available: Set(ids))
+        }
+        let snapshot = OrcaPreflight(readings: .init(report: source, history: history), links: links,
+                                     checked: now, activity: ["claude":.init(working:1)])
+        let risk = ActiveQuotaRisk(id: UUID(), vendor: "codex", label: "Personal", window: "wk",
+            out: now.addingTimeInterval(600), expires: now.addingTimeInterval(180),
+            reset: now.addingTimeInterval(92000),
+            backup: .init(id: id, label: report.accounts.last!.label, expires: now.addingTimeInterval(180)))
+        let view = OrcaPreflightView(minutes:.constant(90), session:.init(), close:{ _ in }, fixture:(snapshot,[risk]))
+        let hosted = NSHostingView(rootView: view.environment(\.islandTheme, PreferencesStore.shared.islandTheme))
+        let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 548, height: 680),
+                             styleMask: .borderless, backing:.buffered, defer:false)
+        panel.contentView = hosted
+        panel.alphaValue = 0.015
+        panel.ignoresMouseEvents = true
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.orderFrontRegardless()
+        settle()
+        panel.setContentSize(hosted.fittingSize)
+        settle()
+        hosted.layoutSubtreeIfNeeded()
+        let bitmap = hosted.bitmapImageRepForCachingDisplay(in: hosted.bounds)!
+        hosted.cacheDisplay(in: hosted.bounds, to: bitmap)
+        try bitmap.representation(using:.png,properties:[:])!.write(to: URL(fileURLWithPath:"continuity.png"))
+        print("Continuity fixture", hosted.bounds)
+        click(panel, at: NSPoint(x: 470, y: panel.frame.height - 168))
+        UsageOverviewWindow.open(.settings)
+        settle()
+        precondition(DashboardNavigation.shared.settings?.selected == id.short, "Risk must open exact backup")
+        DashboardNavigation.shared.finish()
+        UsageOverviewWindow.shared.window?.close()
+        print("Verified warning to dashboard backup")
+        panel.orderOut(nil)
+    }
+
     static func main() throws {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.prohibited)
@@ -29,8 +90,16 @@ enum NavigationCheck {
         report.accounts[1].id = id.short
         let row = report.accounts[1]
         precondition(row.vendor == report.accounts[0].vendor)
+        var backup = report.accounts[2]
+        let backupID = UUID()
+        backup.id = backupID.short
+        backup.label = "Research Lab"
+        backup.windows = [.init(label:"wk", usedPercent:23, resetAt: report.generatedAt.addingTimeInterval(92000))]
+        backup.codexWeeklyOnly = true
+        report.accounts.append(backup)
         try StatusExport.encode(report).write(to: root.appendingPathComponent("status.json"), options: .withoutOverwriting)
 
+        try continuity(report, id: backupID)
         let nav = DashboardNavigation.shared
         let board = UsageOverviewWindow.shared
         let window = board.window!

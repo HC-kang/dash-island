@@ -25,11 +25,11 @@ struct DashboardReadings: Sendable {
     }
 
     static func load(root: URL, verifying key: String? = nil) -> Self? {
-        func bytes(_ relative: String) -> Data? {
+        func bytes(_ relative: String, limit: Int = 2_000_000) -> Data? {
             let file = root.appendingPathComponent(relative)
             guard file.resolvingSymlinksInPath().standardizedFileURL.path ==
                     root.resolvingSymlinksInPath().appendingPathComponent(relative).standardizedFileURL.path,
-                  let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 2_000_000
+                  let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= limit
             else { return nil }
             return try? Data(contentsOf: file)
         }
@@ -49,7 +49,7 @@ struct DashboardReadings: Sendable {
                   !row.windows.isEmpty else { continue }
             result.accounts[row.dashboardID] = account
             // A status/cache race must not hide the long-term measurements.
-            if key == nil, let records = bytes("quota-history/" + account.id.uuidString + ".json"),
+            if key == nil, let records = bytes("quota-history/" + account.id.uuidString + ".json", limit: 8_000_000),
                let log = try? JSONDecoder().decode(QuotaHistory.self, from: records) {
                 var history = QuotaHistory()
                 let since = max(account.lastAuthenticatedAt ?? account.createdAt, date.addingTimeInterval(-QuotaHistory.retention))

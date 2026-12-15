@@ -118,12 +118,17 @@ struct NotchBandChrome: View {
     private var trailingControls: some View {
         HStack(spacing: 0) {
             if let summary = work.summary {
-                Button { UsageOverviewWindow.open(.orca) } label: {
+                Button {
+                    if let risk = work.risks.first, let current = work.currentRisk(risk.id) {
+                        let destination = current.backup?.id == risk.backup?.id ? current.destination(at: Date()) : risk.id
+                        UsageOverviewWindow.open(.account(current.vendor, destination))
+                    } else { UsageOverviewWindow.open(.orca) }
+                } label: {
                     Image(systemName: summary.tone == "warning" ? "exclamationmark.triangle.fill" : "checklist")
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(summary.tone == "warning" ? IslandColor.warning : Color.white.opacity(0.74))
                         .frame(width: 23, height: 22).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(summary.text).accessibilityLabel(summary.text)
+                }.buttonStyle(.plain).help(summary.tooltip).accessibilityLabel(summary.tooltip)
             }
             if let trailing = glance?.trailing {
                 ViewThatFits(in: .horizontal) {

@@ -15,6 +15,9 @@ struct QuotaHistory: Codable, Equatable, Sendable {
         var resetAt: Date? = nil
         var bucketStart: Date? = nil
         var basis: Basis? = nil
+        // Only the anchor carries the common limits confirmed in this poll.
+        // A historical weekly point alone cannot prove a weekly-only plan.
+        var scope: [String]? = nil
     }
 
     static let bucket: TimeInterval = 15 * 60
@@ -22,13 +25,18 @@ struct QuotaHistory: Codable, Equatable, Sendable {
 
     var samples: [String: [Sample]] = [:]
 
-    mutating func record(window: String, used: Double, at: Date, resetAt: Date? = nil, basis: Basis? = nil) {
+    mutating func record(window: String, used: Double, at: Date, resetAt: Date? = nil, basis: Basis? = nil, scope: [String]? = nil, vendor: String? = nil) {
         var list = samples[window] ?? []
         guard used.isFinite, list.last.map({ $0.at <= at }) ?? true else { return }
-        var sample = Sample(at: at, used: min(max(used, 0), 1), resetAt: resetAt, basis: basis)
+        var sample = Sample(at: at, used: min(max(used, 0), 1), resetAt: resetAt, basis: basis, scope: scope)
+        func sameCycle(_ prior: Date?) -> Bool {
+            guard let prior, let resetAt else { return prior == resetAt }
+            return DashboardTrend.sameReset(prior, resetAt, vendor: vendor, label: window,
+                                            observed: at, tolerance: vendor == "claude" ? 1 : 0)
+        }
         if let last = list.last,
            at.timeIntervalSince(last.bucketStart ?? last.at) < Self.bucket,
-           last.basis == basis, last.resetAt == resetAt, sample.used >= last.used {
+           last.basis == basis, sameCycle(last.resetAt), sample.used >= last.used {
             sample.bucketStart = last.bucketStart ?? last.at
             list[list.count - 1] = sample
         } else {

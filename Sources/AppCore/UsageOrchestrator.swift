@@ -976,7 +976,11 @@ final class UsageOrchestrator: ObservableObject {
         workHistory[accountID, default: WorkHistory()].record(snapshot)
         lastGood[accountID] = snapshot
         persistLastGood(accountID: accountID, snapshot: snapshot)
-        QuotaHistoryStore.shared.record(accountID: accountID, snapshot: snapshot, at: snapshot.fetchedAt)
+        let unique = projectionIdentity[accountID].map { identity in
+            !projectionIdentity.contains { $0.key != accountID && $0.value == identity }
+        } ?? false
+        QuotaHistoryStore.shared.record(accountID: accountID, snapshot: snapshot, at: snapshot.fetchedAt,
+            vendor: accountStore.accounts.first(where: { $0.id == accountID })?.vendorID, unique: unique)
         pushBurn(accountID: accountID, snapshot: snapshot)
         anchorProjection(accountID: accountID, snapshot: snapshot, now: now)
     }

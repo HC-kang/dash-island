@@ -436,3 +436,9 @@
 "At this pace, capacity should last through today." = "At this pace, capacity should last through today.";
 "Another account may run out at %@." = "Another account may run out at %@.";
 "Choose a service to add your first account." = "Choose a service to add your first account.";
+"May run out at %@. Check the backup in your dashboard." = "May run out at %@. Check the backup in your dashboard.";
+"May run out at %@. No confirmed backup. Resets %@." = "May run out at %@. No confirmed backup. Resets %@.";
+"20 min backup: %@" = "20 min backup: %@";
+"For parallel work: %@" = "For parallel work: %@";
+"For a second task" = "For a second task";
+"20 min backup" = "20 min backup";

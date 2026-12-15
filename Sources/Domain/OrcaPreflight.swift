@@ -44,10 +44,12 @@ struct OrcaPreflight: Sendable {
         let label: String
         let pick: DashboardPlan.Entry?
         let replay: QuotaReplay.Margin?
+        // A second option, not a reservation or an automatic change of rank.
+        let parallel: DashboardPlan.Entry?
     }
 
     func advice(vendor: String, book: DashboardBook, minutes: Int, fable: Bool, now: Date,
-                session: DashboardSession = .init()) -> Advice? {
+                session: DashboardSession = .init(), reserved: Set<String> = []) -> Advice? {
         guard (0...WorkForecast.maxAge).contains(now.timeIntervalSince(checked)),
               let link = links[vendor], link.available.contains(link.selected),
               let anchor = readings.report.accounts.first(where: { $0.vendor == vendor && $0.dashboardID == link.selected })
@@ -65,7 +67,18 @@ struct OrcaPreflight: Sendable {
         }
         var pick: DashboardPlan.Entry?
         var fallback: QuotaReplay.Margin?
+        var parallel: DashboardPlan.Entry?
+        let active = anchor.uniqueLogin == true && anchor.verifiedCallAt.map {
+            (0..<180).contains(now.timeIntervalSince($0))
+        } == true
         for entry in options where entry.state == .ready {
+            if pick != nil {
+                guard active, pick?.id == current.id, entry.row.uniqueLogin == true,
+                      !reserved.contains(entry.id),
+                      DialActivity.quietPeer(verified: entry.row.verifiedCallAt, call: entry.row.recentCallAt,
+                                             increase: entry.row.lastIncreaseAt, at: now)
+                else { continue }
+            }
             let replay = QuotaReplay.assess(entry.row, label: label, minutes: minutes, now: now,
                                            generated: readings.report.generatedAt, history: readings.history[entry.row.dashboardID])
             if case .reset = replay { continue }
@@ -73,10 +86,17 @@ struct OrcaPreflight: Sendable {
                 if margin.remaining <= 0 { continue }
                 if entry.id == current.id && entry.fit == .unknown { fallback = margin }
             }
-            if case .likely = entry.fit { pick = entry; break }
+            guard case .likely = entry.fit else { continue }
+            if pick == nil {
+                pick = entry
+                if !active || entry.id != current.id { break }
+            } else {
+                parallel = entry
+                break
+            }
         }
         let alternative = pick.flatMap { $0.id == current.id ? nil : $0 }
         return Advice(selected: current, alternative: alternative, label: label,
-                      pick: pick, replay: pick == nil ? fallback : nil)
+                      pick: pick, replay: pick == nil ? fallback : nil, parallel: parallel)
     }
 }

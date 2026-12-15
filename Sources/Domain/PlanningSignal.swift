@@ -21,9 +21,78 @@ struct PlanningSignal {
     let until: Date
     let kind: Kind
 
+    var source: AccountID? = nil
+    var out: Date? = nil
+    var issued: Date? = nil
+    var groupID: UUID? = nil
+
+    func message(at now: Date) -> String {
+        guard let out else { return kind.message }
+        let clock = UsagePace.clock(out, now: now)
+        if kind == .switchSoon {
+            return String(localized: "May run out at \(clock). Check the backup in your dashboard.")
+        }
+        let reset = UsagePace.clock(until, now: now)
+        return String(localized: "May run out at \(clock). No confirmed backup. Resets \(reset).")
+    }
+
+    // Only common limits are observable here. Never promise a model-specific slot.
+    static func backups(_ widgets: [WidgetViewModel], book: DashboardBook, now: Date) -> [AccountID: WidgetViewModel] {
+        // The notch and notification click must allocate the same backup.
+        // Already full active accounts go first, then earliest depletion.
+        let order = widgets.compactMap { w -> (WidgetViewModel, Date)? in
+            switch w.forecast(minutes: 20, now: now) {
+            case .full where ActiveQuotaRisk.detect(w, now: now) != nil: return (w, .distantPast)
+            case .risk(_, let date, _): return (w, date)
+            default: return nil
+            }
+        }.sorted { $0.1 < $1.1 }
+        var result = [AccountID: WidgetViewModel]()
+        var used = Set<AccountID>()
+        for (w, _) in order {
+            guard let peer = backup(for: w, among: widgets, book: book, now: now, excluding: used) else { continue }
+            result[w.id] = peer
+            used.insert(peer.id)
+        }
+        return result
+    }
+
+    private static func backup(for w: WidgetViewModel, among widgets: [WidgetViewModel],
+                       book: DashboardBook, now: Date, excluding: Set<AccountID>) -> WidgetViewModel? {
+        func folder(_ item: WidgetViewModel) -> UUID? {
+            book.profiles[item.vendorID + "/" + item.id.short]?.folder
+        }
+        let joined = OrcaPreflight.services.contains(w.vendorID)
+        guard w.uniqueLogin != false, !joined || w.uniqueLogin == true,
+              let group = folder(w), book.folders.contains(where: { $0.id == group }),
+              widgets.filter({ $0.id.short == w.id.short }).count == 1 else { return nil }
+        let options = widgets.filter {
+            !excluding.contains($0.id) && $0.id != w.id && $0.vendorID == w.vendorID && folder($0) == group &&
+            $0.uniqueLogin != false && (!joined || $0.uniqueLogin == true) &&
+            DialActivity.quietPeer(verified: $0.verifiedCallAt, call: $0.recentCallAt, increase: $0.lastIncreaseAt, at: now) &&
+            $0.usageSnapshot?.ownWindows.contains(where: { $0.cached == true }) == false &&
+            !$0.glanceAccount.unavailable && $0.readingIssue(at: now) == nil
+        }.filter { peer in widgets.filter { $0.id.short == peer.id.short }.count == 1 }
+        return WidgetViewModel.recommended(options, allowed: Set(options.map(\.id)), minutes: 20, now: now)
+    }
+
+    // Resolve again at click time, using the current login and group. A notification
+    // cannot reserve a login or transfer an old suggestion to another account.
+    func destination(in widgets: [WidgetViewModel], book: DashboardBook, now: Date) -> AccountID? {
+        guard let source, let current = widgets.first(where: { $0.id == source }) else { return nil }
+        guard let out, now < out, now < until, let groupID,
+              book.profiles[current.vendorID + "/" + source.short]?.folder == groupID,
+              case .risk(let label, _, let reset) = current.forecast(minutes: 20, now: now),
+              key == "risk/\(source)/\(label)", abs(reset.timeIntervalSince(until)) <= 2,
+              Self.backups(widgets, book: book, now: now)[source]?.id == target
+        else { return source }
+        return target
+    }
+
     static func evaluate(_ widgets: [WidgetViewModel], book: DashboardBook, now: Date,
                          recovered: Set<AccountID> = []) -> [Self] {
         var result = [Self]()
+        lazy var alternatives = backups(widgets, book: book, now: now)
         func profile(_ w: WidgetViewModel) -> DashboardBook.Profile? {
             book.profiles[w.vendorID + "/" + w.id.short]
         }
@@ -42,7 +111,7 @@ struct PlanningSignal {
                 guard let expiry = pass.expiry, expiry > now, expiry.timeIntervalSince(now) <= 86400 else { continue }
                 result.append(Self(target: w.id, key: "pass/\(w.id)/\(Int(expiry.timeIntervalSince1970))", until: expiry, kind: .pass))
             }
-            guard fresh(w) else { continue }
+            guard fresh(w), w.uniqueLogin != false else { continue }
             let group = peers(w)
             if group.count > 1, let folder = profile(w)?.folder {
                 if recovered.contains(w.id), (w.glanceAccount.used ?? 1) < 1 {
@@ -52,13 +121,13 @@ struct PlanningSignal {
                     result.append(Self(target: w.id, key: "reserve/\(folder)/\(w.vendorID)", until: now.addingTimeInterval(21600), kind: .reserve))
                 }
             }
-            guard case .risk(let label, _, let reset) = w.forecast(minutes: 20, now: now) else { continue }
-            let backup = WidgetViewModel.recommended(group.filter { $0.id != w.id && fresh($0) },
-                                                     allowed: Set(group.map(\.id)), minutes: 20, now: now)
+            guard case .risk(let label, let out, let reset) = w.forecast(minutes: 20, now: now) else { continue }
+            let backup = alternatives[w.id]
             // until already tracks expiry. Countdown rounding must not re-alert a live window.
             let key = "risk/\(w.id)/\(label)"
             result.append(Self(target: backup?.id ?? w.id, key: key, until: reset,
-                               kind: backup == nil ? .interruption : .switchSoon))
+                               kind: backup == nil ? .interruption : .switchSoon, source: w.id, out: out,
+                               issued: now, groupID: profile(w)?.folder))
         }
         return result
     }

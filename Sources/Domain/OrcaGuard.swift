@@ -10,8 +10,42 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
     let out: Date?
     let expires: Date
 
+    let reset: Date
+    struct Backup: Equatable {
+        let id: AccountID
+        let label: String
+        let expires: Date
+    }
+    var backup: Backup? = nil
+
+    static func resolve(_ widgets: [WidgetViewModel], book: DashboardBook, now: Date) -> [Self] {
+        let risks = widgets.compactMap { detect($0, now: now) }
+        guard !risks.isEmpty else { return [] }
+        let alternatives = PlanningSignal.backups(widgets, book: book, now: now)
+        return risks.sorted { ($0.out ?? .distantPast) < ($1.out ?? .distantPast) }.map {
+            $0.withBackup(alternatives[$0.id], now: now)
+        }
+    }
+
+    private func withBackup(_ peer: WidgetViewModel?, now: Date) -> Self {
+        var risk = self
+        if let peer,
+           case .room(let safety) = peer.forecast(minutes: 20, now: now),
+           let stamp = peer.usageSnapshot?.fetchedAt, let success = peer.lastSuccessAt {
+            let expiry = min(risk.expires, min(stamp, success).addingTimeInterval(WorkForecast.maxAge),
+                             safety.addingTimeInterval(-1200))
+            if expiry > now { risk.backup = Backup(id: peer.id, label: peer.title, expires: expiry) }
+        }
+        return risk
+    }
+
+    func destination(at now: Date) -> AccountID {
+        if let backup, backup.expires > now { return backup.id }
+        return id
+    }
+
     static func detect(_ widget: WidgetViewModel, now: Date) -> Self? {
-        guard OrcaPreflight.services.contains(widget.vendorID), widget.readingIssue(at: now) == nil,
+        guard widget.uniqueLogin != false, OrcaPreflight.services.contains(widget.vendorID), widget.readingIssue(at: now) == nil,
               let call = widget.verifiedCallAt, (0..<180).contains(now.timeIntervalSince(call)),
               let snapshot = widget.usageSnapshot, snapshot.ordinaryUsageAllowed != false,
               !snapshot.ownWindows.contains(where: { $0.cached == true || $0.accessBlocked == true }) else { return nil }
@@ -27,11 +61,11 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
             reset = boundary
         default: return nil
         }
-        let expiry = min(reset, call.addingTimeInterval(180), snapshot.fetchedAt.addingTimeInterval(WorkForecast.maxAge),
+        let expiry = min(reset, call.addingTimeInterval(180), min(snapshot.fetchedAt, widget.lastSuccessAt ?? .distantPast).addingTimeInterval(WorkForecast.maxAge),
                          out ?? .distantFuture)
         guard expiry > now else { return nil }
         return Self(id: widget.id, vendor: widget.vendorID, label: widget.title,
-                    window: window, out: out, expires: expiry)
+                    window: window, out: out, expires: expiry, reset: reset)
     }
 
     func message(now: Date) -> String {
@@ -80,9 +114,12 @@ struct OrcaBrief: Codable, Equatable {
     static func risk(_ risk: ActiveQuotaRisk, now: Date) -> Self {
         let provider = UsageOverview.name(risk.vendor)
         let detail = risk.message(now: now)
-        return Self(text: "\(provider) / \(name(risk.label)) / \(detail)",
-                    tooltip: String(localized: "Recent calls on this Mac") + " / " + detail,
-                    tone: "warning", expiry: risk.expires)
+        let backup = risk.backup.flatMap { $0.expires > now ? $0 : nil }
+        let next = backup.map { String(localized: "20 min backup: \(name($0.label))") }
+            ?? String(localized: "Next reset \(UsagePace.clock(risk.reset, now: now))")
+        let text = "\(provider) / \(name(risk.label)) / \(detail)"
+        return Self(text: text, tooltip: text + " / " + next,
+                    tone: "warning", expiry: backup?.expires ?? risk.expires)
     }
 
     static func start(_ advice: OrcaPreflight.Advice, checked: Date, now: Date, minutes: Int) -> Self {
@@ -97,8 +134,16 @@ struct OrcaBrief: Codable, Equatable {
         let duration = Double(minutes * 60)
         if let pick = advice.pick, case .likely(_, let until) = pick.fit {
             let suggestion = String(localized: "Start with \(account)")
-            return Self(text: "\(service) / \(suggestion)", tooltip: prefix + " / " + suggestion + " / " +
-                String(localized: "Based on recent pace"), tone: "accent", expiry: min(expiry, until.addingTimeInterval(-duration)))
+            var end = min(expiry, until.addingTimeInterval(-duration))
+            var note = String(localized: "Based on recent pace")
+            if let other = advice.parallel, case .likely(_, let safe) = other.fit,
+               let stamp = other.row.lastSuccessAt, let call = row.verifiedCallAt {
+                end = min(end, stamp.addingTimeInterval(WorkForecast.maxAge),
+                          safe.addingTimeInterval(-duration), call.addingTimeInterval(180))
+                note = String(localized: "For parallel work: \(Self.name(other.row.label))")
+            }
+            return Self(text: "\(service) / \(suggestion)", tooltip: prefix + " / " + suggestion + " / " + note,
+                        tone: "accent", expiry: end)
         }
         if let margin = advice.replay, let boundary = row.workWindows(advice.label).compactMap(\.resetAt).min() {
             let note = String(localized: "Replay / \(margin.remaining)% left")

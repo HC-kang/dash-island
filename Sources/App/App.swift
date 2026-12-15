@@ -71,7 +71,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             return
         }
         guard let id = UUID(uuidString: response.notification.request.content.userInfo["account"] as? String ?? "") else { return }
+        let risk = response.notification.request.content.userInfo["risk"] as? Bool == true
+        let request = response.notification.request.identifier
         await MainActor.run {
+            if risk {
+                let account = AlertCenter.shared.destination(for: request, source: id)
+                if let row = AccountStore.shared.accounts.first(where: { $0.id == account }) {
+                    UsageOverviewWindow.open(.account(row.vendorID, account))
+                } else { UsageOverviewWindow.open() }
+                return
+            }
             guard AccountStore.shared.accounts.contains(where: { $0.id == id }),
                   let widget = UsageOrchestrator.shared.widgets.first(where: { $0.id == id }) else { return }
             UsageDetailPanel.shared.show(model: widget)

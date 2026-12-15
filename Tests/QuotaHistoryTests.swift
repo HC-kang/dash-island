@@ -54,6 +54,33 @@ enum QuotaHistorySuite {
             try assertEqual(h.samples["wk"]?.count, 2)
             try assertEqual(h.samples["wk"]?.first?.at, t0.addingTimeInterval(100))
         }
+        f += check("Claude jitter coalesces, real resets split and scope survives disk roundtrip") {
+            var h = QuotaHistory()
+            for i in [0,1,2] {
+                h.record(window: "wk", used: 0.4, at: t0.addingTimeInterval(Double(i)*60),
+                         resetAt: t0.addingTimeInterval(i == 2 ? 5000 : 3600 + Double(i)*0.8),
+                         scope: ["wk"], vendor: "claude")
+            }
+            let result = try JSONDecoder().decode(QuotaHistory.self, from: JSONEncoder().encode(h))
+            try assertEqual(result.samples["wk"]?.count, 2)
+            try assertEqual(result.samples["wk"]?.first?.scope, ["wk"])
+        }
+        f += check("Common usage alone never validates a Fable prediction") {
+            let week = t0.addingTimeInterval(50000)
+            let row = StatusExport.Account(id:"sample", label:"Demo", vendor:"claude", health:"ok",
+                windows:["wk","Fable"].map { .init(label:$0, usedPercent:20, resetAt:week) },
+                lastSuccessAt:t0, stale:false, claudeWeeklyOnly:true)
+            var h = QuotaHistory()
+            for label in ["wk","Fable"] {
+                for minute in [0,15,30] {
+                    h.record(window:label, used:label == "wk" && minute > 0 ? 0.21 : 0.2,
+                        at:t0.addingTimeInterval(Double(minute)*60), resetAt:week,
+                        basis: .init(tier:"Max", limit:nil), scope:label == "wk" ? ["wk"] : ["wk","Fable"])
+                }
+            }
+            try assertEqual(ForecastAudit.outcome(h,row:row,label:"Fable",start:t0,minutes:20), .unknown)
+            try assertEqual(ForecastAudit.outcome(h,row:row,label:"wk",start:t0,minutes:20), .observed)
+        }
         return f
     }
 }

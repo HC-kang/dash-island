@@ -31,6 +31,8 @@ struct StatusExport: Codable, Equatable, Sendable {
         var codexWeeklyOnly: Bool? = nil
         var accessDenied: Bool? = nil
         var uniqueLogin: Bool? = nil
+        // Local log activity alone does not prove which login handled a call.
+        var verifiedCallAt: Date? = nil
     }
 
     var version = 1
@@ -69,7 +71,8 @@ struct StatusExport: Codable, Equatable, Sendable {
                 claudeWeeklyOnly: w.vendorID == "claude" ? snapshot?.claudeWeeklyOnly : nil,
                 codexWeeklyOnly: w.vendorID == "codex" ? snapshot?.codexWeeklyOnly : nil,
                 accessDenied: snapshot?.ordinaryUsageAllowed == false ? true : nil,
-                uniqueLogin: w.uniqueLogin
+                uniqueLogin: w.uniqueLogin,
+                verifiedCallAt: snapshot != nil && w.uniqueLogin == true ? w.verifiedCallAt : nil
             )
         })
     }

@@ -13,6 +13,17 @@ struct OrcaPreflightView: View {
     @State private var failed: LocalizedStringKey?
     @State private var revision = 0
     @State private var fable = false
+    @State private var contentHeight: CGFloat = 400
+
+    #if ISLAND_COMPARE
+    var fixture: (OrcaPreflight, [ActiveQuotaRisk])?
+    #endif
+    private var warnings: [ActiveQuotaRisk] {
+        #if ISLAND_COMPARE
+        if let fixture { return fixture.1 }
+        #endif
+        return work.risks
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -38,7 +49,7 @@ struct OrcaPreflightView: View {
                 Spacer()
                 Toggle("Claude Fable", isOn: $fable).toggleStyle(.switch).controlSize(.small)
             }
-            if !work.risks.isEmpty {
+            if !warnings.isEmpty {
                 activeWarning
             }
             if loading {
@@ -63,8 +74,12 @@ struct OrcaPreflightView: View {
                                 }
                             }
                         }
+                        .background(GeometryReader { size in
+                            Color.clear.onAppear { contentHeight = ceil(size.size.height) }
+                                .onChange(of: size.size.height) { contentHeight = ceil($0) }
+                        })
                     }
-                }.frame(height: max(180, min(468, (NSScreen.main?.visibleFrame.height ?? 800) - (work.risks.isEmpty ? 226 : 316))))
+                }.frame(height: max(180, min(contentHeight, 468, (NSScreen.main?.visibleFrame.height ?? 800) - (warnings.isEmpty ? 226 : 316))))
                 HStack {
                     Text("Tasks are counted across each service.")
                     Spacer()
@@ -95,6 +110,14 @@ struct OrcaPreflightView: View {
         }
         #endif
         .task(id: revision) {
+            #if ISLAND_COMPARE
+            if let fixture {
+                book = .demo(fixture.0.readings.report)
+                snapshot = fixture.0
+                loading = false
+                return
+            }
+            #endif
             loading = true
             failed = nil
             snapshot = nil
@@ -122,16 +145,32 @@ struct OrcaPreflightView: View {
     private var activeWarning: some View {
         VStack(alignment: .leading, spacing: 6) {
             Label("Recent calls on this Mac", systemImage: "waveform.path.ecg").font(.caption.bold())
-            ForEach(work.risks.prefix(2)) { risk in
+            ForEach(warnings.prefix(2)) { risk in
                 Button {
                     close(nil)
-                    UsageOverviewWindow.open(.account(risk.vendor, risk.id))
+                    #if ISLAND_COMPARE
+                    let current = fixture == nil ? work.currentRisk(risk.id) : risk
+                    #else
+                    let current = work.currentRisk(risk.id)
+                    #endif
+                    let target = current?.backup?.id == risk.backup?.id ? current?.destination(at: Date()) : nil
+                    UsageOverviewWindow.open(.account(risk.vendor, target ?? risk.id))
                 } label: {
                     HStack {
                         VendorLogoView(vendorID: risk.vendor, size: 13)
                         Text(risk.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                         Spacer()
                         Text(risk.message(now: Date())).monospacedDigit()
+                        if let backup = risk.backup {
+                            Image(systemName: "arrow.right")
+                            HStack(spacing: 5) {
+                                Text("20 min backup").font(.caption)
+                                Text(backup.label).bold().lineLimit(1).truncationMode(.middle)
+                            }.foregroundStyle(theme.accent.ink)
+                        } else {
+                            Text("Next reset \(UsagePace.clock(risk.reset, now: Date()))")
+                                .font(.caption).foregroundStyle(DeskColor.muted)
+                        }
                         Image(systemName: "chevron.right").font(.caption2)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
@@ -142,7 +181,7 @@ struct OrcaPreflightView: View {
 
     private func card(_ source: OrcaPreflight, vendor: String, now: Date) -> some View {
         let advice = source.advice(vendor: vendor, book: book, minutes: minutes, fable: fable,
-                                   now: now, session: session)
+                                   now: now, session: session, reserved: Set(warnings.compactMap { $0.backup?.id.short }))
         let entry = advice?.selected
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 7) {
@@ -193,12 +232,14 @@ struct OrcaPreflightView: View {
                         ReplayVerdict(result: replay, now: now, compact: true)
                     }
                 }
-                if let alternative = advice?.alternative {
+                if let alternative = advice?.alternative ?? advice?.parallel {
                     Divider()
                     Button { close(alternative.row) } label: {
                         HStack {
                             Image(systemName: "arrow.triangle.branch")
-                            Text("Same-group alternative for \(minutes) min")
+                            if advice?.parallel != nil {
+                                Text("For a second task")
+                            } else { Text("Same-group alternative for \(minutes) min") }
                             Spacer()
                             Text(alternative.row.label).bold().lineLimit(1).truncationMode(.middle)
                             Image(systemName: "chevron.right")

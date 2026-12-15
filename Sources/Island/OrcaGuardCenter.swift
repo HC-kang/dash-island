@@ -105,10 +105,19 @@ final class OrcaGuardCenter: ObservableObject {
         check(force: true)
     }
 
+    func currentRisk(_ id: AccountID) -> ActiveQuotaRisk? {
+        let widgets = UsageOrchestrator.shared.widgets
+        let store = DashboardStore.shared
+        store.reload()
+        return ActiveQuotaRisk.resolve(widgets, book: store.readError ? DashboardBook() : store.book,
+                                       now: Date()).first { $0.id == id }
+    }
+
     private func observe(_ widgets: [WidgetViewModel]) {
         let now = Date()
-        let issues = widgets.compactMap { ActiveQuotaRisk.detect($0, now: now) }
-            .sorted { ($0.out ?? .distantPast) < ($1.out ?? .distantPast) }
+        let store = DashboardStore.shared
+        let book = store.readError ? DashboardBook() : store.book
+        let issues = ActiveQuotaRisk.resolve(widgets, book: book, now: now)
         let current = Set(widgets.compactMap { w -> AccountID? in
             guard let at = w.verifiedCallAt, (0..<180).contains(now.timeIntervalSince(at)) else { return nil }
             return w.id
@@ -119,13 +128,11 @@ final class OrcaGuardCenter: ObservableObject {
         if riskChanged { risks = issues }
         if let latest {
             var report = StatusExport.make(widgets: widgets, now: now)
-            // Activity and needle movement do not change task fit.
+            // Preserve the activity timestamps used to exclude busy peers.
             for i in report.accounts.indices {
                 report.accounts[i].burn = nil
-                report.accounts[i].recentCallAt = nil
-                report.accounts[i].lastIncreaseAt = nil
             }
-            if report.accounts != latest.readings.report.accounts {
+            if riskChanged || report.accounts != latest.readings.report.accounts {
                 if let fresh = latest.replacingLimits(report, accounts: AccountStore.shared.accounts, now: now),
                    !DashboardStore.shared.readError {
                     update(fresh, book: DashboardStore.shared.book)
@@ -176,7 +183,7 @@ final class OrcaGuardCenter: ObservableObject {
         starts.removeAll()
         for vendor in OrcaPreflight.services {
             guard let advice = fresh.advice(vendor: vendor, book: book, minutes: 90, fable: false,
-                                            now: now, session: session) else { continue }
+                                            now: now, session: session, reserved: Set(risks.compactMap { $0.backup?.id.short })) else { continue }
             starts[vendor] = .start(advice, checked: fresh.checked, now: now, minutes: 90)
         }
         render()
@@ -184,7 +191,11 @@ final class OrcaGuardCenter: ObservableObject {
 
     private func render() {
         let now = Date()
-        let valid = risks.filter { $0.expires > now }
+        let valid = risks.filter { $0.expires > now }.map { value in
+            var risk = value
+            if let backup = risk.backup, backup.expires <= now { risk.backup = nil }
+            return risk
+        }
         if valid != risks { risks = valid }
         starts = starts.filter { $0.value.until > now.timeIntervalSince1970 * 1000 }
         if let latest, now.timeIntervalSince(latest.checked) >= WorkForecast.maxAge { self.latest = nil }
@@ -203,7 +214,7 @@ final class OrcaGuardCenter: ObservableObject {
         if next != summary { summary = next }
         expiry?.cancel()
         let selectionEnd = latest.map { ($0.checked.timeIntervalSince1970 + WorkForecast.maxAge) * 1000 }
-        let deadlines = [next?.until, selectionEnd].compactMap { $0 } + valid.map { $0.expires.timeIntervalSince1970 * 1000 }
+        let deadlines = [next?.until, selectionEnd].compactMap { $0 } + valid.map { ($0.backup?.expires ?? $0.expires).timeIntervalSince1970 * 1000 }
         if let end = deadlines.min() {
             let delay = max(0.05, end / 1000 - now.timeIntervalSince1970)
             expiry = Task { [weak self] in

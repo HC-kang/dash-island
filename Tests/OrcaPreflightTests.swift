@@ -44,6 +44,39 @@ enum OrcaPreflightSuite {
             try assertEqual(result?.replay?.remaining, 14)
             try assertTrue(local.advice(vendor: "claude", book: book, minutes: 180, fable: false, now: now)?.replay == nil)
         }
+        failures += check("Parallel work requires a verified active login and an idle matched peer; it never reserves or changes the primary pick") {
+            var x = report
+            for i in x.accounts.indices { x.accounts[i].uniqueLogin = true }
+            x.accounts[1].lastIncreaseAt = nil
+            func checkPair(_ seconds: Double) throws {
+                let reply = advice(x, book, both, 20, false, seconds)
+                try assertEqual(reply?.pick?.id, anchor.id)
+                try assertEqual(reply?.parallel?.id, seconds < 180 ? other.id : nil)
+                try assertTrue(reply?.alternative == nil)
+            }
+            try assertTrue(advice(x, book, both)?.parallel == nil)
+            x.accounts[0].verifiedCallAt = now
+            for seconds: Double in [1,30,180] { try checkPair(seconds) }
+            let linked = OrcaPreflight(readings: .init(report: x, history: history),
+                                       links: ["claude": .init(selected: anchor.dashboardID, available: both)], checked: now)
+            try assertTrue(linked.advice(vendor: "claude", book: book, minutes: 20, fable: false,
+                                         now: now, reserved: [other.id])?.parallel == nil)
+            let brief = OrcaBrief.start(advice(x, book, both)!, checked: now, now: now, minutes: 20)
+            try assertTrue(brief.tooltip.contains(other.label))
+            try assertEqual(brief.until, now.addingTimeInterval(180).timeIntervalSince1970 * 1000)
+            try assertTrue(advice(x, book, both, 20, true)?.parallel == nil)
+            try assertTrue(advice(x, book, [anchor.dashboardID])?.parallel == nil)
+            try assertTrue(advice(x, DashboardBook(), both)?.parallel == nil)
+            try assertTrue(advice(x, book, both, 90)?.parallel == nil)
+            x.accounts[1].verifiedCallAt = now
+            try assertTrue(advice(x, book, both)?.parallel == nil)
+            x.accounts[1].verifiedCallAt = nil
+            x.accounts[1].uniqueLogin = false
+            try assertTrue(advice(x, book, both)?.parallel == nil)
+            x.accounts[1].uniqueLogin = true
+            x.accounts[1].stale = true
+            try assertTrue(advice(x, book, both)?.parallel == nil)
+        }
         failures += check("Orca display bounds include UTF-16 and reject control characters") {
             let value = OrcaBrief.clipped("A\nB" + String(repeating: "🎻", count: 50), 64)
             try assertTrue(value.hasPrefix("AB") && value.utf16.count <= 64)

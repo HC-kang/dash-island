@@ -16,6 +16,20 @@ final class AlertCenter {
     private var memory: [String: AlertMemory]
     private var cancellable: AnyCancellable?
     private var authorized: Bool?
+    private var routes = [String: PlanningSignal]()
+
+    func destination(for request: String, source: AccountID) -> AccountID {
+        let store = DashboardStore.shared
+        store.reload()
+        guard let signal = routes.removeValue(forKey: request),
+              signal.source == source, !store.readError, let issued = signal.issued,
+              [source,signal.target].allSatisfy({ id in
+                  guard let account = AccountStore.shared.accounts.first(where: { $0.id == id }) else { return false }
+                  return (account.lastAuthenticatedAt ?? account.createdAt) <= issued
+              }) else { return source }
+        return signal.destination(in: UsageOrchestrator.shared.widgets, book: store.book, now: Date()) ?? source
+    }
+
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -40,7 +54,8 @@ final class AlertCenter {
     func evaluate(_ widgets: [WidgetViewModel]) {
         var recovered = Set<AccountID>()
         let originalMemory = memory
-        var alerts: [(AccountID, UsageAlert)] = []
+        var alerts: [(AccountID, UsageAlert, PlanningSignal?)] = []
+        routes = routes.filter { ($0.value.out ?? .distantPast) > Date() }
         var live = Set<String>()
         for w in widgets where !w.isAwaitingFirstSample {
             let service = VendorRegistry.adapter(for: w.vendorID)?.displayName ?? "Dash Island"
@@ -52,7 +67,7 @@ final class AlertCenter {
             let (signIn, signInMemory) = AlertEngine.signIn(account: service, needsSignIn: w.needsReauth,
                                                             memory: memory[authKey])
             memory[authKey] = signInMemory
-            if let signIn { alerts.append((w.id, signIn)) }
+            if let signIn { alerts.append((w.id, signIn, nil)) }
 
             guard let s = w.usageSnapshot, s.error == nil else { continue }
             let stale = w.readingIssue(at: Date()) != nil
@@ -65,7 +80,7 @@ final class AlertCenter {
                                                       memory: memory[key])
                 if case .recovered = alert, s.ownWindows.contains(window) { recovered.insert(w.id) }
                 memory[key] = next
-                if let alert { alerts.append((w.id, alert)) }
+                if let alert { alerts.append((w.id, alert, nil)) }
             }
         }
         // Removed accounts and vanished windows drop out, so the memory stays bounded.
@@ -89,18 +104,18 @@ final class AlertCenter {
                 guard let target = widgets.first(where: { $0.id == signal.target }) else { continue }
                 if signal.kind == .recovered && prefs.alertNotifications { continue }
                 let service = VendorRegistry.adapter(for: target.vendorID)?.displayName ?? "Dash Island"
-                alerts.append((target.id, .planning(service: service, message: signal.kind.message)))
+                alerts.append((signal.source ?? target.id, .planning(service: service, message: signal.message(at: now)), signal))
                 sent[signal.key] = signal.until
             }
             if before != sent { defaults.set(sent, forKey: Self.sentKey) }
         }
         guard !alerts.isEmpty else { return }
         // Labels can be e-mail addresses: log the kind and the short id only.
-        for (id, alert) in alerts { Log.poll.info("alert kind=\(alert.kind) account=\(id.short)") }
+        for (id, alert, _) in alerts { Log.poll.info("alert kind=\(alert.kind) account=\(id.short)") }
         deliver(alerts)
     }
 
-    private func deliver(_ alerts: [(AccountID, UsageAlert)]) {
+    private func deliver(_ alerts: [(AccountID, UsageAlert, PlanningSignal?)]) {
         let center = UNUserNotificationCenter.current()
         Task { @MainActor in
             if authorized == nil {
@@ -108,15 +123,22 @@ final class AlertCenter {
                 Log.app.info("notifications authorized=\(authorized ?? false)")
             }
             guard authorized == true else { return }
-            for (id, alert) in alerts {
+            for (id, alert, signal) in alerts {
+                let requestID = UUID().uuidString
+                if let signal, let out = signal.out {
+                    guard out > Date() else { continue }
+                    routes[requestID] = signal
+                }
                 let content = UNMutableNotificationContent()
                 content.userInfo = ["account": id.uuidString]
+                if signal?.source != nil { content.userInfo["risk"] = true }
                 content.title = alert.title
                 content.body = alert.body
                 if case .crossed(_, _, _, true) = alert { content.sound = .default }
                 if case .signIn = alert { content.sound = .default }
-                let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+                let request = UNNotificationRequest(identifier: requestID, content: content, trigger: nil)
                 do { try await center.add(request) } catch {
+                    routes[requestID] = nil
                     Log.app.warn("notification failed error=\(error.localizedDescription)")
                 }
             }

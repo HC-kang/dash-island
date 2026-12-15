@@ -22,13 +22,15 @@ final class QuotaHistoryStore: ObservableObject {
     }
 
     /// Only persist unambiguous measured windows, never cached or placeholder values.
-    func record(accountID: AccountID, snapshot: UsageSnapshot, at: Date) {
+    func record(accountID: AccountID, snapshot: UsageSnapshot, at: Date, vendor: String? = nil, unique: Bool = false) {
         var h = history(for: accountID)
         let windows = snapshot.allWindows.filter(\.isReported)
+        let scope = ForecastAudit.scope(snapshot, vendor: vendor, unique: unique)
         for window in windows.prefix(6) where window.cached != true && window.accessBlocked != true &&
             windows.filter({ $0.displayLabel == window.displayLabel }).count == 1 {
             h.record(window: window.displayLabel, used: window.usedFraction, at: at, resetAt: window.resetAt,
-                     basis: .init(tier: StatusExport.Account.tier(snapshot.plan), limit: window.limitTokens))
+                     basis: .init(tier: StatusExport.Account.tier(snapshot.plan), limit: window.limitTokens),
+                     scope: scope[window.displayLabel], vendor: vendor)
         }
         h.samples = h.samples.mapValues { $0.filter { $0.at >= at.addingTimeInterval(-QuotaHistory.retention) } }
             .filter { !$0.value.isEmpty }

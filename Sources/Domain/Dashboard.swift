@@ -11,6 +11,10 @@ enum DialActivity: Equatable {
         return .quiet
     }
 
+    static func quietPeer(verified: Date?, call: Date?, increase: Date?, at now: Date) -> Bool {
+        [verified, call, increase].compactMap { $0 }.allSatisfy { now.timeIntervalSince($0) >= 180 }
+    }
+
     var label: String? {
         switch self {
         case .quiet: return nil
