@@ -2,6 +2,7 @@ import SwiftUI
 
 enum DashboardDestination: Equatable, Codable, Sendable {
     case overview
+    case allocation
     case orca
     case account(String, UUID)
     case settings

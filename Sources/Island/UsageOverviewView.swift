@@ -113,6 +113,9 @@ struct UsageOverviewView: View {
     @State private var minutes = 90
     @State private var session = DashboardSession()
     @State private var groupMode = false
+    @State private var groupPage = GroupUsageView.Page.activity
+    @State private var excluded = Set<String>()
+    @State private var preferFable = Set<String>()
     @State private var chartRange: ChartRange = .week
     @State private var activityJump: ActivityJump?
     @State private var matchedAccounts: [String: Account] = [:]
@@ -175,6 +178,13 @@ struct UsageOverviewView: View {
         showHelp = false
         switch destination {
         case .overview: break
+        case .allocation:
+            if example { switchSource(false) }
+            query = ""
+            service = ""
+            groupPage = .allocation
+            groupMode = true
+            reload += 1
         case .orca:
             if example { switchSource(false) }
             orcaOpen = true
@@ -198,6 +208,10 @@ struct UsageOverviewView: View {
     }
 
     private func switchSource(_ demo: Bool) {
+        if example != demo {
+            excluded.removeAll()
+            preferFable.removeAll()
+        }
         example = demo
         query = ""; selected = nil; service = ""; choice = ""
         undoMove = nil; dragKey = UUID().uuidString
@@ -217,8 +231,10 @@ struct UsageOverviewView: View {
                 if groupMode, !rows.isEmpty, let export {
                     GroupUsageView(rows: rows, book: book, focus: focus, filtered: !query.isEmpty, service: service,
                                    now: now, generated: export.generatedAt, example: example, reload: reload,
-                                   accounts: matchedAccounts, history: history, live: session.readings,
-                                   minutes: $minutes, range: $chartRange, jump: $activityJump) { selected = $0; groupMode = false }
+                                   accounts: matchedAccounts, history: history, session: session,
+                                   groupsAvailable: example || !store.readError, refreshing: refreshing, refresh: refreshVisible,
+                                   minutes: $minutes, range: $chartRange, jump: $activityJump,
+                                   page: $groupPage, excluded: $excluded, preferFable: $preferFable) { selected = $0; groupMode = false }
                 } else if let row = active, let export {
                     DashboardPlanView(row: row, export: export, book: book, now: now, choice: $choice,
                                       minutes: $minutes, history: history, session: session, example: example, select: {

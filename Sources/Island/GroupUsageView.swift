@@ -14,11 +14,13 @@ struct GroupUsageView: View {
     let reload: Int
     let accounts: [String: Account]
     let history: [String: QuotaHistory]
-    let live: [String: [String: [QuotaHistory.Sample]]]
+    let session: DashboardSession
+    let groupsAvailable: Bool
+    let refreshing: Bool
+    let refresh: () -> Void
     @Binding var minutes: Int
     @Binding var range: ChartRange
     @Binding var jump: ActivityJump?
-    let select: (String) -> Void
 
     private struct Request: Equatable, Sendable {
         let members: [String: String]
@@ -30,7 +32,12 @@ struct GroupUsageView: View {
 
     @State private var result: (Request, ActivityInsights)?
     @Environment(\.dashboardVisible) private var visible
-    @State private var replay = false
+    enum Page { case activity, replay, allocation }
+    @Binding var page: Page
+    @Binding var excluded: Set<String>
+    @Binding var preferFable: Set<String>
+    let select: (String) -> Void
+    private var planning: Bool { page != .activity }
     @State private var money = false
     @State private var interval: Int?
     @ObservedObject private var rates = ExchangeRateStore.shared
@@ -47,17 +54,42 @@ struct GroupUsageView: View {
         let data = snapshot?.data
         // A selection made through accessibility can arrive while obscured.
         // Resolve it once from disk. Only repeat while the window is visible.
-        let read = !replay && interval == nil && (visible || data == nil)
+        let read = !planning && interval == nil && (visible || data == nil)
         return HStack(spacing: 0) {
             DashboardScroll(surface: theme.base.sidebar) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
-                        Text("Account trends").font(.system(size: 16, weight: .semibold))
+                        Text(page == .allocation ? "Available pool" : "Account trends").font(.system(size: 16, weight: .semibold))
                         Spacer()
-                        Text((replay ? ChartRange.week : range).label).foregroundStyle(DeskColor.muted)
+                        if page == .allocation {
+                            Button("Include all") { excluded.removeAll() }.buttonStyle(.plain)
+                                .foregroundStyle(excluded.isEmpty ? DeskColor.muted : theme.accent.ink)
+                                .disabled(excluded.isEmpty)
+                        } else {
+                            Text((planning ? ChartRange.week : range).label).foregroundStyle(DeskColor.muted)
+                        }
                     }.padding(.bottom, 8)
-                    ForEach(replay ? rows : ranked(data)) { row in
-                        member(row, activity: data?.accounts[row.dashboardID], loading: data == nil)
+                    ForEach(planning ? rows : ranked(data)) { row in
+                        if page == .allocation {
+                            let skipped = excluded.contains(row.dashboardID)
+                            HStack(spacing: 10) {
+                                Button {
+                                    if skipped { excluded.remove(row.dashboardID) }
+                                    else { excluded.insert(row.dashboardID) }
+                                } label: {
+                                    Image(systemName: skipped ? "circle" : "checkmark.circle.fill")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(skipped ? DeskColor.muted : theme.accent.ink)
+                                        .frame(width: 22, height: 36).contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                    .help(skipped ? "Include in allocation" : "Leave out of allocation")
+                                    .accessibilityLabel(Text(row.label))
+                                    .accessibilityValue(skipped ? Text("Excluded") : Text("Included"))
+                                member(row, activity: nil, loading: false).opacity(skipped ? 0.48 : 1)
+                            }
+                        } else {
+                            member(row, activity: data?.accounts[row.dashboardID], loading: data == nil)
+                        }
                     }
                 }.padding(18)
             }.frame(width: 302).background(theme.base.sidebar)
@@ -65,11 +97,19 @@ struct GroupUsageView: View {
             DashboardScroll(surface: theme.base.paper) {
                 VStack(alignment: .leading, spacing: 16) {
                     header(data)
-                    Picker("Group view", selection: $replay) {
-                        Text("Usage trend").tag(false)
-                        Text("Work replay").tag(true)
+                    Picker("Group view", selection: $page) {
+                        Text("Usage trend").tag(Page.activity)
+                        Text("Work replay").tag(Page.replay)
+                        Text("Task allocation").tag(Page.allocation)
                     }.labelsHidden().pickerStyle(.segmented).fixedSize()
-                    if replay {
+                    if page == .allocation && !groupsAvailable {
+                        Label("Cannot read groups", systemImage: "exclamationmark.circle")
+                            .foregroundStyle(IslandColor.warning)
+                    } else if page == .allocation {
+                        TaskAllocationView(rows: rows, book: book, now: now, generated: generated, minutes: minutes,
+                                           history: history, session: session, accounts: accounts, excluded: excluded,
+                                           example: example, refreshing: refreshing, refresh: refresh, preferFable: $preferFable, select: select)
+                    } else if page == .replay {
                         QuotaReplayView(rows: rows, book: book, now: now, generated: generated, example: example,
                                         history: history, minutes: $minutes, select: select)
                     } else if let data, let snapshot {
@@ -128,14 +168,18 @@ struct GroupUsageView: View {
                 HStack(spacing: 6) {
                     if filtered { Text("Search results").foregroundStyle(IslandColor.warning) }
                     if !service.isEmpty { Text(UsageOverview.name(service)) }
-                    if let data, !replay {
+                    if let data, !planning {
                         Text("Accounts with calls")
                         Text("\(data.reporting)/\(rows.count)").monospacedDigit()
                     }
                 }.font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
-            if replay { Text("Last 7 days").foregroundStyle(DeskColor.muted) }
+            if page == .allocation {
+                Picker("Task length", selection: $minutes) {
+                    ForEach(WorkForecast.durations, id: \.self) { Text("\($0) min").tag($0) }
+                }.labelsHidden().pickerStyle(.segmented).frame(width: 202)
+            } else if planning { Text("Last 7 days").foregroundStyle(DeskColor.muted) }
             else { ChartRangePicker(range: $range) }
         }
     }
@@ -232,7 +276,7 @@ struct GroupUsageView: View {
                         quotaLine(row, w).frame(height: 22)
                     }.font(.caption).monospacedDigit()
                 }
-                if !replay, let bin = activity?.total, bin.hasData {
+                if !planning, let bin = activity?.total, bin.hasData {
                     HStack {
                         Text(ActivityFormat.tokens(bin.tokens) + " " + String(localized: "Tokens"))
                         Spacer()
@@ -240,9 +284,9 @@ struct GroupUsageView: View {
                         if bin.unpriced { Image(systemName: "exclamationmark.circle").foregroundStyle(IslandColor.warning) }
                     }.font(.system(size: 12, weight: .medium)).monospacedDigit()
                 }
-                if !replay, let notice = activity?.notice {
+                if !planning, let notice = activity?.notice {
                     Text(notice).font(.caption).foregroundStyle(IslandColor.warning)
-                } else if !replay && !loading && activity?.total.hasData != true {
+                } else if !planning && !loading && activity?.total.hasData != true {
                     Text(activity == nil ? "Waiting for verified account activity" : "No captured calls in this period")
                         .font(.caption).foregroundStyle(DeskColor.muted)
                 }
@@ -254,8 +298,8 @@ struct GroupUsageView: View {
         let id = row.dashboardID, label = window.label
         let color = VendorLogoView.markTint(for: row.vendor)
         let plot = DashboardHistory(example ? DashboardHistory.example(window, now: now) : history[id]?.samples[label] ?? [],
-                                    live: example ? DashboardTrend.example(window, now: now) : live[id]?[label] ?? [],
-                                    window: window, latest: example ? now : row.lastSuccessAt, now: now, range: replay ? .week : range)
+                                    live: example ? DashboardTrend.example(window, now: now) : session.readings[id]?[label] ?? [],
+                                    window: window, latest: example ? now : row.lastSuccessAt, now: now, range: planning ? .week : range)
         return DashboardCanvas { ctx, size in
             func point(_ s: QuotaHistory.Sample) -> CGPoint {
                 CGPoint(x: 2 + (size.width - 4) * s.at.timeIntervalSince(plot.start) / plot.range.seconds,

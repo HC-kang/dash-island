@@ -1061,7 +1061,7 @@ final class UsageOrchestrator: ObservableObject {
             projectionIdentity[id] = key
             next[id] = signals[id]
         }
-        if next != recentCalls {
+        if next != recentCalls || cached != projectionIdentity {
             recentCalls = next
             rebuildWidgets()
         }
@@ -1077,6 +1077,7 @@ final class UsageOrchestrator: ObservableObject {
         guard !targets.isEmpty else { return }
 
         let now = Date()
+        var resolvedLogin = false
         var queries: [(id: AccountID, provider: VendorID, identity: String, learnFrom: Date?, anchorAt: Date)] = []
         for account in targets {
             guard let projection = projectionByAccount[account.id] else { continue }
@@ -1088,6 +1089,7 @@ final class UsageOrchestrator: ObservableObject {
                 home: CredentialStore.directoryURL(for: account.credentialRef)
             ) {
                 projectionIdentity[account.id] = resolved
+                resolvedLogin = true
                 identity = resolved
             } else {
                 continue
@@ -1125,7 +1127,7 @@ final class UsageOrchestrator: ObservableObject {
             return out
         }.value
 
-        var changed = false
+        var changed = resolvedLogin
         for (id, read) in reads {
             guard var projection = projectionByAccount[id] else { continue }
             let before = projection.projected
@@ -1323,9 +1325,12 @@ final class UsageOrchestrator: ObservableObject {
             identityMismatch: err == .parse(CodexAppServer.mismatch)
         )
         widget.recentCallAt = captured?.lastCall
-        if let captured, let key = projectionIdentity[account.id],
-           !projectionIdentity.contains(where: { $0.key != account.id && $0.value == key }) {
-            widget.verifiedCallAt = captured.lastCall
+        // Export only the verdict. A second registration of the same login
+        // must not become a second work slot in a group.
+        if let key = projectionIdentity[account.id] {
+            let unique = !projectionIdentity.contains { $0.key != account.id && $0.value == key }
+            widget.uniqueLogin = unique
+            if unique { widget.verifiedCallAt = captured?.lastCall }
         }
         if !awaiting, !generations.isHeld(account.id), !widget.identityMismatch, !widget.needsReauth {
             widget.lastIncreaseAt = burnByAccount[account.id]?.lastIncreaseAt

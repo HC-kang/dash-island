@@ -286,6 +286,11 @@ struct PreviewCheck {
         let replay = QuotaReplayView(rows: examples.accounts, book: .demo(examples), now: now, generated: now,
                                      example: true, history: [:], minutes: .constant(90), select: { _ in })
         try capture(replay.padding(16).frame(width: 512), "replay", width: 512, height: 650)
+        let allocation = TaskAllocationView(rows: examples.accounts, book: .demo(examples), now: now,
+                                            generated: now, minutes: 20, history: [:], session: .init(),
+                                            accounts: [:], excluded: [], example: true, refreshing: false,
+                                            refresh: {}, preferFable: .constant([]), select: { _ in })
+        try capture(allocation.padding(16).frame(width: 512), "allocation", width: 512, height: 760)
         let owner = examples.accounts[0]
         // A picker transition must use new units for both the amount and the winning interval.
         var bursts = [LocalUsageEvent]()

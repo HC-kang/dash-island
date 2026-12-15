@@ -10,6 +10,7 @@ final class DashboardStore: ObservableObject {
     @Published var focus: UUID?
     @Published private(set) var readError = false
     private let url: URL
+    private var hadFile = false
 
     init(url: URL) {
         self.url = url
@@ -17,7 +18,11 @@ final class DashboardStore: ObservableObject {
     }
 
     func reload() {
-        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            if hadFile && !readError { readError = true }
+            return
+        }
+        hadFile = true
         do {
             let value = try JSONDecoder().decode(DashboardBook.self, from: Data(contentsOf: url))
             guard Set(value.folders.map(\.id)).count == value.folders.count else { throw CocoaError(.fileReadCorruptFile) }
@@ -36,6 +41,7 @@ final class DashboardStore: ObservableObject {
         let data = try JSONEncoder().encode(draft)
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        hadFile = true
         book = draft
         if let focus, !draft.folders.contains(where: { $0.id == focus }) { self.focus = nil }
     }

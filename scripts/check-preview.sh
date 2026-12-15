@@ -22,6 +22,7 @@ for locale in ko en; do
     cp "$d/insight.png" "$1/insight-$locale.png"
     cp "$d/group-usage.png" "$1/group-usage-$locale.png"
     cp "$d/group-narrow.png" "$1/group-narrow-$locale.png"
+    cp "$d/allocation.png" "$1/allocation-$locale.png"
     cp "$d/replay.png" "$1/replay-$locale.png"
     cp "$d/drilldown.png" "$1/drilldown-$locale.png"
     cp "$d/weekly.png" "$1/weekly-$locale.png"

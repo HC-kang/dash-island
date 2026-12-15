@@ -30,6 +30,7 @@ struct StatusExport: Codable, Equatable, Sendable {
         var claudeWeeklyOnly: Bool? = nil
         var codexWeeklyOnly: Bool? = nil
         var accessDenied: Bool? = nil
+        var uniqueLogin: Bool? = nil
     }
 
     var version = 1
@@ -67,7 +68,8 @@ struct StatusExport: Codable, Equatable, Sendable {
                 lastIncreaseAt: snapshot == nil ? nil : w.lastIncreaseAt,
                 claudeWeeklyOnly: w.vendorID == "claude" ? snapshot?.claudeWeeklyOnly : nil,
                 codexWeeklyOnly: w.vendorID == "codex" ? snapshot?.codexWeeklyOnly : nil,
-                accessDenied: snapshot?.ordinaryUsageAllowed == false ? true : nil
+                accessDenied: snapshot?.ordinaryUsageAllowed == false ? true : nil,
+                uniqueLogin: w.uniqueLogin
             )
         })
     }

@@ -55,6 +55,7 @@ struct NotchBandChrome: View {
 
             Menu {
                 Button("Dash Island / Dashboard") { UsageOverviewWindow.open() }
+                Button("Task allocation") { UsageOverviewWindow.open(.allocation) }
                 Button("Orca preflight") { UsageOverviewWindow.open(.orca) }
                 Divider()
                 Picker("Group", selection: $dashboard.focus) {

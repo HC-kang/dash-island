@@ -24,7 +24,7 @@ struct DashboardReadings: Sendable {
         }
     }
 
-    static func load(root: URL) -> Self? {
+    static func load(root: URL, verifying key: String? = nil) -> Self? {
         func bytes(_ relative: String) -> Data? {
             let file = root.appendingPathComponent(relative)
             guard file.resolvingSymlinksInPath().standardizedFileURL.path ==
@@ -40,6 +40,7 @@ struct DashboardReadings: Sendable {
         guard let list = bytes("accounts.json"), let accounts = try? decoder.decode([Account].self, from: list)
         else { return result }
         for (i, row) in source.accounts.enumerated() {
+            if let key, key != row.dashboardID { continue }
             let matches = accounts.filter { $0.id.short == row.id }
             guard matches.count == 1, let account = matches.first, row.vendor == account.vendorID,
                   row.label == account.label, let date = row.lastSuccessAt,
@@ -48,7 +49,7 @@ struct DashboardReadings: Sendable {
                   !row.windows.isEmpty else { continue }
             result.accounts[row.dashboardID] = account
             // A status/cache race must not hide the long-term measurements.
-            if let records = bytes("quota-history/" + account.id.uuidString + ".json"),
+            if key == nil, let records = bytes("quota-history/" + account.id.uuidString + ".json"),
                let log = try? JSONDecoder().decode(QuotaHistory.self, from: records) {
                 var history = QuotaHistory()
                 let since = max(account.lastAuthenticatedAt ?? account.createdAt, date.addingTimeInterval(-QuotaHistory.retention))
