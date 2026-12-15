@@ -558,7 +558,7 @@ struct UsageOverviewView: View {
         } catch { saveError = true }
     }
 
-    private func groupButton(_ folder: DashboardBook.Folder?) -> some View {
+    private func groupButton(_ folder: DashboardBook.Folder?, compact: Bool) -> some View {
         let id = folder?.id
         let chosen = focus == id
         let hot = folder != nil && target == id
@@ -578,7 +578,7 @@ struct UsageOverviewView: View {
                 }
                 Text(folder?.name ?? String(localized: "All groups")).fontWeight(.medium).lineLimit(1)
             }.foregroundStyle(chosen || hot ? .white : DeskColor.muted)
-                .padding(.horizontal, 11).frame(height: 29)
+                .padding(.horizontal, compact ? 7 : 11).frame(height: 29)
                 .background(color.opacity(hot ? 0.32 : chosen ? 0.13 : 0.035), in: Capsule())
                 .overlay(Capsule().strokeBorder(color.opacity(hot ? 1 : chosen ? 0.26 : 0.07)))
                 .contentShape(Capsule())
@@ -596,10 +596,10 @@ struct UsageOverviewView: View {
         HStack(spacing: compact ? 10 : 14) {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 7) {
-                    groupButton(nil)
-                    ForEach(book.folders) { folder in groupButton(folder) }
+                    groupButton(nil, compact: compact)
+                    ForEach(book.folders) { folder in groupButton(folder, compact: compact) }
                 }
-            }.frame(maxWidth: compact ? 250 : 289)
+            }.frame(maxWidth: compact ? 274 : 289)
             Picker("Dashboard view", selection: $page) {
                 Text("Account").tag(Page.account)
                 Text("Group usage").tag(Page.activity)
