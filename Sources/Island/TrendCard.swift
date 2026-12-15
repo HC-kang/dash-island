@@ -11,7 +11,7 @@ struct TrendCard: View {
     let state: DashboardPlan.State
     let blockers: String
     @Binding var range: ChartRange
-    @Binding var minutes: Int
+    let minutes: Int
 
     private var now: Date { history.now }
     private var pace: DashboardPace {
@@ -44,52 +44,40 @@ struct TrendCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack {
                 Text(WorkForecast.windowName(window.label)).foregroundStyle(tint).lineLimit(1)
                 Text("Usage trend").lineLimit(1)
                 Spacer()
                 ChartRangePicker(range: $range)
             }.font(.system(size: 14, weight: .semibold))
-            HStack(spacing: 12) {
-                metric("Remaining", "\(100 - window.usedPercent)%", tint)
-                metric("Recent pace", pace.rate.map { points($0) + " %p/h" } ?? "—")
-                metric(weeklyOnly ? "Weekly depletion" : "Estimated depletion", eta, pace.exhausts != nil || state == .full ? IslandColor.warning : .white)
+            if pace.rate != nil && state != .full {
+                HStack(spacing: 12) {
+                    metric(remaining ? "Used" : "Remaining", "\(remaining ? window.usedPercent : 100 - window.usedPercent)%", tint)
+                    metric("Recent pace", pace.rate.map { points($0) + " %p/h" } ?? "—")
+                    metric(weeklyOnly ? "Weekly depletion" : "Estimated depletion", eta, pace.exhausts != nil ? IslandColor.warning : .white)
+                }
             }
             if history.samples.isEmpty {
                 Text("No measurements in this range").foregroundStyle(DeskColor.muted).frame(height: 72)
             } else {
                 HistoryPlot(history: history, tint: tint, remaining: remaining, projection: projection)
-                    .frame(height: 151)
+                    .frame(height: 130)
             }
             HStack(spacing: 8) {
-                Image(systemName: projection == nil ? "clock" : "waveform.path.ecg").foregroundStyle(tint)
+                Image(systemName: state == .full ? "exclamationmark.circle.fill" : projection == nil ? "clock" : "waveform.path.ecg").foregroundStyle(state == .full ? IslandColor.warning : tint)
                 Text(message).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 0)
-                if projection != nil {
-                    ForEach(WorkForecast.durations, id: \.self) { n in
-                        Button { minutes = n } label: {
-                            Text("\(n) min").font(.system(size: 11, weight: .medium)).lineLimit(1)
-                                .padding(.horizontal, 7).frame(height: 22)
-                                .foregroundStyle(n == minutes ? tint : DeskColor.muted)
-                                .background(n == minutes ? tint.opacity(0.12) : .clear, in: Capsule())
-                        }.buttonStyle(.plain).fixedSize().accessibilityAddTraits(n == minutes ? .isSelected : [])
-                    }
+                if let budget = pace.budget, !weeklyOnly, state == .ready {
+                    Text(pace.daily ? "Daily budget" : "Hourly budget")
+                        .foregroundStyle(DeskColor.muted)
+                    Text(points(budget) + " %p").monospacedDigit().fixedSize()
                 }
-            }
+            }.font(.system(size: 12))
             if weeklyOnly {
                 Label("Weekly only. The 5-hour limit is unknown.", systemImage: "info.circle")
                     .font(.system(size: 11)).foregroundStyle(IslandColor.warning)
-            } else if let reset = window.resetAt, let budget = pace.budget {
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.clockwise")
-                    Text("Resets \(UsagePace.clock(reset, now: now))")
-                    Spacer()
-                    Text(pace.daily ? "Daily budget" : "Hourly budget")
-                    Text(points(budget) + " %p").foregroundStyle(.white)
-                }.font(.system(size: 12)).foregroundStyle(DeskColor.muted)
-            }
-            if projection != nil {
+            } else if projection != nil {
                 Text("Estimated from the last \(trend.span) min. Selected limit only.")
                     .font(.caption).foregroundStyle(DeskColor.muted)
             }

@@ -112,8 +112,8 @@ struct UsageOverviewView: View {
     @State private var remaining = false
     @State private var minutes = 90
     @State private var session = DashboardSession()
-    @State private var groupMode = false
-    @State private var groupPage = GroupUsageView.Page.activity
+    private enum Page { case account, activity, allocation }
+    @State private var page: Page
     @State private var excluded = Set<String>()
     @State private var preferFable = Set<String>()
     @State private var chartRange: ChartRange = .week
@@ -136,7 +136,7 @@ struct UsageOverviewView: View {
 
     init(fixture: StatusExport? = nil, initialService: String = "", showGroup: Bool = false, headerHeight: CGFloat = 52) {
         self.headerHeight = headerHeight
-        _groupMode = State(initialValue: showGroup)
+        _page = State(initialValue: showGroup ? .activity : .account)
         _service = State(initialValue: initialService)
         self.fixture = fixture
         let sample = fixture ?? UsageOverview.examples(at: Date())
@@ -182,8 +182,7 @@ struct UsageOverviewView: View {
             if example { switchSource(false) }
             query = ""
             service = ""
-            groupPage = .allocation
-            groupMode = true
+            page = .allocation
             reload += 1
         case .orca:
             if example { switchSource(false) }
@@ -193,7 +192,7 @@ struct UsageOverviewView: View {
             settings(.general)
         case let .account(vendor, id):
             switchSource(false)
-            groupMode = false
+            page = .account
             let key = vendor + "/" + id.short
             if let focus = store.focus, store.book.profiles[key]?.folder != focus {
                 store.focus = nil
@@ -223,20 +222,20 @@ struct UsageOverviewView: View {
         VStack(spacing: 0) {
             GeometryReader { proxy in toolbar(compact: proxy.size.width < 970) }.frame(height: headerHeight)
             GeometryReader { proxy in controls(compact: proxy.size.width < 980) }.frame(height: 43)
-            if !rows.isEmpty {
-                DashboardRail(rows: rows, book: book, anchor: groupMode ? nil : active, choice: choice, now: now, current: current, token: token, move: move) { selected = $0; groupMode = false }
+            if page == .account, !rows.isEmpty {
+                DashboardRail(rows: rows, book: book, anchor: active, choice: choice, now: now, current: current, token: token, move: move) { selected = $0; page = .account }
             }
             Rectangle().fill(DeskColor.rule).frame(height: 1)
             HStack(spacing: 0) {
-                if groupMode, !rows.isEmpty, let export {
+                if page != .account, !rows.isEmpty, let export {
                     GroupUsageView(rows: rows, book: book, focus: focus, filtered: !query.isEmpty, service: service,
                                    now: now, generated: export.generatedAt, example: example, reload: reload,
                                    accounts: matchedAccounts, history: history, session: session,
                                    groupsAvailable: example || !store.readError, refreshing: refreshing, refresh: refreshVisible,
                                    minutes: $minutes, range: $chartRange, jump: $activityJump,
-                                   page: $groupPage, excluded: $excluded, preferFable: $preferFable) { selected = $0; groupMode = false }
+                                   planning: page == .allocation, excluded: $excluded, preferFable: $preferFable) { selected = $0; page = .account }
                 } else if let row = active, let export {
-                    DashboardPlanView(row: row, export: export, book: book, now: now, choice: $choice,
+                    DashboardPlanView(row: row, export: export, book: book, now: now, choice: choice,
                                       minutes: $minutes, history: history, session: session, example: example, select: {
                         query = ""
                         selected = $0
@@ -322,7 +321,7 @@ struct UsageOverviewView: View {
                     DashboardSessionHost.shared.select(nil)
                     #endif
                 }
-                query = ""; service = row.vendor; selected = row.id; groupMode = false; choice = ""
+                query = ""; service = row.vendor; selected = row.id; page = .account; choice = ""
                 reload += 1
             }
             .environment(\.islandTheme, preferences.islandTheme)
@@ -471,19 +470,17 @@ struct UsageOverviewView: View {
                     .accessibilityAddTraits(service == key ? .isSelected : [])
             }
             DashboardDragArea().frame(minWidth: 12, maxWidth: .infinity, maxHeight: .infinity)
-            HStack(spacing: 0) {
-                ForEach([false, true], id: \.self) { demo in
-                    Button { if example != demo { switchSource(demo) } } label: {
-                        Text(demo ? "Example" : "My accounts")
-                            .font(.system(size: 12, weight: .medium))
-                            .fixedSize().padding(.horizontal, compact ? 8 : 10)
-                            .frame(minWidth: compact ? 53 : 62, minHeight: 26).contentShape(Rectangle())
-                    }.buttonStyle(DashboardHeaderButton(selected: example == demo, radius: 6))
-                        .accessibilityAddTraits(example == demo ? .isSelected : [])
-                }
-            }.fixedSize().padding(2).background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 8))
-                .accessibilityElement(children: .contain).accessibilityLabel("Source")
-                .padding(.trailing, compact ? 2 : 6)
+            if example {
+                Button { switchSource(false) } label: {
+                    Label("Exit example", systemImage: "flask.fill")
+                        .foregroundStyle(.orange).padding(.horizontal, 6).frame(height: 30)
+                }.buttonStyle(DashboardHeaderButton())
+            } else {
+                Button { orcaOpen = true } label: {
+                    Label("Orca", systemImage: "checklist")
+                        .padding(.horizontal, 6).frame(height: 30).contentShape(Rectangle())
+                }.buttonStyle(DashboardHeaderButton()).help("Orca preflight").accessibilityLabel("Orca preflight")
+            }
             Button { settings(example ? .accounts : .general) } label: {
                 Image(systemName: "gearshape").frame(width: 30, height: 30).contentShape(Rectangle())
             }.help("Settings").accessibilityLabel("Settings").buttonStyle(DashboardHeaderButton())
@@ -497,9 +494,16 @@ struct UsageOverviewView: View {
                 }.frame(width: 30, height: 30).contentShape(Rectangle())
             }.help("Refresh limits for visible accounts").accessibilityLabel("Refresh limits for visible accounts")
                 .buttonStyle(DashboardHeaderButton()).keyboardShortcut("r").disabled(example || refreshing)
-            Button { showHelp.toggle() } label: {
-                Image(systemName: "questionmark.circle").frame(width: 30, height: 30).contentShape(Rectangle())
-            }.buttonStyle(DashboardHeaderButton(selected: showHelp)).help("About the readings")
+            Menu {
+                Button("Organize accounts") { settings(.accounts) }
+                if !example { Button("Codex Reset") { settings(.notifications) } }
+                Divider()
+                if !example { Button("Try example") { switchSource(true) } }
+                Button("About the readings") { showHelp = true }
+            } label: {
+                Image(systemName: "ellipsis.circle").frame(width: 30, height: 30)
+            }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .help("More").accessibilityLabel("More")
                 .popover(isPresented: $showHelp, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("About the readings").font(.headline)
@@ -540,7 +544,7 @@ struct UsageOverviewView: View {
                 DashboardSessionHost.shared.select(id)
                 #endif
             }
-            query = ""; service = ""; selected = nil; groupMode = true
+            query = ""; service = ""; selected = nil
         } label: {
             HStack(spacing: 6) {
                 if folder != nil {
@@ -569,19 +573,12 @@ struct UsageOverviewView: View {
                     groupButton(nil)
                     ForEach(book.folders) { folder in groupButton(folder) }
                 }
-            }.frame(maxWidth: 300)
-            Button { groupMode.toggle() } label: {
-                Label("Group usage", systemImage: "chart.bar.fill")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(groupMode ? preferences.rimAccent.ink : Color.white)
-                    .padding(.horizontal, 10).frame(height: 28)
-                    .background(groupMode ? preferences.rimAccent.color.opacity(0.13) : DeskColor.tile, in: Capsule())
-                    .contentShape(Capsule())
-            }.buttonStyle(.plain).fixedSize().accessibilityAddTraits(groupMode ? .isSelected : [])
-            Button { settings(.accounts) } label: {
-                if compact { Image(systemName: "square.grid.2x2").frame(width: 24, height: 26) }
-                else { Label("Organize accounts", systemImage: "square.grid.2x2") }
-            }.buttonStyle(.plain).help("Organize accounts").accessibilityLabel("Organize accounts")
+            }.frame(maxWidth: compact ? 250 : 289)
+            Picker("Dashboard view", selection: $page) {
+                Text("Account").tag(Page.account)
+                Text("Group usage").tag(Page.activity)
+                Text("Task allocation").tag(Page.allocation)
+            }.labelsHidden().pickerStyle(.segmented).fixedSize()
             if let undoMove, let movedBook, movedBook == book {
                 Button {
                     do {
@@ -590,17 +587,11 @@ struct UsageOverviewView: View {
                     } catch { saveError = true }
                 } label: { Image(systemName: "arrow.uturn.backward") }.help("Undo").buttonStyle(.plain)
             }
-            if !example && store.readError { Text("Cannot read groups").foregroundStyle(.orange) }
-            Spacer()
-            if !example {
-                Button { orcaOpen = true } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checklist")
-                        if !compact { Text("Orca") }
-                    }.frame(minWidth: 24, minHeight: 26).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("Orca preflight").accessibilityLabel("Orca preflight")
-                ResetFeedButton { settings(.notifications) }
-            } else { Label("Example data", systemImage: "flask").foregroundStyle(.orange) }
+            if !example && store.readError {
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    .help("Cannot read groups").accessibilityLabel("Cannot read groups")
+            }
+            Spacer(minLength: 0)
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass")
                 TextField("Search accounts", text: $query).textFieldStyle(.plain)
@@ -671,9 +662,7 @@ private struct AccountOverview: View {
                     HStack(spacing: 8) {
                         Text(UsageOverview.name(row.vendor)).foregroundStyle(tint)
                         Text(tier ?? String(localized: "Tier unknown")).lineLimit(1)
-                        if example {
-                            Text("Example data")
-                        } else if let last = row.lastSuccessAt {
+                        if !example, let last = row.lastSuccessAt {
                             Text("Last reading \(UsagePace.clock(last, now: now))")
                         }
                     }.font(.system(size: 12)).foregroundStyle(DeskColor.muted)
@@ -728,7 +717,7 @@ private struct AccountOverview: View {
         return TrendCard(window: window, history: measured, trend: trend, tint: tint,
                          remaining: remaining, fresh: fresh && (state == .ready || weeklyOnly), weeklyOnly: weeklyOnly, state: state,
                          blockers: blockers.map { WorkForecast.windowName($0.label) }.joined(separator: ", "),
-                         range: $range, minutes: $minutes)
+                         range: $range, minutes: minutes)
     }
 
     private func limitRow(_ window: StatusExport.Window, active: Bool) -> some View {

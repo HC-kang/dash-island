@@ -95,7 +95,7 @@ struct DashboardPlanView: View {
     let export: StatusExport
     let book: DashboardBook
     let now: Date
-    @Binding var choice: String
+    let choice: String
     @Binding var minutes: Int
     let history: [String: QuotaHistory]
     let session: DashboardSession
@@ -103,15 +103,6 @@ struct DashboardPlanView: View {
     let select: (String) -> Void
     let edit: () -> Void
     let tickets: () -> Void
-
-    private func count(_ plan: DashboardPlan, _ state: DashboardPlan.State, _ title: LocalizedStringKey, _ tint: Color) -> some View {
-        let n = plan.entries.filter { $0.state == state }.count
-        return VStack(spacing: 4) {
-            Text("\(n)").font(.system(size: 20, weight: .semibold, design: .rounded))
-                .foregroundStyle(n == 0 ? .white.opacity(0.4) : tint)
-            Text(title).font(.system(size: 11)).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.85)
-        }.frame(maxWidth: .infinity).padding(.vertical, 8).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 10))
-    }
 
     @ViewBuilder private func statusIcon(_ e: DashboardPlan.Entry) -> some View {
         if e.state == .full {
@@ -175,10 +166,6 @@ struct DashboardPlanView: View {
             .padding(10).background(theme.accent.color.opacity(0.065), in: RoundedRectangle(cornerRadius: 12))
     }
 
-    private var labels: [String] {
-        var seen = Set<String>()
-        return (row.windows.map(\.label) + [label]).filter { seen.insert($0).inserted }
-    }
     private var label: String { row.displayPeriod(choice) }
     private func date(_ value: Date) -> String {
         value.formatted(.dateTime.month(.abbreviated).day().locale(.ui)) + " " + UsagePace.clock(value, now: value)
@@ -191,9 +178,8 @@ struct DashboardPlanView: View {
                 HStack {
                     Text("Group plan").font(.system(size: 18, weight: .semibold))
                     Spacer()
-                    Picker("Limit", selection: Binding(get: { label }, set: { choice = $0 })) {
-                        ForEach(labels, id: \.self) { name in Text(WorkForecast.windowName(name)).tag(name) }
-                    }.labelsHidden().frame(maxWidth: 135)
+                    Text(WorkForecast.windowName(label)).font(.callout).foregroundStyle(DeskColor.muted)
+                        .lineLimit(1).truncationMode(.middle)
                 }
                 Text([book.folderName(row), UsageOverview.name(row.vendor)].joined(separator: " / "))
                     .fontWeight(.medium).foregroundStyle(VendorLogoView.markTint(for: row.vendor)).lineLimit(1)
@@ -213,16 +199,14 @@ struct DashboardPlanView: View {
                         }
                     }.frame(height: 5)
                 }
-                if book.profile(row).folder != nil {
-                    HStack(spacing: 8) {
-                        count(plan, .ready, "Available now", IslandColor.liveTeal)
-                        count(plan, .full, "Exhausted", IslandColor.critical)
-                        count(plan, .incomplete, "Unverified", IslandColor.warning)
-                    }
-                }
                 taskSummary(plan)
                 Divider()
-                Text("Account priority").font(.headline)
+                HStack {
+                    Text("Account priority").font(.headline)
+                    Spacer()
+                    let available = plan.entries.filter { $0.state == .ready }.count
+                    Text("\(available)/\(plan.entries.count) available").font(.caption).foregroundStyle(DeskColor.muted)
+                }
                 ForEach(plan.entries) { e in
                     Button { select(e.id) } label: {
                         HStack(alignment: .top, spacing: 9) {
@@ -237,15 +221,12 @@ struct DashboardPlanView: View {
                                         Text("× \(Int(capacity))").font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
-                                if e.state == .ready {
+                                if e.state == .ready && e.id != plan.recommendation?.id && e.fit != .unknown {
                                     fitLabel(e.fit)
                                 }
                                 if let deadline = e.deadline {
                                     Text(e.state == .full ? "Blocked until \(date(deadline))" : "Resets \(date(deadline))")
                                         .font(.caption).foregroundStyle(DeskColor.muted)
-                                    if let daily = e.dailyPoints(at: now) {
-                                        Text("Even pace: \(daily) points/day").font(.caption).foregroundStyle(.secondary)
-                                    }
                                 } else {
                                     if e.row.accessDenied == true {
                                         Text("Service blocked usage").foregroundStyle(IslandColor.warning)
@@ -262,40 +243,29 @@ struct DashboardPlanView: View {
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-                Divider()
-                HStack {
-                    Text("Reset passes").font(.headline)
-                    Spacer()
-                    Button(action: tickets) { Image(systemName: "ticket") }.buttonStyle(.plain).help("Edit reset passes")
-                }
-                if plan.tickets.isEmpty {
-                    Text(row.passes == nil ? "No pass information" : "No reported passes").foregroundStyle(.secondary)
-                }
-                ForEach(plan.tickets) { item in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            Text(item.pass.scope.title).fontWeight(.semibold)
-                            Text("× \(item.pass.count)").monospacedDigit()
-                            Spacer()
-                            if item.manual { Text("Manual").font(.caption).foregroundStyle(.secondary) }
-                        }
-                        Text([item.entry.row.label, item.pass.expiry.map { String(localized: "Expires \(date($0))") } ?? String(localized: "Expiry unknown")].joined(separator: " / "))
-                            .foregroundStyle(.secondary)
-                        Text(plan.advice(item)).foregroundStyle(IslandColor.warning)
-                    }.font(.system(size: 12))
+                if !plan.tickets.isEmpty {
+                    Divider()
+                    HStack {
+                        Text("Reset passes").font(.headline)
+                        Spacer()
+                        Button(action: tickets) { Image(systemName: "ticket") }.buttonStyle(.plain).help("Edit reset passes")
+                    }
+                    ForEach(plan.tickets) { item in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text(item.pass.scope.title).fontWeight(.semibold)
+                                Text("× \(item.pass.count)").monospacedDigit()
+                                Spacer()
+                                if item.manual { Text("Manual").font(.caption).foregroundStyle(.secondary) }
+                            }
+                            Text([item.entry.row.label, item.pass.expiry.map { String(localized: "Expires \(date($0))") } ?? String(localized: "Expiry unknown")].joined(separator: " / "))
+                                .foregroundStyle(.secondary)
+                            Text(plan.advice(item)).foregroundStyle(IslandColor.warning)
+                        }.font(.system(size: 12))
+                    }
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-}
-
-struct ResetFeedButton: View {
-    @ObservedObject private var feed = GlobalResetFeed.shared
-    let open: () -> Void
-    var body: some View {
-        Button(action: open) {
-            Label("Codex Reset", systemImage: feed.enabled ? "bell.fill" : "bell")
-        }.buttonStyle(.plain).foregroundStyle(feed.enabled ? IslandColor.liveTeal : .white.opacity(0.8))
     }
 }
 

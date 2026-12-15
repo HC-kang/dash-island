@@ -280,6 +280,7 @@
 "This account is already connected." = "이미 연결한 계정입니다.";
 "Check your limits before you start" = "작업 전에 한도를 확인하세요";
 "Review limits and reset times for each account." = "계정별 사용량과 한도 초기화 시각을 볼 수 있습니다.";
+"No calls recorded" = "호출 기록 없음";
 "Try example" = "예시 보기";
 "Example" = "예시";
 "Preview" = "미리보기";
@@ -656,7 +657,8 @@
 "%lld suggested" = "작업 %lld개 추천";
 "No supported picks yet" = "추천 보류";
 "Pace until %@" = "%@까지 가능 예상";
-"Quota only" = "잔량만 확인";
+"Too little history to suggest" = "사용 기록 부족";
+"%lld%% left if limits match" = "한도가 같다면 %lld%% 남음";
 "Reset %@" = "%@ 초기화";
 "Fable is full here. Keep other accounts free for Fable." = "Fable 한도를 다 쓴 계정입니다. 다른 계정은 Fable용으로 남겨 둡니다.";
 "Not enough history to predict task fit." = "작업을 마칠 수 있을지 예측할 기록이 부족합니다.";
@@ -673,3 +675,9 @@
 "Refresh limits" = "한도 다시 조회";
 "Prioritize Fable" = "Fable 우선";
 "Prioritize general tasks" = "일반 작업 우선";
+"Exit example" = "예시 닫기";
+"More" = "더 보기";
+"Dashboard view" = "대시보드 보기";
+"One task per account" = "계정당 작업 1개";
+"Antigravity changes HOME for the CLI session." = "Antigravity는 CLI 세션의 HOME 경로를 바꿉니다.";
+"Fable limit reached. General work is still available." = "Fable은 소진됐지만 일반 작업은 가능합니다.";

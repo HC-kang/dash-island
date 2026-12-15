@@ -8,6 +8,7 @@
 "This account is already connected." = "This account is already connected.";
 "Check your limits before you start" = "Check your limits before you start";
 "Review limits and reset times for each account." = "Review limits and reset times for each account.";
+"No calls recorded" = "No calls recorded";
 "Try example" = "Try example";
 "Example" = "Example";
 "Preview" = "Preview";
@@ -397,7 +398,8 @@
 "%lld suggested" = "%lld suggested";
 "No supported picks yet" = "No supported picks yet";
 "Pace until %@" = "Pace until %@";
-"Quota only" = "Quota only";
+"Too little history to suggest" = "Too little history to suggest";
+"%lld%% left if limits match" = "%lld%% left if limits match";
 "Reset %@" = "Reset %@";
 "Fable is full here. Keep other accounts free for Fable." = "Fable is full here. Keep other accounts free for Fable.";
 "Not enough history to predict task fit." = "Not enough history to predict task fit.";
@@ -414,3 +416,9 @@
 "Refresh limits" = "Refresh limits";
 "Prioritize Fable" = "Prioritize Fable";
 "Prioritize general tasks" = "Prioritize general tasks";
+"Exit example" = "Exit example";
+"More" = "More";
+"Dashboard view" = "Dashboard view";
+"One task per account" = "One task per account";
+"Antigravity changes HOME for the CLI session." = "Antigravity changes HOME for the CLI session.";
+"Fable limit reached. General work is still available." = "Fable limit reached. General work is still available.";

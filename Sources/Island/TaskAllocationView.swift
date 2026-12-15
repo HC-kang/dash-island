@@ -26,17 +26,11 @@ struct TaskAllocationView: View {
                                   history: history, matched: Set(accounts.keys), session: session, excluded: excluded, preferFable: preferFable, example: example)
         let end = now.addingTimeInterval(Double(minutes * 60))
         return VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                Image(systemName: "arrow.triangle.branch").font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(theme.accent.ink)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("If you start now").font(.system(size: 17, weight: .semibold)).foregroundStyle(.white)
-                    Text("Uncheck busy accounts to try a different plan.")
-                        .font(.caption).foregroundStyle(DeskColor.muted)
-                }
-                Spacer(minLength: 0)
+            HStack {
                 Text(UsagePace.clock(now, now: now) + " → " + UsagePace.clock(end, now: now))
                     .font(.system(size: 15, weight: .medium, design: .rounded)).monospacedDigit().foregroundStyle(.white)
+                Spacer()
+                Text("One task per account").font(.callout)
             }
             if let feedback {
                 Text(feedback).font(.callout).foregroundStyle(theme.accent.ink)
@@ -44,8 +38,6 @@ struct TaskAllocationView: View {
             ForEach(plan.sections) { section in
                 sectionView(section)
             }
-            Text("One task per account. A replay repeats the largest measured increase in the last 7 days per limit. It assumes unchanged limits and can be up to 15 min shorter.")
-            if !example { Text("Copy a command to start the account CLI in your terminal. Choose the model there. Antigravity also changes HOME for that session.") }
         }.font(.caption).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
         .task(id: copied) {
             guard copied != nil else { return }
@@ -79,7 +71,16 @@ struct TaskAllocationView: View {
                         .background(VendorLogoView.markTint(for: lane.vendor).opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                     Text(lane.fable ? "Fable" : UsageOverview.name(lane.vendor))
                         .font(.system(size: 12, weight: .medium)).frame(width: 75, alignment: .leading)
-                    if let pick = lane.pick {
+                    if let pick = lane.pick, pick.evidence == .limits {
+                        Button { select(pick.row.id) } label: {
+                            HStack {
+                                Text(pick.row.label).lineLimit(1).truncationMode(.middle)
+                                Spacer()
+                                Text("Too little history to suggest").font(.callout)
+                                Image(systemName: "chevron.right").font(.caption2)
+                            }.foregroundStyle(DeskColor.muted).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("View account in dashboard")
+                    } else if let pick = lane.pick {
                         account(pick)
                         if !example, accounts[pick.row.dashboardID] != nil { copyButton(pick) }
                     } else if let hold = lane.hold {
@@ -120,7 +121,7 @@ struct TaskAllocationView: View {
 
     private func account(_ pick: Pick) -> some View {
         let row = pick.row
-        let accent = pick.evidence == .limits ? DeskColor.muted : theme.accent.ink
+        let accent = theme.accent.ink
         return Button { select(row.id) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
@@ -133,11 +134,12 @@ struct TaskAllocationView: View {
                     }
                     Spacer(minLength: 2)
                     if let margin = pick.margin {
-                        Text("Replay / \(margin.remaining)% left").foregroundStyle(accent).fontWeight(.semibold)
+                        (margin.conditional
+                            ? Text("\(margin.remaining)% left if limits match")
+                            : Text("Replay / \(margin.remaining)% left"))
+                            .foregroundStyle(accent).fontWeight(.semibold)
                     } else if let until = pick.until {
                         Text("Pace until \(UsagePace.clock(until, now: now))").foregroundStyle(accent)
-                    } else {
-                        Text("Quota only").foregroundStyle(IslandColor.warning)
                     }
                 }.lineLimit(1).minimumScaleFactor(0.78)
                 if let margin = pick.margin {
@@ -161,10 +163,11 @@ struct TaskAllocationView: View {
                     if let reset = w.resetAt { Text("Reset \(UsagePace.clock(reset, now: now))") }
                 }.font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.78)
                 if pick.preservesFable {
-                    Text("Fable is full here. Keep other accounts free for Fable.")
+                    Text("Fable limit reached. General work is still available.")
                         .font(.caption).foregroundStyle(accent)
-                } else if pick.evidence == .limits {
-                    Text("Not enough history to predict task fit.").font(.caption).foregroundStyle(DeskColor.muted)
+                }
+                if !example && row.vendor == "agy" {
+                    Text("Antigravity changes HOME for the CLI session.").font(.caption).foregroundStyle(DeskColor.muted)
                 }
             }.monospacedDigit().contentShape(Rectangle())
         }.buttonStyle(.plain).help("View account in dashboard")

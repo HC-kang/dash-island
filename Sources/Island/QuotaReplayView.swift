@@ -7,7 +7,7 @@ struct QuotaReplayView: View {
     let generated: Date
     let example: Bool
     let history: [String: QuotaHistory]
-    @Binding var minutes: Int
+    let minutes: Int
     let select: (String) -> Void
     @State private var fable = false
     @Environment(\.islandTheme) private var theme
@@ -15,18 +15,14 @@ struct QuotaReplayView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Picker("Task length", selection: $minutes) {
-                    ForEach(WorkForecast.durations, id: \.self) { Text("\($0) min").tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 206)
+                Text("What if the busiest stretch of the last 7 days repeats?")
+                    .font(.system(size: 14, weight: .semibold))
                 Spacer()
                 if rows.contains(where: { $0.vendor == "claude" }) {
                     Toggle("Claude Fable", isOn: $fable).toggleStyle(.switch).controlSize(.small)
                 }
             }
-            Text("What if the busiest stretch of the last 7 days repeats?")
-                .font(.system(size: 17, weight: .semibold))
-            Text("Each account uses its own largest observed increase per limit. Only the tightest margin is shown. This is a scenario, not a forecast.")
-                .font(.system(size: 12)).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+            if rows.isEmpty { Text("All accounts excluded").foregroundStyle(DeskColor.muted) }
             VStack(spacing: 0) {
                 ForEach(rows, id: \.dashboardID) { row in
                     let target = fable && row.vendor == "claude" ? "Fable" : row.displayPeriod("")
@@ -63,6 +59,8 @@ struct QuotaReplayView: View {
                     if row.dashboardID != rows.last?.dashboardID { Divider() }
                 }
             }.padding(.horizontal, 15).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
+            Text("Each account uses its own largest observed increase per limit. Only the tightest margin is shown. This is a scenario, not a forecast.")
+                .font(.caption).foregroundStyle(DeskColor.muted)
             Text("Intervals may be up to 15 min shorter. Gaps over 30 min, resets and flat intervals are excluded. Model limits apply only when selected.")
                 .font(.caption).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
         }
