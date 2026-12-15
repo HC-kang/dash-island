@@ -199,7 +199,7 @@ struct PrefsSheet: View {
                         #endif
                         if enabled { AlertCenter.shared.enablePlanning() }
                     }
-                Text("Warn 20 minutes before depletion, when reserves run low, and 24 hours before a pass expires.")
+                Text("Warn up to 45 minutes ahead for active work, again at 20 minutes, on low reserves and 24 hours before a pass expires.")
                     .font(.system(size: 12)).foregroundStyle(.white.opacity(0.52))
                     .fixedSize(horizontal: false, vertical: true)
             }

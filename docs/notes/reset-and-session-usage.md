@@ -26,6 +26,18 @@ Bounds per snapshot are 5,000 index rows, 500 candidate Claude paths, 2 MiB of c
 
 Export project CSV uses the snapshot cutoff and optional chart bucket. Each folder row counts unique sessions across accounts, calls, input, output, cache writes, cache reads, total tokens and known API equivalents in USD. Unmatched usage contributes only aggregate tokens and known costs. The partial column signals incomplete account readings. The price_coverage column distinguishes complete, partial and unpriced rows. Folder names can identify private projects. Review them before sharing. The separate model CSV includes account labels.
 
+## Input review
+
+The recent card and the optional project report use the existing scan. Count backwards from the report cutoff in complete 15-minute windows for each login, session and model. Skip truncated windows at the start of the range or login. A window needs six or more calls with at least 64,000 input tokens including cache and no more than 512 output tokens. They must span at least 120 seconds and represent at least 60% of calls. Similar counts cannot prove that the content was identical or that work was unnecessary.
+
+Compare all calls in the flagged window to all calls in the immediately following window of the same stream. The latter needs at least six calls spanning at least 120 seconds. Suppress the affected window on a missing session match and withhold price comparisons if any price is missing or the baseline is zero. The local accumulator stops at 8,192 stream windows or 8,192 gaps. At that limit it discards the review, preserving ordinary totals.
+
+The optional comparison CSV contains folder labels and scan-local session and stream numbers. Ratio columns use (next / baseline) − 1. A blank means the comparison is unavailable. The same interval may be the later window of one comparison and the baseline of the next. These are changes in observed averages, with no evidence about productivity, the cause of a change or actual subscription charges.
+
+## Renewal checks
+
+Require consecutive weekly resets on the current tier and allowance, current readings and a unique login. Flag individual subscriptions below 30% for at least two consecutive measured weeks and the current week. Veto flags at 80% or higher on any observed limit in the past 21 days. A one-fewer scenario requires an idle candidate, a same-group peer on the same service and tier, matching explicit weekly limits and aligned resets. Compare each measured week and the current readings with a 20% reserve. Include a one-point upper bound for rounding when combining positive current readings. Short limits, model availability and concurrent use remain independent checks.
+
 ## Collector v4
 
 Rust and the Python fallback use the same SQLite schema. The original usage table stays unchanged. The new claude_sessions table uses the existing identity hash and event ID as its primary key. The digest is SHA-256 of the UTF-8 string `claude-session-v1:` followed by the lowercase hyphenated UUID. Missing or malformed session data leaves a valid request-ID event unlinked. Retries can complete a missing association. Contradictory digests leave a permanent empty blob until that event expires. A trigger deletes the association when the usage event is deleted.

@@ -29,13 +29,15 @@ Build with `bash build.sh --dashboard` and open `build-dashboard/DashIslandDashb
 
 Click the grid icon on the expanded notch to open the dashboard. Right-click the icon to switch groups. Choose **Task allocation** at the top of the dashboard. Pick 20, 90 or 180 minutes. The plan separates folders, suggests one account per service and keeps Claude general work and Fable on distinct verified logins. When both need the same login, choose which task gets it. Uncheck busy accounts to try another allocation. A quota-only row has too little history to count as a suggestion. A reset during the task requires a new check. The terminal button copies a command for a suggested account. Select the model in the terminal. Copy again if you change the login before running the command.
 
-Open **Orca** in the dashboard to check a new Claude or Codex task. The optional [Orca status item](docs/notes/orca-preflight.md) checks new terminal launches for a 90 minute task. It flags recent local accounts that may run out within 20 minutes. It cannot identify a running session’s account or switch accounts. The plugin runs as a separate Node.js process with your user permissions.
+Open **Orca** in the dashboard to check a new Claude or Codex task. The optional [Orca status item](docs/notes/orca-preflight.md) checks new terminal launches for a 90 minute task. For verified active Claude and Codex accounts with sustained usage growth, the app can warn up to 45 minutes before projected depletion. Within 20 minutes it checks for an eligible backup. It cannot identify a running session’s account or switch accounts. The plugin runs as a separate Node.js process with your user permissions.
 
 In **Task allocation**, expand **Work replay** before starting a 20, 90 or 180 minute task. Each account replays its largest measured increase for each relevant limit in the last seven days. The tightest margin wins. The time shown is the actual observed span, which can be up to 15 minutes shorter. Orca shows this scenario separately from its recent pace forecast. A replay cannot guarantee completion or switch accounts. Older readings assume unchanged limits. Only readings with recorded plan information can inform the equal-allowance subscription comparison.
 
 In **Group usage**, **Recent sessions** shows Claude and Codex calls matched to local Orca sessions in the last 15 minutes. Switch between tokens and API estimates to see which tasks grew fastest. When usage surges, the row shows whether call count or usage per call grew by a larger factor. **Find in Orca** asks Orca to show the matching open local terminal. It sends no input and cannot reopen closed terminals or chat tabs.
 
 Expand **Projects and sessions** for the whole period or select a bar and expand **Projects in selected interval**. **Export project CSV** includes folder names, token counts and known API estimates in USD. It omits account names, full paths and session IDs. Unmatched usage has a separate row. See [matching rules and limits](docs/notes/reset-and-session-usage.md).
+
+In **Projects and sessions**, expand **Repeated large inputs** to compare 15-minute windows for the same login, session and model. Select a row for cache reads, tokens and API estimates per call. **Save comparisons** exports matched windows, including increases and cases without a follow-up. Adjacent comparisons can share a window. Never total these rows as savings. **Review before renewal** uses recorded weekly resets and checks for pressure on other limits.
 
 Select a **Token spike** or **API estimate spike** to inspect the model and interval. The baseline is the median of the preceding 5 to 12 active intervals for that account and model. A spike must reach twice the median and exceed it by at least 4.5 median absolute deviations and either 100,000 tokens or USD 1. Missing prices exclude that interval from cost comparisons. The largest excess in the selected range is shown.
 
@@ -239,13 +241,17 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 
 펼친 노치에서 격자 아이콘을 누르면 대시보드가 열린다. 아이콘을 우클릭하면 그룹을 바꿀 수 있다. 대시보드 상단에서 **작업 배치**를 선택한다. 20분, 90분, 180분 중 하나를 고르면 그룹마다 서비스별로 계정을 하나씩 제안한다. Claude 일반 작업과 Fable 작업을 동시에 배치하려면 서로 다른 로그인을 확인해야 한다. 한 계정만 쓸 수 있으면 우선할 작업을 고른다. 사용 중인 계정의 체크를 풀면 다시 배치한다. 사용 기록이 부족한 계정은 추천 수에 포함하지 않는다. 작업 중 한도가 초기화되면 다시 확인한다. 추천 계정의 터미널 아이콘을 누르면 실행 명령을 복사한다. 모델은 터미널에서 고른다. 실행 전에 다시 로그인했다면 명령도 다시 복사한다.
 
-대시보드에서 **Orca**를 열면 새 Claude 또는 Codex 작업에 쓸 계정을 점검할 수 있다. [Orca 상태 표시줄 플러그인](docs/notes/orca-preflight.md)을 설치하면 새 터미널 에이전트를 시작할 때 90분 작업을 기준으로 점검한다. 최근 이 Mac에서 호출한 계정이 20분 안에 한도를 소진할 것으로 보이면 경고한다. 실행 중인 세션의 계정은 특정할 수 없다. 계정을 자동으로 바꾸지 않는다. 플러그인은 사용자 권한으로 별도 Node.js 프로세스를 실행한다.
+대시보드에서 **Orca**를 열면 새 Claude 또는 Codex 작업에 쓸 계정을 점검할 수 있다. [Orca 상태 표시줄 플러그인](docs/notes/orca-preflight.md)을 설치하면 새 터미널 에이전트를 시작할 때 90분 작업을 기준으로 점검한다. 앱은 이 Mac에서 사용 중인 Claude, Codex 계정의 사용률이 연속으로 오르면 예상 소진 시각보다 최대 45분 먼저 경고한다. 소진까지 20분 이내로 남으면 대체 계정을 확인한다. 실행 중인 세션의 계정은 특정할 수 없다. 계정을 자동으로 바꾸지 않는다. 플러그인은 사용자 권한으로 별도 Node.js 프로세스를 실행한다.
 
 **작업 배치**에서 시간을 고르고 아래의 **작업 리허설**을 펼친다. 앱은 계정별로 최근 7일 동안 각 한도에서 사용률이 가장 많이 늘어난 구간을 찾는다. 같은 양을 다시 쓴다고 가정하고 여유가 가장 적은 한도를 표시한다. 실제 관측 구간은 선택한 시간보다 최대 15분 짧을 수 있다. Orca에서는 최근 속도로 예측한 결과와 리허설 결과를 따로 보여 준다. 리허설은 작업 완료를 보장하지 않는다. 과거에 등급 기록이 없으면 당시와 한도가 같다고 가정한다. 구독 수를 비교할 때는 등급 기록이 없는 구간을 제외한다.
 
 **그룹 사용량**의 **최근 작업**에는 지난 15분 동안 로컬 Orca 세션과 연결한 Claude, Codex 호출이 나온다. 로그인 후 30분이 지나고 두 구간에 각각 3회 이상 호출 기록이 있으면 앱이 급증 여부를 판단한다. 급증한 작업에는 직전 15분과 비교해 호출 횟수와 호출당 사용량 중 증가한 배수가 더 큰 쪽을 표시한다. **Orca에서 찾기**를 누르면 앱이 작업과 일치하는 로컬 터미널을 찾아 Orca에 표시를 요청한다. 앱은 터미널에 명령을 입력하지 않는다. 닫힌 터미널과 채팅 탭은 열 수 없다.
 
 전체 기간을 보려면 **프로젝트와 세션**을 펼친다. 특정 시간대만 보려면 막대를 누른 뒤 **이 구간의 프로젝트와 세션**을 펼친다. **프로젝트 CSV 저장**을 누르면 파일에 작업 폴더명, 토큰 수, 단가를 확인한 호출의 미국 달러 기준 API 환산액이 들어간다. 앱은 계정 표시명, 전체 경로, 세션 ID를 제외한다. 앱은 프로젝트를 확인하지 못한 사용량을 별도 행에 표시한다. [연결 기준과 제한 사항](docs/notes/reset-and-session-usage.md)을 참고한다.
+
+**프로젝트와 세션**에서 **반복된 대용량 입력**을 펼친다. 앱은 계정, 세션, 모델이 같은 호출만 묶어서 15분 단위로 비교한다. 구간을 누르면 캐시 읽기, 호출당 토큰, 호출당 API 환산액을 볼 수 있다. **비교 내역 CSV 저장**을 누르면 사용량이 늘었거나 비교할 다음 구간이 없는 사례도 파일에 담긴다. 연속된 비교에서 같은 구간을 두 번 쓸 수 있으므로 각 행을 합산하면 안 된다. API 환산액의 변화만으로 실제 요금 절감액을 알 수 없다.
+
+**구독 갱신 전 점검**은 같은 요금제와 한도에서 2주 이상 연속으로 주간 사용률이 30% 미만이고 이번 주도 30% 미만인 계정을 찾는다. 최근 3주 안에 한 가지 한도라도 사용률이 80% 이상이면 후보에서 제외한다. 앱은 구독을 변경하지 않는다.
 
 **토큰 급증**이나 **API 환산액 급증**을 누르면 급증한 구간과 모델이 열린다. 기준은 같은 계정에서 같은 모델을 쓴 직전 5-12개 구간의 중앙값이다. 사용량이 기준의 2배 이상이고 증가폭이 중앙값 절대 편차의 4.5배 이상일 때만 비교한다. 증가폭이 10만 토큰 이상이거나 금액 보기에서 1달러 이상인 구간 중 증가폭이 가장 큰 구간을 표시한다. 단가가 빠진 구간은 금액 비교에서 제외한다.
 

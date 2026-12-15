@@ -4,85 +4,76 @@ struct SubscriptionReviewView: View {
     let rows: [StatusExport.Account]
     let book: DashboardBook
     let history: [String: QuotaHistory]
-    let activity: GroupActivity
+    let now, generated: Date
     let example: Bool
     let allowScenario: Bool
     let select: (String) -> Void
     @Environment(\.islandTheme) private var theme
+    @State private var expanded = false
 
-    private struct Item: Identifiable {
-        let row: StatusExport.Account
-        let review: SubscriptionReview
-        let scenario: SubscriptionReview
-        var id: String { row.dashboardID }
-    }
-
-    private var items: [Item] {
-        rows.enumerated().compactMap { index, row in
-            guard row.windows.filter({ $0.label == "wk" }).count == 1 else { return nil }
-            let stats = example ? SubscriptionReview.example(index, now: activity.at)
-                : SubscriptionReview(samples: history[row.dashboardID]?.samples["wk"] ?? [], now: activity.at)
-            guard let window = row.windows.first(where: { $0.label == "wk" }) else { return nil }
-            let trusted = history[row.dashboardID]?.comparable(row, window: window, allowLegacy: false) ?? []
-            return Item(row: row, review: stats, scenario: example ? stats : SubscriptionReview(samples: trusted, now: activity.at))
-        }
-    }
+    private typealias Item = SubscriptionReview.Renewal
 
     var body: some View {
-        let accounts = items
-        let measured = accounts.filter { !$0.review.cycles.isEmpty }
-        if !accounts.isEmpty {
-            VStack(alignment: .leading, spacing: 11) {
+        let items = rows.filter { $0.windows.filter { $0.label == "wk" }.count == 1 }.map {
+            Item(row: $0, archive: history[$0.dashboardID], now: now, example: example)
+        }
+        let candidates = items.filter { $0.review(now: now, generated: generated, book: book, example: example) }
+        let pair = allowScenario && !example ? SubscriptionReview.pair(items, now: now, generated: generated, book: book) : nil
+        if !items.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
                 HStack {
-                    Text("Weekly allowance review").font(.headline)
+                    Label("Review before renewal", systemImage: "calendar.badge.clock").font(.headline)
                     Spacer()
                     Text("Last 30 days").foregroundStyle(DeskColor.muted).font(.caption)
                 }
-                if measured.isEmpty {
-                    Text("Waiting for a reading within 30 minutes before reset and one after. Missing weeks are skipped.")
-                        .foregroundStyle(DeskColor.muted).font(.callout)
-                } else {
-                    ForEach(measured) { item in
-                        let review = item.review
-                        let used = review.mean ?? 0
-                        Button { select(item.row.id) } label: {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    VendorLogoView(vendorID: item.row.vendor, size: 13)
-                                    Text(item.row.label).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                                    if review.underused {
-                                        Text("Below 30% each week").foregroundStyle(theme.accent.ink)
-                                    }
-                                    Spacer()
-                                    Text("\(review.cycles.count) cycles").foregroundStyle(DeskColor.muted)
-                                    Text("~\(IslandGlance.percent(1 - used))% unused").monospacedDigit()
-                                }
-                                GeometryReader { g in
-                                    Capsule().fill(DeskColor.rule).overlay(alignment: .leading) {
-                                        Capsule().fill(theme.accent.color).frame(width: g.size.width * used)
-                                    }
-                                }.frame(height: 4)
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain)
-                    }
-                    if allowScenario {
-                        ForEach(UsageOverview.services, id: \.self) { vendor in
-                            let peers = accounts.filter { $0.row.vendor == vendor }
-                            if peers.count == rows.filter({ $0.vendor == vendor }).count,
-                               SubscriptionReview.comparable(peers.map(\.row), book: book),
-                               let n = SubscriptionReview.equalCapacityCount(peers.map(\.scenario)), n < peers.count {
-                                Label("\(UsageOverview.name(vendor)): peak weekly volume fits \(n) of \(peers.count) equal allowances.",
-                                      systemImage: "chart.bar.xaxis").foregroundStyle(theme.accent.ink)
-                                Text("Assumes equal quotas. Short limits and model restrictions may require more accounts.")
-                                    .foregroundStyle(DeskColor.muted)
-                            }
-                        }
-                    }
-                    Text("Bars show average usage before reset. Only measured weeks are included.")
+                if let pair {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("One fewer subscription?").fontWeight(.semibold).foregroundStyle(theme.accent.ink)
+                        Text("\(pair.candidate.row.label) + \(pair.peer.row.label) used at most \(pair.peak)% of one weekly limit.")
+                        Text("Check short limits, model access and overlapping work before changing plans.")
+                            .foregroundStyle(DeskColor.muted)
+                    }.fixedSize(horizontal: false, vertical: true)
+                }
+                if candidates.isEmpty {
+                    let count = items.filter { $0.history.cycles.count >= 2 }.count
+                    Text("\(count) of \(items.count) accounts have two recorded weeks. No renewal flags yet.")
                         .foregroundStyle(DeskColor.muted)
+                } else {
+                    ForEach(candidates) { line($0) }
+                    Text("Below 30% for at least two consecutive weeks and this week. Check other uses before renewing.")
+                        .foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                DisclosureGroup("Weekly allowance review", isExpanded: $expanded) {
+                    if expanded {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ForEach(items) { item in line(item) }
+                            Text("Weekly evidence rule").foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+                        }.padding(.top, 8)
+                    }
                 }
             }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
                 .padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
         }
+    }
+
+    private func line(_ item: Item) -> some View {
+        Button { select(item.row.id) } label: {
+            HStack(spacing: 9) {
+                VendorLogoView(vendorID: item.row.vendor, size: 15)
+                Text(item.row.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                if let tier = item.row.plan { Text(tier).foregroundStyle(DeskColor.muted) }
+                Spacer(minLength: 4)
+                if let peak = item.history.cycles.map(\.used).max() {
+                    ForEach(item.history.cycles, id: \.end) { cycle in
+                        Capsule().fill(DeskColor.rule).frame(width: 6, height: 22)
+                            .overlay(alignment: .bottom) {
+                                Capsule().fill(theme.accent.ink).frame(width: 6, height: 22 * cycle.used)
+                            }.help(cycle.end.formatted(date: .abbreviated, time: .omitted) + "  \(IslandGlance.percent(cycle.used))%")
+                    }
+                    Text("Peak \(IslandGlance.percent(peak))% in \(item.history.cycles.count) weeks").monospacedDigit()
+                } else { Text("Waiting for reset history").foregroundStyle(DeskColor.muted) }
+                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(DeskColor.muted)
+            }.lineLimit(1).minimumScaleFactor(0.8).frame(minHeight: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }

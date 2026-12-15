@@ -20,6 +20,7 @@ struct TestMain {
         failures += TaskAllocationSuite.run()
         failures += SessionUsageSuite.run()
         failures += RecentWorkSuite.run()
+        failures += UsageImpactSuite.run()
         failures += QuotaHistorySuite.run()
         failures += CurrencyDisplaySuite.run()
         failures += CollectorUpdaterSuite.run()

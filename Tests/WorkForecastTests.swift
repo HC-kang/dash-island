@@ -24,6 +24,31 @@ enum WorkForecastSuite {
         func decide(_ series: [UsageSnapshot], _ duration: Int = 90) -> WorkForecast {
             widget(series).forecast(minutes: duration, now: now)
         }
+        f += check("early warning needs sustained verified activity and preserves the 20-minute escalation") {
+            var w = widget(base)
+            func warning() -> PlanningSignal? {
+                PlanningSignal.evaluate([w], book: DashboardBook(), now: now).first { $0.kind == .prepare }
+            }
+            try assertTrue(warning() == nil)
+            w.verifiedCallAt = now
+            guard let early = warning() else { try assertTrue(false); return }
+            try assertTrue(ActiveQuotaRisk.detect(w, now: now)?.preparing == true)
+            try assertEqual(early.out, now.addingTimeInterval(1800))
+            try assertTrue(!early.message(at: now).contains(w.title))
+            var urgent = widget([sample(-20,85,58),sample(-10,90,59),sample(0,95,60)])
+            urgent.id = w.id
+            let later = PlanningSignal.evaluate([urgent], book: DashboardBook(), now: now).first { $0.kind == .interruption }!
+            try assertTrue(!later.suppressed(by: [early.key:short],now:now))
+            try assertTrue(early.suppressed(by: [later.key:short],now:now))
+            try assertTrue(early.suppressed(by: [early.key:short],now:now))
+            try assertTrue(!early.suppressed(by: [early.key:week],now:now))
+            w = widget([sample(-20,75,58),sample(-10,85,59),sample(0,85,60)])
+            w.verifiedCallAt = now
+            try assertTrue(warning() == nil)
+            w = widget([sample(-20,65,58),sample(-10,70,59),sample(0,75,60)])
+            w.verifiedCallAt = now
+            try assertTrue(warning() == nil)
+        }
         f += check("active quota risks require a recent verified call, not the Orca host selection or a local signal") {
             var w = widget([sample(-20,85,58),sample(-10,90,59),sample(0,95,60)])
             w.recentCallAt = now
@@ -124,6 +149,17 @@ enum WorkForecastSuite {
             spare.needsReauth = false
             busy.usageSnapshot?.primary.resetAt = now.addingTimeInterval(3900)
             try assertEqual(route(), busy.id)
+        }
+        f += check("a quiet forecast cannot take the only spare before verified active work") {
+            let quiet = widget([sample(-20,89,58),sample(-10,94,59),sample(0,99,60)])
+            var busy = widget([sample(-20,85,58),sample(-10,90,59),sample(0,95,60)])
+            busy.verifiedCallAt = now
+            let spare = widget(base)
+            let rows = [quiet, spare, busy]
+            let book = DashboardBook.demo(StatusExport.make(widgets: rows, now: now))
+            let backup = PlanningSignal.backups(rows, book: book, now: now)
+            try assertEqual(backup[busy.id]?.id, spare.id)
+            try assertTrue(backup[quiet.id] == nil)
         }
         f += check("Concurrent alerts share one plan and never double-book the only spare") {
             var first = widget([sample(-20,89,58),sample(-10,94,59),sample(0,99,60)])

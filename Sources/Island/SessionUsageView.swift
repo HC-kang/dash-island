@@ -63,6 +63,7 @@ struct SessionUsageView: View {
             }
             Text("Session coverage note").font(.caption).foregroundStyle(DeskColor.muted)
                 .fixedSize(horizontal: false, vertical: true)
+            InputReviewList(report: report, rows: rows, example: example, partial: data.partial || report.unlinked.hasData)
             ForEach(projects.prefix(limit)) { project in
                 Divider()
                 Button {

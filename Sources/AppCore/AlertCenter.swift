@@ -16,6 +16,7 @@ final class AlertCenter {
     private var memory: [String: AlertMemory]
     private var cancellable: AnyCancellable?
     private var authorized: Bool?
+    private var retryAfter = [String: Date]()
     private var routes = [String: PlanningSignal]()
 
     func destination(for request: String, source: AccountID) -> AccountID {
@@ -91,16 +92,16 @@ final class AlertCenter {
         if prefs.planningAlerts {
             let now = Date()
             let before = sent
+            retryAfter = retryAfter.filter { $0.value > now }
             sent = sent.filter { $0.value > now }
             for id in recovered {
-                sent = sent.filter { !$0.key.hasPrefix("risk/\(id)/") }
+                sent = sent.filter { !$0.key.hasPrefix("risk/\(id)/") && !$0.key.hasPrefix("prepare/\(id)/") }
             }
             let store = DashboardStore.shared
             let signals = PlanningSignal.evaluate(widgets, book: store.readError ? DashboardBook() : store.book,
                                                   now: now, recovered: recovered)
             for signal in signals {
-                if let previous = sent[signal.key],
-                   !signal.key.hasPrefix("risk/") || abs(previous.timeIntervalSince(signal.until)) <= 2 { continue }
+                if retryAfter[signal.key] != nil || signal.suppressed(by: sent, now: now) { continue }
                 guard let target = widgets.first(where: { $0.id == signal.target }) else { continue }
                 if signal.kind == .recovered && prefs.alertNotifications { continue }
                 let service = VendorRegistry.adapter(for: target.vendorID)?.displayName ?? "Dash Island"
@@ -115,6 +116,14 @@ final class AlertCenter {
         deliver(alerts)
     }
 
+    private func retry(_ signal: PlanningSignal?) {
+        guard let signal, sent[signal.key] == signal.until else { return }
+        // Don't spin on delivery failures during a burst of widget updates.
+        sent[signal.key] = min(signal.until, Date().addingTimeInterval(60))
+        retryAfter[signal.key] = sent[signal.key]
+        defaults.set(sent, forKey: Self.sentKey)
+    }
+
     private func deliver(_ alerts: [(AccountID, UsageAlert, PlanningSignal?)]) {
         let center = UNUserNotificationCenter.current()
         Task { @MainActor in
@@ -122,11 +131,18 @@ final class AlertCenter {
                 authorized = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
                 Log.app.info("notifications authorized=\(authorized ?? false)")
             }
-            guard authorized == true else { return }
+            guard authorized == true else {
+                for (_, _, signal) in alerts { retry(signal) }
+                return
+            }
             for (id, alert, signal) in alerts {
                 let requestID = UUID().uuidString
                 if let signal, let out = signal.out {
-                    guard out > Date() else { continue }
+                    guard out > Date(), PreferencesStore.shared.planningAlerts,
+                          let issued = signal.issued, Date().timeIntervalSince(issued) < 60 else {
+                        retry(signal)
+                        continue
+                    }
                     routes[requestID] = signal
                 }
                 let content = UNMutableNotificationContent()
@@ -139,6 +155,7 @@ final class AlertCenter {
                 let request = UNNotificationRequest(identifier: requestID, content: content, trigger: nil)
                 do { try await center.add(request) } catch {
                     routes[requestID] = nil
+                    retry(signal)
                     Log.app.warn("notification failed error=\(error.localizedDescription)")
                 }
             }

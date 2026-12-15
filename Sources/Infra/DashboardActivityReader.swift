@@ -46,13 +46,14 @@ extension DashboardActivity {
         guard !supported.isEmpty else { return nil }
         let (readings, report) = await read(accounts: supported, root: root, now: now, range: .hour,
                                             includeSessions: true, recentOnly: true)
-        guard let report, !report.entries.isEmpty else { return nil }
+        guard var report, !report.entries.isEmpty else { return nil }
         let incomplete = supported.compactMap { key, account -> String? in
             let start = account.lastAuthenticatedAt ?? account.createdAt
             guard let reading = readings[key], reading.notice == nil,
                   RecentWork.hasBothWindows(since: start, now: now) else { return key }
             return nil
         }
+        report.inputs.finish(end: now, incomplete: Set(incomplete))
         return RecentWork(at: now, report: report, incomplete: Set(incomplete))
     }
 
@@ -66,6 +67,9 @@ extension DashboardActivity {
                              includeSessions: Bool, recentOnly: Bool, interval: Int? = nil) async -> ([String: Self], SessionUsage?) {
         if let interval, !(0..<range.bins).contains(interval) { return ([:], nil) }
         let since = now.addingTimeInterval(recentOnly ? -RecentWork.lookback : -range.seconds)
+        let step = range.seconds / Double(range.bins)
+        let reviewStart = since.addingTimeInterval(Double(interval ?? 0) * step)
+        let reviewEnd = interval == nil ? now : reviewStart.addingTimeInterval(step)
         func local(_ url: URL) -> Bool {
             url.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path
         }
@@ -139,12 +143,18 @@ extension DashboardActivity {
                 if recentOnly {
                     sessions?.recordRecent(ref, member: owner.key, event: event, cost: item.cost, now: now)
                 } else {
-                    sessions?.record(ref, member: owner.key, event: event, cost: item.cost, index: item.index)
+                    let start = max(reviewStart, owner.since)
+                    sessions?.record(ref, member: owner.key, event: event, cost: item.cost, index: item.index,
+                                     review: start < reviewEnd ? DateInterval(start: start, end: reviewEnd) : nil)
                 }
             }
             if let notice {
                 for member in members { result[member.key]?.notice = notice }
             }
+        }
+        if !recentOnly {
+            let incomplete = Set(result.keys.filter { result[$0]?.notice != nil })
+            sessions?.inputs.finish(end: reviewEnd, incomplete: incomplete)
         }
         return (result, sessions)
     }

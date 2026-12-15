@@ -74,11 +74,13 @@ struct RecentWork: Sendable {
         for minute in 0..<30 {
             let count = studio && minute >= 20 ? 4 : 1
             for n in 0..<count {
-                let tokens = Int64((studio ? 48000 : 23000) + (minute * 31713) % 18000)
+                let lab = key.hasSuffix("-lab")
+                let base = studio ? 112000 : lab && minute < 15 ? 105000 : 23000
+                let tokens = Int64(base + (minute * 31713) % 18000)
                 events.append(LocalUsageEvent(id: "sample-\(minute)-\(n)",
                     date: now.addingTimeInterval(Double((minute - 30) * 60 + 10 + n)),
                     model: studio ? "Sample Pro" : "Sample Fast",
-                    tokens: .init(input: tokens / 2, output: tokens / 10, cacheRead: tokens / 3),
+                    tokens: .init(input: tokens / 8, output: 310, cacheRead: tokens * 7 / 8),
                     reportedDollars: Double(tokens) / 400_000))
             }
         }
@@ -93,6 +95,7 @@ struct RecentWork: Sendable {
                 usage.recordRecent(ref, member: key, event: event, cost: event.reportedDollars, now: now)
             }
         }
+        usage.inputs.finish(end: now, incomplete: [])
         return Self(at: now, report: usage, incomplete: [])
     }
 }

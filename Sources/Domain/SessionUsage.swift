@@ -44,6 +44,7 @@ struct SessionUsage: Sendable {
         let total: Bin
     }
     let available: Bool
+    var inputs = InputReview()
     private(set) var prior = [Key: UsageComposition]()
     private(set) var entries = [Key: Entry]()
     private(set) var missing = [String: Set<Int>]()
@@ -55,20 +56,29 @@ struct SessionUsage: Sendable {
     mutating func recordRecent(_ ref: Reference?, member: String, event: LocalUsageEvent, cost: Double?, now: Date) {
         let age = now.timeIntervalSince(event.date)
         guard (0...RecentWork.lookback).contains(age) else { return }
+        let start = now.addingTimeInterval(-RecentWork.lookback)
         if age > 900 {
+            inputs.record(ref.map { Key(ref: $0, member: member) }, member: member, event: event, cost: cost, start: start, end: now)
             guard let ref else { missing[member, default: []].insert(-1); return }
             let key = Key(ref: ref, member: member)
             guard prior.count < 1024 || prior[key] != nil else { missing[member, default: []].insert(-1); return }
             prior[key, default: .init()].record(event.tokens, cost: cost)
         } else {
-            record(ref, member: member, event: event, cost: cost, index: min(14, Int((900 - age) / 60)))
+            record(ref, member: member, event: event, cost: cost, index: min(14, Int((900 - age) / 60)),
+                   review: DateInterval(start: start, end: now))
         }
     }
 
-    mutating func record(_ ref: Reference?, member: String, event: LocalUsageEvent, cost: Double?, index: Int) {
+    mutating func record(_ ref: Reference?, member: String, event: LocalUsageEvent, cost: Double?, index: Int,
+                         review: DateInterval? = nil) {
         let bin = Bin(tokens: event.tokens.total, usd: cost, unpriced: cost == nil)
-        guard let key = ref.map({ Key(ref: $0, member: member) }),
-              entries.count < 1024 || entries[key] != nil else {
+        let key = ref.map { Key(ref: $0, member: member) }.flatMap { key in
+            entries.count < 1024 || entries[key] != nil ? key : nil
+        }
+        if let review {
+            inputs.record(key, member: member, event: event, cost: cost, start: review.start, end: review.end)
+        }
+        guard let key else {
             missing[member, default: []].insert(index)
             unlinked.merge(bin)
             return
@@ -104,6 +114,7 @@ struct SessionUsage: Sendable {
 
     static func example(_ data: GroupActivity, members: [String: String], interval: Int? = nil) -> Self {
         var report = Self(available: true)
+        let scope = UsageAnalysis(data: data, rows: [], interval: interval, money: false)
         for (i, member) in members.keys.sorted().enumerated() {
             guard let activity = data.accounts[member] else { continue }
             if let interval, !activity.bins.indices.contains(interval) { continue }
@@ -114,6 +125,10 @@ struct SessionUsage: Sendable {
             }
             let ref = sampleReference(member, index: i)
             let key = Key(ref: ref, member: member)
+            for event in RecentWork.sampleCalls(now: data.at, key: member) {
+                report.inputs.record(key, member: member, event: event, cost: event.reportedDollars,
+                                     start: scope.start, end: scope.end)
+            }
             let step = data.range.seconds / Double(data.range.bins)
             let last = interval ?? (data.range.bins - 1)
             let midpoint = data.at.addingTimeInterval((Double(last) + 0.5) * step - data.range.seconds)
@@ -131,6 +146,7 @@ struct SessionUsage: Sendable {
             report.entries[key] = entry
             report.linked.merge(entry.amount)
         }
+        report.inputs.finish(end: scope.end, incomplete: [])
         return report
     }
 }

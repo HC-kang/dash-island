@@ -17,6 +17,7 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
         let expires: Date
     }
     var backup: Backup? = nil
+    var preparing = false
 
     static func resolve(_ widgets: [WidgetViewModel], book: DashboardBook, now: Date) -> [Self] {
         let risks = widgets.compactMap { detect($0, now: now) }
@@ -50,6 +51,7 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
               let snapshot = widget.usageSnapshot, snapshot.ordinaryUsageAllowed != false,
               !snapshot.ownWindows.contains(where: { $0.cached == true || $0.accessBlocked == true }) else { return nil }
         let window: String, out: Date?, reset: Date
+        var preparing = false
         switch widget.forecast(minutes: 20, now: now) {
         case .risk(let name, let time, let boundary):
             window = name
@@ -59,13 +61,41 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
             window = name
             out = nil
             reset = boundary
-        default: return nil
+        default:
+            // Early warnings need sustained activity, not one usage jump.
+            guard widget.uniqueLogin == true,
+                  case .risk(let name, let time, let boundary) = widget.forecast(
+                    minutes: 90, now: now, deadline: now.addingTimeInterval(45 * 60)),
+                  time.timeIntervalSince(now) > 1200,
+                  snapshot.ownWindows.allSatisfy({ ($0.resetAt ?? .distantPast) > time }),
+                  rising(widget, window: name, reset: boundary) else { return nil }
+            preparing = true
+            window = name
+            out = time
+            reset = boundary
         }
         let expiry = min(reset, call.addingTimeInterval(180), min(snapshot.fetchedAt, widget.lastSuccessAt ?? .distantPast).addingTimeInterval(WorkForecast.maxAge),
                          out ?? .distantFuture)
         guard expiry > now else { return nil }
         return Self(id: widget.id, vendor: widget.vendorID, label: widget.title,
-                    window: window, out: out, expires: expiry, reset: reset)
+                    window: window, out: out, expires: expiry, reset: reset, preparing: preparing)
+    }
+
+    private static func rising(_ widget: WidgetViewModel, window: String, reset: Date) -> Bool {
+        let points = widget.workHistory.readings.suffix(3)
+        guard points.count == 3, let last = points.last else { return false }
+        var prior: Double?
+        for point in points {
+            let matching = point.ownWindows.filter { $0.displayLabel == window }
+            guard point.plan == last.plan, point.ordinaryUsageAllowed != false,
+                  matching.count == 1, let w = matching.first, let boundary = w.resetAt,
+                  w.isReported, w.cached != true, w.accessBlocked != true,
+                  DashboardTrend.sameReset(boundary, reset, vendor: widget.vendorID, label: window,
+                                           observed: last.fetchedAt, tolerance: widget.vendorID == "claude" ? 1 : 0),
+                  prior.map({ $0 < w.usedFraction }) ?? true else { return false }
+            prior = w.usedFraction
+        }
+        return true
     }
 
     func message(now: Date) -> String {

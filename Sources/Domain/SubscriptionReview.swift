@@ -85,3 +85,83 @@ struct SubscriptionReview {
         return Self(samples: samples, now: now)
     }
 }
+
+extension SubscriptionReview {
+    typealias Row = StatusExport.Account
+
+    /// A renewal review is a prompt to check the subscription, never a
+    /// cancellation recommendation. Secondary limits can veto low weekly use.
+    struct Renewal: Identifiable {
+        let row: Row
+        let history: SubscriptionReview
+        let constrained: Bool
+        var id: String { row.dashboardID }
+
+        init(row: Row, archive: QuotaHistory?, now: Date, example: Bool) {
+            self.row = row
+            let week = row.windows.first { $0.label == "wk" }
+            let points = week.flatMap { archive?.comparable(row, window: $0, allowLegacy: false) } ?? []
+            history = example ? .example(row.id.hasSuffix("-lab") ? 0 : 1, now: now)
+                              : .init(samples: points, now: now)
+            let since = now.addingTimeInterval(-21 * 86400)
+            constrained = row.windows.contains {
+                $0.cached == true || $0.blocked == true || ($0.resetAt ?? .distantPast) <= now || $0.usedPercent >= 80
+            } || (archive?.samples.values.contains { list in
+                list.contains { $0.at >= since && $0.at <= now && $0.used >= 0.8 }
+            } ?? false)
+        }
+
+        func eligible(now: Date, generated: Date, book: DashboardBook, example: Bool) -> Bool {
+            guard let tier = row.plan, StatusExport.Account.tier(tier) == tier,
+                  !["Free","Enterprise","Edu","Team","Business"].contains(tier), book.tier(row) == tier,
+                  row.uniqueLogin == true || example,
+                  row.current(at: now, generated: generated), !constrained,
+                  row.dashboardState(label: "wk", current: true, now: now).0 == .ready,
+                  history.cycles.count >= 2,
+                  let end = history.cycles.last?.end, (0...612000).contains(now.timeIntervalSince(end)),
+                  let reset = row.windows.first(where: { $0.label == "wk" })?.resetAt,
+                  example || abs(reset.timeIntervalSince(end) - 604800) < 7200 else { return false }
+            return zip(history.cycles, history.cycles.dropFirst()).allSatisfy {
+                abs($1.end.timeIntervalSince($0.end) - 604800) < 7200
+            }
+        }
+
+        func review(now: Date, generated: Date, book: DashboardBook, example: Bool) -> Bool {
+            eligible(now: now, generated: generated, book: book, example: example) &&
+            history.underused && row.windows.first(where: { $0.label == "wk" }).map { $0.usedPercent < 30 } == true
+        }
+    }
+
+    struct Pair {
+        let candidate, peer: Renewal
+        let peak: Int
+    }
+
+    /// Scenario for one pair only. At least 20% weekly headroom must remain
+    /// on a single equal allowance, including the current partial week.
+    static func pair(_ items: [Renewal], now: Date, generated: Date, book: DashboardBook) -> Pair? {
+        let eligible = items.filter { $0.eligible(now: now, generated: generated, book: book, example: false) }
+        var best: Pair?
+        for a in eligible where a.review(now: now, generated: generated, book: book, example: false) {
+            guard DialActivity.quietPeer(verified: a.row.verifiedCallAt, call: a.row.recentCallAt,
+                                         increase: a.row.lastIncreaseAt, at: now) else { continue }
+            for b in eligible where a.id != b.id {
+                guard comparable([a.row,b.row], book: book),
+                      let wa = a.row.windows.first(where: { $0.label == "wk" }),
+                      let wb = b.row.windows.first(where: { $0.label == "wk" }),
+                      let ra = wa.resetAt, let rb = wb.resetAt, abs(ra.timeIntervalSince(rb)) <= 3600,
+                      let limit = wa.limit, limit > 0, limit == wb.limit,
+                      equalCapacityCount([a.history,b.history]) == 1 else { continue }
+                let recorded = zip(a.history.cycles, b.history.cycles).map { $0.used + $1.used }.max() ?? 1
+                // Status preserves exact zero and rounds each positive reading
+                // to an integer. Bound both rounding errors before reserving 20%.
+                let rounded = wa.usedPercent + wb.usedPercent
+                let upper = rounded == 0 ? 0 : rounded + 1
+                let peak = max(upper, Int(ceil(recorded * 100 - 1e-9)))
+                guard peak <= 80, peak < (best?.peak ?? 81) else { continue }
+                best = Pair(candidate: a, peer: b, peak: peak)
+            }
+        }
+        return best
+    }
+}

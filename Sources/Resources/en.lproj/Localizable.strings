@@ -455,3 +455,7 @@
 "Project CSV privacy" = "Includes folder names and usage. Excludes full paths, account names and session IDs.";
 "Projects in selected interval" = "Projects in selected interval";
 "Interval unavailable" = "Unable to reload this interval.";
+"Weekly evidence rule" = "Only weeks on the same plan and limit with readings within 30 minutes before reset and 24 hours after count. Any limit at 80% or higher in the past three weeks rules out a flag.";
+"Input review guidance" = "Check for large attachments included on every call. Consider summarizing a long conversation before starting a new session. Input content and actual charges are unknown.";
+"Input review criteria" = "At least 6 calls and 60% of calls in 15 minutes had at least 64,000 input tokens including cache reads, and at most 512 output tokens. The qualifying calls span at least two minutes.";
+"Comparison CSV privacy" = "Includes folder names and usage by interval. Excludes account names, model names and session IDs. Adjacent comparisons may share an interval. Do not add the rows together.";

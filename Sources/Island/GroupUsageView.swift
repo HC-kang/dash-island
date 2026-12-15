@@ -108,6 +108,7 @@ struct GroupUsageView: View {
             DashboardScroll(surface: theme.base.paper) {
                 VStack(alignment: .leading, spacing: 16) {
                     header(data)
+                    if !example { InterruptionWarning(rows: rows, now: now, select: select) }
                     if planning && !groupsAvailable {
                         Label("Cannot read groups", systemImage: "exclamationmark.circle")
                             .foregroundStyle(IslandColor.warning)
@@ -130,8 +131,8 @@ struct GroupUsageView: View {
                         }
                         summary(snapshot, detailKey: detailKey)
                         if interval == nil { projects(data, key: key, detailKey: detailKey) }
-                        SubscriptionReviewView(rows: rows, book: book, history: history, activity: data, example: example,
-                                               allowScenario: focus != nil && !filtered, select: select)
+                        SubscriptionReviewView(rows: rows, book: book, history: history, now: now, generated: generated, example: example,
+                                               allowScenario: groupsAvailable && !filtered, select: select)
                     } else {
                         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
                     }
@@ -445,6 +446,42 @@ struct GroupUsageView: View {
                 let p = point(last)
                 ctx.fill(Path(ellipseIn: CGRect(x: p.x-2, y: p.y-2, width: 4, height: 4)), color: color)
             }
+        }
+    }
+}
+
+/// Only the resident app has live evidence. Revalidate a backup at click time.
+private struct InterruptionWarning: View {
+    let rows: [StatusExport.Account]
+    let now: Date
+    let select: (String) -> Void
+    @ObservedObject private var guardCenter = OrcaGuardCenter.shared
+
+    var body: some View {
+        let members = Set(rows.map(\.dashboardID))
+        if let risk = guardCenter.risks.first(where: {
+            $0.expires > now && members.contains($0.vendor + "/" + $0.id.short)
+        }) {
+            let backup = risk.backup.flatMap { b in
+                b.expires > now && members.contains(risk.vendor + "/" + b.id.short) ? b : nil
+            }
+            Button {
+                let current = guardCenter.currentRisk(risk.id)
+                let destination = current?.backup?.id == backup?.id ? current?.destination(at: Date()) : nil
+                select((destination ?? risk.id).short)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "clock.badge.exclamationmark").font(.title2).foregroundStyle(IslandColor.warning)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(risk.label + "  " + risk.message(now: now)).font(.system(size: 13, weight: .semibold))
+                        if let backup { Text("20 min backup: \(backup.label)") }
+                        else if risk.preparing { Text("Save a checkpoint before the next long task.") }
+                        else { Text("Next reset \(UsagePace.clock(risk.reset, now: now))") }
+                    }.font(.caption).lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Image(systemName: "chevron.right").font(.caption)
+                }.padding(13).foregroundStyle(.white).background(IslandColor.warning.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+            }.buttonStyle(.plain)
         }
     }
 }

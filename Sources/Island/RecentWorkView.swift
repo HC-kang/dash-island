@@ -68,6 +68,10 @@ struct RecentWorkView: View {
                 if item.id != items.first?.id { Divider() }
                 if let row = rows.first(where: { $0.dashboardID == item.id.member }) {
                     line(item, row: row)
+                    let checks = work.report.inputs.findings.filter { $0.id.session == item.id }
+                    if let finding = checks.first(where: { $0.next != nil }) ?? checks.first(where: { $0.id.offset == 0 }) {
+                        InputEvidenceView(finding: finding, live: true).id(finding.id)
+                    }
                 }
             }
             if !work.incomplete.isEmpty || work.report.unlinked.hasData {

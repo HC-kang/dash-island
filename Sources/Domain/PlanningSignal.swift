@@ -4,9 +4,10 @@ import Foundation
 /// account, but never put an account label or folder name on the lock screen.
 struct PlanningSignal {
     enum Kind: Equatable {
-        case switchSoon, interruption, reserve, pass, recovered
+        case prepare, switchSoon, interruption, reserve, pass, recovered
         var message: String {
             switch self {
+            case .prepare: return String(localized: "Save a checkpoint before the next long task.")
             case .switchSoon: return String(localized: "A limit may run out within 20 minutes. Open the suggested backup account.")
             case .interruption: return String(localized: "A limit may run out within 20 minutes. No confirmed backup.")
             case .reserve: return String(localized: "Every account in this group has 5% or less left on a shared limit.")
@@ -29,6 +30,9 @@ struct PlanningSignal {
     func message(at now: Date) -> String {
         guard let out else { return kind.message }
         let clock = UsagePace.clock(out, now: now)
+        if kind == .prepare {
+            return String(localized: "At this pace the limit may run out at \(clock). Save a checkpoint before the next long task.")
+        }
         if kind == .switchSoon {
             return String(localized: "May run out at \(clock). Check the backup in your dashboard.")
         }
@@ -36,20 +40,31 @@ struct PlanningSignal {
         return String(localized: "May run out at \(clock). No confirmed backup. Resets \(reset).")
     }
 
+    func suppressed(by sent: [String: Date], now: Date) -> Bool {
+        var keys = [key]
+        if kind == .prepare { keys.append("risk/" + key.dropFirst("prepare/".count)) }
+        return keys.contains { k in
+            guard let expiry = sent[k], expiry > now else { return false }
+            return source == nil || abs(expiry.timeIntervalSince(until)) <= 2
+        }
+    }
+
     // Only common limits are observable here. Never promise a model-specific slot.
     static func backups(_ widgets: [WidgetViewModel], book: DashboardBook, now: Date) -> [AccountID: WidgetViewModel] {
         // The notch and notification click must allocate the same backup.
-        // Already full active accounts go first, then earliest depletion.
-        let order = widgets.compactMap { w -> (WidgetViewModel, Date)? in
+        // A quiet forecast cannot take the only backup from running work.
+        let order = widgets.compactMap { w -> (WidgetViewModel, Int, Date)? in
             switch w.forecast(minutes: 20, now: now) {
-            case .full where ActiveQuotaRisk.detect(w, now: now) != nil: return (w, .distantPast)
-            case .risk(_, let date, _): return (w, date)
+            case .full where ActiveQuotaRisk.detect(w, now: now) != nil: return (w, 0, .distantPast)
+            case .risk(_, let date, _):
+                let active = ActiveQuotaRisk.detect(w, now: now) != nil
+                return (w, active ? 1 : 2, date)
             default: return nil
             }
-        }.sorted { $0.1 < $1.1 }
+        }.sorted { ($0.1, $0.2) < ($1.1, $1.2) }
         var result = [AccountID: WidgetViewModel]()
         var used = Set<AccountID>()
-        for (w, _) in order {
+        for (w, _, _) in order {
             guard let peer = backup(for: w, among: widgets, book: book, now: now, excluding: used) else { continue }
             result[w.id] = peer
             used.insert(peer.id)
@@ -121,7 +136,13 @@ struct PlanningSignal {
                     result.append(Self(target: w.id, key: "reserve/\(folder)/\(w.vendorID)", until: now.addingTimeInterval(21600), kind: .reserve))
                 }
             }
-            guard case .risk(let label, let out, let reset) = w.forecast(minutes: 20, now: now) else { continue }
+            guard case .risk(let label, let out, let reset) = w.forecast(minutes: 20, now: now) else {
+                if let risk = ActiveQuotaRisk.detect(w, now: now), risk.preparing {
+                    result.append(Self(target: w.id, key: "prepare/\(w.id)/\(risk.window)", until: risk.reset,
+                                       kind: .prepare, source: w.id, out: risk.out, issued: now))
+                }
+                continue
+            }
             let backup = alternatives[w.id]
             // until already tracks expiry. Countdown rounding must not re-alert a live window.
             let key = "risk/\(w.id)/\(label)"
