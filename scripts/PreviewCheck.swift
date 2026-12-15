@@ -288,10 +288,13 @@ struct PreviewCheck {
         try capture(replay.padding(16).frame(width: 512), "replay", width: 512, height: 650)
         let owner = examples.accounts[0]
         // A picker transition must use new units for both the amount and the winning interval.
-        let bursts = (0..<7).map { i in
-            LocalUsageEvent(id: String(i), date: now.addingTimeInterval(Double(i - 7) * 300 + 1),
-                            model: "Test", tokens: UsageTokens(input: i == 5 ? 900_000 : 100_000),
-                            reportedDollars: i == 6 ? 9 : 1)
+        var bursts = [LocalUsageEvent]()
+        for i in 0..<7 {
+            let timestamp = now.addingTimeInterval(Double(i - 7) * 300 + 1)
+            let inputs: Int64 = i == 5 ? 900_000 : 100_000
+            let usd: Double = i == 6 ? 9 : 1
+            bursts.append(LocalUsageEvent(id: String(i), date: timestamp, model: "Test",
+                                          tokens: UsageTokens(input: inputs), reportedDollars: usd))
         }
         let trace = DashboardActivity(events: bursts, catalog: nil, now: now, range: .hour, since: .distantPast)
         let insights = ActivityInsights(GroupActivity(members: [owner.dashboardID: owner.vendor],
