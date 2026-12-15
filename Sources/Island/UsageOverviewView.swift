@@ -215,7 +215,7 @@ struct UsageOverviewView: View {
                     GroupUsageView(rows: rows, book: book, focus: focus, filtered: !query.isEmpty, service: service,
                                    now: now, generated: export.generatedAt, example: example, reload: reload,
                                    accounts: matchedAccounts, history: history, live: session.readings,
-                                   range: $chartRange, jump: $activityJump) { selected = $0; groupMode = false }
+                                   minutes: $minutes, range: $chartRange, jump: $activityJump) { selected = $0; groupMode = false }
                 } else if let row = active, let export {
                     DashboardPlanView(row: row, export: export, book: book, now: now, choice: $choice,
                                       minutes: $minutes, history: history, session: session, example: example, select: {

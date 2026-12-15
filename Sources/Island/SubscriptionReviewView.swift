@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SubscriptionReviewView: View {
     let rows: [StatusExport.Account]
+    let book: DashboardBook
     let history: [String: QuotaHistory]
     let activity: GroupActivity
     let example: Bool
@@ -12,6 +13,7 @@ struct SubscriptionReviewView: View {
     private struct Item: Identifiable {
         let row: StatusExport.Account
         let review: SubscriptionReview
+        let scenario: SubscriptionReview
         var id: String { row.dashboardID }
     }
 
@@ -20,7 +22,9 @@ struct SubscriptionReviewView: View {
             guard row.windows.filter({ $0.label == "wk" }).count == 1 else { return nil }
             let stats = example ? SubscriptionReview.example(index, now: activity.at)
                 : SubscriptionReview(samples: history[row.dashboardID]?.samples["wk"] ?? [], now: activity.at)
-            return Item(row: row, review: stats)
+            guard let window = row.windows.first(where: { $0.label == "wk" }) else { return nil }
+            let trusted = history[row.dashboardID]?.comparable(row, window: window, allowLegacy: false) ?? []
+            return Item(row: row, review: stats, scenario: example ? stats : SubscriptionReview(samples: trusted, now: activity.at))
         }
     }
 
@@ -65,7 +69,8 @@ struct SubscriptionReviewView: View {
                         ForEach(UsageOverview.services, id: \.self) { vendor in
                             let peers = accounts.filter { $0.row.vendor == vendor }
                             if peers.count == rows.filter({ $0.vendor == vendor }).count,
-                               let n = SubscriptionReview.equalCapacityCount(peers.map(\.review)), n < peers.count {
+                               SubscriptionReview.comparable(peers.map(\.row), book: book),
+                               let n = SubscriptionReview.equalCapacityCount(peers.map(\.scenario)), n < peers.count {
                                 Label("\(UsageOverview.name(vendor)): peak weekly volume fits \(n) of \(peers.count) equal allowances.",
                                       systemImage: "chart.bar.xaxis").foregroundStyle(theme.accent.ink)
                                 Text("Assumes equal quotas. Short limits and model restrictions may require more accounts.")

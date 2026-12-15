@@ -2,7 +2,7 @@ import Foundation
 
 enum DashboardSuite {
     @MainActor static func run() -> Int {
-        var failures = 0
+        var failures = ReplaySuite.run()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         let sample = UsageOverview.examples(at: now)
         let book = DashboardBook.demo(sample)

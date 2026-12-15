@@ -109,6 +109,8 @@ struct UsageExplorer: View {
     @Binding var interval: Int?
     let open: ((String) -> Void)?
     @Environment(\.islandTheme) private var theme
+    @State private var surge: UsageAnalysis.Surge?
+    @State private var inspect: UsageAnalysis.Key?
     @State private var expanded: UsageAnalysis.Key?
     @State private var limit = 3
     @State private var failed = false
@@ -125,6 +127,10 @@ struct UsageExplorer: View {
             if money && data.combined.total.unpriced {
                 Label("Rankings and shares use priced records only. Dots mark price gaps.", systemImage: "circle.fill")
                     .font(.caption).foregroundStyle(IslandColor.warning)
+            }
+            if let surge, interval == nil || interval == surge.index,
+               let line = report.lines.first(where: { $0.id == surge.id }) {
+                surgeButton(surge, line: line)
             }
             Divider()
             HStack(spacing: 7) {
@@ -216,9 +222,62 @@ struct UsageExplorer: View {
                 }
             }
         }
-        .onChange(of: interval) { _ in expanded = nil; limit = 3 }
-        .onChange(of: money) { _ in expanded = nil; limit = 3 }
+        .onAppear { surge = UsageAnalysis.surge(data, money: money) }
+        .onChange(of: data.at) { _ in surge = UsageAnalysis.surge(data, money: money) }
+        .onChange(of: interval) { index in
+            expanded = inspect
+            limit = 3
+            if let key = inspect, let index {
+                let slice = UsageAnalysis(data: data, rows: rows, interval: index, money: money)
+                if let rank = slice.lines.firstIndex(where: { $0.id == key }) { limit = max(3, rank + 1) }
+            }
+            inspect = nil
+        }
+        .onChange(of: money) { _ in
+            expanded = nil
+            limit = 3
+            surge = UsageAnalysis.surge(data, money: money)
+        }
         .alert("Could not save the report.", isPresented: $failed) { Button("OK") {} }
+    }
+
+    private func surgeButton(_ signal: UsageAnalysis.Surge, line: UsageAnalysis.Line) -> some View {
+        let name = open == nil ? line.model : line.account + " / " + line.model
+        let step = data.range.seconds / Double(data.range.bins)
+        let start = data.at.addingTimeInterval(-data.range.seconds + Double(signal.index) * step)
+        let date = start.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(.ui))
+        func amount(_ value: Double) -> String {
+            if money { return ActivityFormat.cost(.init(usd: value)) }
+            return ActivityFormat.tokens(Int64(clamping: UInt64(value)))
+        }
+        return Button {
+            if interval == signal.index {
+                expanded = line.id
+                let slice = UsageAnalysis(data: data, rows: rows, interval: interval, money: money)
+                if let rank = slice.lines.firstIndex(where: { $0.id == line.id }) { limit = max(limit, rank + 1) }
+            } else {
+                inspect = line.id
+                interval = signal.index
+            }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "waveform.path.ecg").font(.system(size: 17)).foregroundStyle(IslandColor.warning)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 7) {
+                        Text(money ? "API estimate spike" : "Token spike").foregroundStyle(IslandColor.warning)
+                        Text(name).lineLimit(1).truncationMode(.middle).help(name)
+                    }.fontWeight(.semibold)
+                    Text("\(date) / median of \(signal.count) prior active intervals")
+                        .font(.caption).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                Text(amount(signal.baseline) + " → " + amount(signal.observed))
+                    .monospacedDigit().fontWeight(.semibold).fixedSize()
+                Image(systemName: interval == nil ? "chevron.right" : "chevron.down")
+                    .font(.caption2).foregroundStyle(DeskColor.muted)
+            }.font(.system(size: 12)).padding(11)
+                .background(IslandColor.warning.opacity(0.075), in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain)
     }
 
     private func step(_ delta: Int, _ index: Int) -> some View {

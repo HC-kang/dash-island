@@ -15,6 +15,7 @@ struct GroupUsageView: View {
     let accounts: [String: Account]
     let history: [String: QuotaHistory]
     let live: [String: [String: [QuotaHistory.Sample]]]
+    @Binding var minutes: Int
     @Binding var range: ChartRange
     @Binding var jump: ActivityJump?
     let select: (String) -> Void
@@ -29,6 +30,7 @@ struct GroupUsageView: View {
 
     @State private var result: (Request, GroupActivity)?
     @Environment(\.dashboardVisible) private var visible
+    @State private var replay = false
     @State private var money = false
     @State private var interval: Int?
     @ObservedObject private var rates = ExchangeRateStore.shared
@@ -44,16 +46,16 @@ struct GroupUsageView: View {
         let data = result?.0 == key ? result?.1 : nil
         // A selection made through accessibility can arrive while obscured.
         // Resolve it once from disk. Only repeat while the window is visible.
-        let read = interval == nil && (visible || data == nil)
+        let read = !replay && interval == nil && (visible || data == nil)
         return HStack(spacing: 0) {
             DashboardScroll(surface: theme.base.sidebar) {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack {
                         Text("Account trends").font(.system(size: 16, weight: .semibold))
                         Spacer()
-                        Text(range.label).foregroundStyle(DeskColor.muted)
+                        Text((replay ? ChartRange.week : range).label).foregroundStyle(DeskColor.muted)
                     }.padding(.bottom, 8)
-                    ForEach(ranked(data)) { row in
+                    ForEach(replay ? rows : ranked(data)) { row in
                         member(row, activity: data?.accounts[row.dashboardID], loading: data == nil)
                     }
                 }.padding(18)
@@ -62,9 +64,16 @@ struct GroupUsageView: View {
             DashboardScroll(surface: theme.base.paper) {
                 VStack(alignment: .leading, spacing: 16) {
                     header(data)
-                    if let data {
+                    Picker("Group view", selection: $replay) {
+                        Text("Usage trend").tag(false)
+                        Text("Work replay").tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                    if replay {
+                        QuotaReplayView(rows: rows, book: book, now: now, generated: generated, example: example,
+                                        history: history, minutes: $minutes, select: select)
+                    } else if let data {
                         summary(data)
-                        SubscriptionReviewView(rows: rows, history: history, activity: data, example: example,
+                        SubscriptionReviewView(rows: rows, book: book, history: history, activity: data, example: example,
                                                allowScenario: focus != nil && !filtered, select: select)
                     } else {
                         ProgressView().controlSize(.small).frame(maxWidth: .infinity, minHeight: 120)
@@ -117,14 +126,15 @@ struct GroupUsageView: View {
                 HStack(spacing: 6) {
                     if filtered { Text("Search results").foregroundStyle(IslandColor.warning) }
                     if !service.isEmpty { Text(UsageOverview.name(service)) }
-                    if let data {
+                    if let data, !replay {
                         Text("Accounts with calls")
                         Text("\(data.reporting)/\(rows.count)").monospacedDigit()
                     }
                 }.font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
-            ChartRangePicker(range: $range)
+            if replay { Text("Last 7 days").foregroundStyle(DeskColor.muted) }
+            else { ChartRangePicker(range: $range) }
         }
     }
 
@@ -219,7 +229,7 @@ struct GroupUsageView: View {
                         quotaLine(row, w).frame(height: 22)
                     }.font(.caption).monospacedDigit()
                 }
-                if let bin = activity?.total, bin.hasData {
+                if !replay, let bin = activity?.total, bin.hasData {
                     HStack {
                         Text(ActivityFormat.tokens(bin.tokens) + " " + String(localized: "Tokens"))
                         Spacer()
@@ -227,9 +237,9 @@ struct GroupUsageView: View {
                         if bin.unpriced { Image(systemName: "exclamationmark.circle").foregroundStyle(IslandColor.warning) }
                     }.font(.system(size: 12, weight: .medium)).monospacedDigit()
                 }
-                if let notice = activity?.notice {
+                if !replay, let notice = activity?.notice {
                     Text(notice).font(.caption).foregroundStyle(IslandColor.warning)
-                } else if !loading && activity?.total.hasData != true {
+                } else if !replay && !loading && activity?.total.hasData != true {
                     Text(activity == nil ? "Waiting for verified account activity" : "No captured calls in this period")
                         .font(.caption).foregroundStyle(DeskColor.muted)
                 }
@@ -242,7 +252,7 @@ struct GroupUsageView: View {
         let color = VendorLogoView.markTint(for: row.vendor)
         let plot = DashboardHistory(example ? DashboardHistory.example(window, now: now) : history[id]?.samples[label] ?? [],
                                     live: example ? DashboardTrend.example(window, now: now) : live[id]?[label] ?? [],
-                                    window: window, latest: example ? now : row.lastSuccessAt, now: now, range: range)
+                                    window: window, latest: example ? now : row.lastSuccessAt, now: now, range: replay ? .week : range)
         return DashboardCanvas { ctx, size in
             func point(_ s: QuotaHistory.Sample) -> CGPoint {
                 CGPoint(x: 2 + (size.width - 4) * s.at.timeIntervalSince(plot.start) / plot.range.seconds,

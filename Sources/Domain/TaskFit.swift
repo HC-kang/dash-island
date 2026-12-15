@@ -28,9 +28,7 @@ enum TaskFit: Equatable {
               (0...WorkForecast.maxAge).contains(now.timeIntervalSince(observed)),
               row.dashboardState(label: label, current: true, now: now).0 == .ready else { return .unknown }
         let end = now.addingTimeInterval(Double(minutes * 60))
-        let windows = row.windows.filter {
-            $0.label == label || (row.vendor != "agy" && ["5h", "wk", "mo"].contains($0.label))
-        }
+        let windows = row.workWindows(label)
         var risk: (String, Date)?
         var boundary = Date.distantFuture
         var limiting = label

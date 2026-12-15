@@ -27,6 +27,10 @@ Build with `bash build.sh --dashboard` and open `build-dashboard/DashIslandDashb
 
 **My accounts** reads Claude, Codex, Grok and Antigravity quotas from the running Dash Island app’s local status report every 15 seconds. Manage connections in the main island. **Example** works offline. Pick a limit. Dash Island estimates usage from recent local readings and marks the forecast with a dashed line. The chart never sends requests or switches accounts. Select a widget, then **Dashboard** to open that account. The notch settings control, dashboard gear and ⌘, all open the same window. Display preferences apply immediately. Account groups and reset passes share a draft until you save or discard it.
 
+Choose **Group usage** → **Work replay** before starting a 20, 90 or 180 minute task. Each account replays its largest measured increase for each relevant limit in the last seven days. The tightest margin wins. The time shown is the actual observed span, which can be up to 15 minutes shorter. Orca shows this scenario separately from its recent pace forecast. A replay cannot guarantee completion or switch accounts. Older readings assume unchanged limits. Only readings with recorded plan information can inform the equal-allowance subscription comparison.
+
+Select a **Token spike** or **API estimate spike** to inspect the model and interval. The baseline is the median of the preceding 5 to 12 active intervals for that account and model. A spike must reach twice the median and exceed it by at least 4.5 median absolute deviations and either 100,000 tokens or USD 1. Missing prices exclude that interval from cost comparisons. The largest excess in the selected range is shown.
+
 In **Group usage** or **Account activity**, click a bar or **Inspect peak** to pin an interval. Expand a model for input, output, cache reads and cache writes. The largest increase compares the same model and account across two adjacent intervals with captured activity. Yellow dots flag missing prices. CSV exports include the visible scope and all its models, including collapsed rows. They contain account labels and API-equivalent estimates in USD, not invoices. Select **Full period** to resume live activity updates.
 
 Drag a gauge to a group or use **Organize accounts** to move several at once. Pick a period or model on the dashboard to see the next resets and track expiring passes. Group usage is weighted by reported limits or published Claude session ratios for unambiguous tiers. The optional Codex Reset alert reads the public tracker every 15 minutes. It never changes individual quotas.
@@ -224,6 +228,10 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 **내 계정**은 기본 앱이 저장한 Claude, Codex, Grok, Antigravity 사용량을 15초마다 읽는다. 연결은 기본 앱의 노치에서 관리한다. **예시**는 로그인 없이 사용할 수 있다. 한도를 선택하면 최근 기록에서 사용 속도를 구하고 20분, 90분, 180분 뒤의 사용량을 예측한다. 그래프는 서비스에 요청을 보내거나 계정을 바꾸지 않는다.
 
 노치에서 위젯을 누른 뒤 **대시보드**를 누르면 선택한 계정의 사용량을 볼 수 있다. 노치 왼쪽의 설정 버튼, 대시보드의 톱니바퀴, 단축키 ⌘,로 같은 창에서 설정을 연다. 표시 설정은 바꾸는 즉시 적용된다. **계정과 그룹**, **초기화권**에서 바꾼 내용은 한 번에 저장하거나 취소할 수 있다.
+
+**그룹 사용량**에서 **작업 리허설**을 열고 20분, 90분, 180분 중 하나를 고른다. 앱은 계정별로 최근 7일 동안 각 한도에서 사용률이 가장 많이 늘어난 구간을 찾는다. 같은 양을 다시 쓴다고 가정하고 여유가 가장 적은 한도를 표시한다. 실제 관측 구간은 선택한 시간보다 최대 15분 짧을 수 있다. Orca에서는 최근 속도로 예측한 결과와 리허설 결과를 따로 보여 준다. 리허설은 작업 완료를 보장하지 않는다. 과거에 등급 기록이 없으면 당시와 한도가 같다고 가정한다. 구독 수를 비교할 때는 등급 기록이 없는 구간을 제외한다.
+
+**토큰 급증**이나 **API 환산액 급증**을 누르면 급증한 구간과 모델이 열린다. 기준은 같은 계정에서 같은 모델을 쓴 직전 5-12개 구간의 중앙값이다. 사용량이 기준의 2배 이상이고 증가폭이 중앙값 절대 편차의 4.5배 이상일 때만 비교한다. 증가폭이 10만 토큰 이상이거나 금액 보기에서 1달러 이상인 구간 중 증가폭이 가장 큰 구간을 표시한다. 단가가 빠진 구간은 금액 비교에서 제외한다.
 
 **그룹 사용량**이나 **계정 사용량**에서 막대를 누르거나 **최대 구간 보기**를 선택한다. 모델을 펼치면 입력, 출력, 캐시 읽기, 캐시 쓰기 토큰 수를 볼 수 있다. 앱은 직전 구간과 선택한 구간에 모두 기록이 있는 계정과 모델을 비교해 증가폭이 가장 큰 조합을 표시한다. 노란 점은 단가를 확인할 수 없는 기록이 있는 구간을 나타낸다. **전체 기간**을 누르면 사용량 그래프가 다시 자동으로 갱신된다.
 

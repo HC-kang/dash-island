@@ -27,7 +27,8 @@ final class QuotaHistoryStore: ObservableObject {
         let windows = snapshot.allWindows.filter(\.isReported)
         for window in windows.prefix(6) where window.cached != true && window.accessBlocked != true &&
             windows.filter({ $0.displayLabel == window.displayLabel }).count == 1 {
-            h.record(window: window.displayLabel, used: window.usedFraction, at: at, resetAt: window.resetAt)
+            h.record(window: window.displayLabel, used: window.usedFraction, at: at, resetAt: window.resetAt,
+                     basis: .init(tier: StatusExport.Account.tier(snapshot.plan), limit: window.limitTokens))
         }
         h.samples = h.samples.mapValues { $0.filter { $0.at >= at.addingTimeInterval(-QuotaHistory.retention) } }
             .filter { !$0.value.isEmpty }

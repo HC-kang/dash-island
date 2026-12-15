@@ -131,6 +131,14 @@ struct OrcaPreflightView: View {
                     }.frame(height: 4).accessibilityHidden(true)
                 }
                 verdict(entry, now: now).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                if entry.state == .ready, let advice {
+                    let replay = QuotaReplay.assess(entry.row, label: advice.label, minutes: minutes, now: now,
+                        generated: source.readings.report.generatedAt, history: source.readings.history[entry.row.dashboardID])
+                    if case .measured = replay {
+                        Divider()
+                        ReplayVerdict(result: replay, now: now, compact: true)
+                    }
+                }
                 if let alternative = advice?.alternative {
                     Divider()
                     Button { close(alternative.row) } label: {

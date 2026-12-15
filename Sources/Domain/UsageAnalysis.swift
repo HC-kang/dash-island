@@ -137,3 +137,49 @@ extension DashboardActivity.Bin {
         return money ? usd : Double(tokens)
     }
 }
+
+extension UsageAnalysis {
+    struct Surge {
+        let id: Key
+        let index: Int
+        let baseline: Double
+        let observed: Double
+        let count: Int
+        var delta: Double { observed - baseline }
+    }
+
+    /// Rank excess above the preceding active intervals, not raw volume.
+    /// The median and median absolute deviation resist a single large run.
+    static func surge(_ data: GroupActivity, money: Bool) -> Surge? {
+        func median(_ values: [Double]) -> Double {
+            let sorted = values.sorted()
+            return (sorted[(sorted.count - 1) / 2] + sorted[sorted.count / 2]) / 2
+        }
+        var best: Surge?
+        for account in data.accounts.keys.sorted() {
+            guard let activity = data.accounts[account], activity.notice == nil else { continue }
+            for model in activity.models.keys.sorted() where !model.isEmpty {
+                guard let bins = activity.models[model]?.bins, bins.count >= 6 else { continue }
+                var history = [Double]()
+                for index in bins.keys.sorted() {
+                    guard let bin = bins[index]?.amount, !money || !bin.unpriced,
+                          let value = bin.value(money), value.isFinite, value > 0 else { continue }
+                    defer {
+                        if history.count == 12 { history.removeFirst() }
+                        history.append(value)
+                    }
+                    guard history.count >= 5 else { continue }
+                    let typical = median(history)
+                    let delta = value - typical
+                    guard value >= 2 * typical, delta >= (money ? 1 : 100_000),
+                          delta >= 4.5 * median(history.map { abs($0 - typical) }) else { continue }
+                    if delta > (best?.delta ?? 0) || (delta == best?.delta && index > (best?.index ?? -1)) {
+                        best = Surge(id: Key(account: account, model: model), index: index,
+                                     baseline: typical, observed: value, count: history.count)
+                    }
+                }
+            }
+        }
+        return best
+    }
+}

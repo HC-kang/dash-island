@@ -40,12 +40,13 @@ struct ResetPass: Codable, Equatable, Identifiable, Sendable {
 }
 
 extension StatusExport.Account {
+    func workWindows(_ label: String) -> [StatusExport.Window] {
+        windows.filter { $0.label == label || (vendor != "agy" && ["5h", "wk", "mo"].contains($0.label)) }
+    }
+
     func dashboardState(label: String, current: Bool, now: Date) -> (DashboardPlan.State, [StatusExport.Window]) {
         guard accessDenied != true else { return (.incomplete, []) }
-        let common = ["5h","wk","mo"]
-        let relevant = windows.filter {
-            $0.label == label || (vendor != "agy" && common.contains($0.label))
-        }
+        let relevant = workWindows(label)
         let reliable = current && relevant.contains(where: { $0.label == label }) && missingPair == nil &&
             Set(relevant.map(\.label)).count == relevant.count &&
             relevant.allSatisfy { $0.cached != true && $0.blocked != true && ($0.resetAt ?? .distantPast) > now }

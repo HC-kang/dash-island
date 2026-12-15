@@ -283,6 +283,9 @@ struct PreviewCheck {
         try capture(UsageOverviewView(fixture: examples), "insight", width: 1060, height: 1060)
         try capture(UsageOverviewView(fixture: examples, showGroup: true), "group-usage", width: 1060, height: 1090)
         try capture(UsageOverviewView(fixture: examples, showGroup: true), "group-narrow", width: 850, height: 805)
+        let replay = QuotaReplayView(rows: examples.accounts, book: .demo(examples), now: now, generated: now,
+                                     example: true, history: [:], minutes: .constant(90), select: { _ in })
+        try capture(replay.padding(16).frame(width: 512), "replay", width: 512, height: 650)
         let owner = examples.accounts[0]
         let events = [(-420, 1.0), (-100, 3.0), (-45, nil)].enumerated().map { index, pair in
             LocalUsageEvent(id: String(index), date: now.addingTimeInterval(Double(pair.0)),

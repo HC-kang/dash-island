@@ -39,6 +39,23 @@ struct SubscriptionReview {
         cycles = found
     }
 
+    /// Unknown weekly capacity is not implied by a matching plan name.
+    /// Even a hypothetical comparison needs one explicit group and tier.
+    static func comparable(_ rows: [StatusExport.Account], book: DashboardBook) -> Bool {
+        guard rows.count > 1, let first = rows.first, let folder = book.profile(first).folder,
+              book.folders.contains(where: { $0.id == folder }),
+              let tier = first.plan, StatusExport.Account.tier(tier) == tier, tier != "Max",
+              Set(rows.map(\.dashboardID)).count == rows.count else { return false }
+        let limits = rows.compactMap { $0.windows.first(where: { $0.label == "wk" })?.limit }
+        guard limits.isEmpty || (limits.count == rows.count && Set(limits).count == 1 && (limits.first ?? 0) > 0)
+        else { return false }
+        return rows.allSatisfy {
+            $0.vendor == first.vendor && book.profile($0).folder == folder &&
+            $0.plan == tier && StatusExport.Account.tier(book.tier($0)) == tier &&
+            $0.windows.filter { $0.label == "wk" }.count == 1
+        }
+    }
+
     /// A volume-only counterfactual. Require two matching reset weeks.
     /// Never compare different services or assume a multiplier for a tier.
     static func equalCapacityCount(_ members: [Self]) -> Int? {

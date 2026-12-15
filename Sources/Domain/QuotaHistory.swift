@@ -4,11 +4,17 @@ import Foundation
 /// panel and dashboard. Keep the latest observation per 15 minutes, splitting
 /// buckets at resets. Optional fields keep the original files readable.
 struct QuotaHistory: Codable, Equatable, Sendable {
+    struct Basis: Codable, Equatable, Sendable {
+        let tier: String?
+        let limit: Int64?
+    }
+
     struct Sample: Codable, Equatable, Sendable {
         var at: Date
         var used: Double
         var resetAt: Date? = nil
         var bucketStart: Date? = nil
+        var basis: Basis? = nil
     }
 
     static let bucket: TimeInterval = 15 * 60
@@ -16,13 +22,13 @@ struct QuotaHistory: Codable, Equatable, Sendable {
 
     var samples: [String: [Sample]] = [:]
 
-    mutating func record(window: String, used: Double, at: Date, resetAt: Date? = nil) {
+    mutating func record(window: String, used: Double, at: Date, resetAt: Date? = nil, basis: Basis? = nil) {
         var list = samples[window] ?? []
         guard used.isFinite, list.last.map({ $0.at <= at }) ?? true else { return }
-        var sample = Sample(at: at, used: min(max(used, 0), 1), resetAt: resetAt)
+        var sample = Sample(at: at, used: min(max(used, 0), 1), resetAt: resetAt, basis: basis)
         if let last = list.last,
            at.timeIntervalSince(last.bucketStart ?? last.at) < Self.bucket,
-           last.resetAt == resetAt, sample.used >= last.used {
+           last.basis == basis, last.resetAt == resetAt, sample.used >= last.used {
             sample.bucketStart = last.bucketStart ?? last.at
             list[list.count - 1] = sample
         } else {
@@ -30,6 +36,20 @@ struct QuotaHistory: Codable, Equatable, Sendable {
         }
         let cutoff = at.addingTimeInterval(-Self.retention)
         samples[window] = list.filter { $0.at >= cutoff }
+    }
+
+    /// Do not mix old and new plans after an observed change, even when the
+    /// user later returns to the original tier. Legacy history remains usable
+    /// only as a conditional replay, never to size a subscription.
+    func comparable(_ row: StatusExport.Account, window: StatusExport.Window,
+                    allowLegacy: Bool) -> [Sample] {
+        let list = samples[window.label] ?? []
+        let current = Basis(tier: row.plan, limit: window.limit)
+        let cut = list.lastIndex { sample in
+            guard let basis = sample.basis else { return !allowLegacy }
+            return basis != current
+        }
+        return cut.map { Array(list.dropFirst($0 + 1)) } ?? list
     }
 
     func series(window: String, days: Int, now: Date) -> [Sample] {
