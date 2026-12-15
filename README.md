@@ -25,7 +25,7 @@ macOS 노치·메뉴바 아일랜드 — **여러 벤더·여러 계정** AI 사
 
 Build with `bash build.sh --dashboard` and open `build-dashboard/DashIslandDashboard.app`. When Dash Island is running, the launcher opens its dashboard and exits. Press ⌘R to refresh limits for the filtered accounts, subject to provider cooldowns. When Dash Island is closed, the standalone dashboard reads saved usage and history without starting provider sessions.
 
-**Account** reads Claude, Codex, Grok and Antigravity quotas from the running Dash Island app’s local status report every 15 seconds. Manage connections in the main island. **More** → **Try example** works offline. Pick a limit. Dash Island estimates usage from recent local readings and marks the forecast with a dashed line. The chart never sends requests or switches accounts. Select a widget, then **Dashboard** to open that account. The notch settings control, dashboard gear and ⌘, all open the same window. Display preferences apply immediately. Account groups and reset passes share a draft until you save or discard it.
+**Account** reads Claude, Codex, Grok and Antigravity quotas from the running Dash Island app’s local status report every 15 seconds. When the main app has no accounts yet, choose a service in the dashboard or use **Add an account** in the notch. Manage existing connections in the notch. **More** → **Try example** works offline. Pick a limit. Dash Island estimates usage from recent local readings and marks the forecast with a dashed line. The chart never sends requests or switches accounts. Select a widget, then **Dashboard** to open that account. The notch settings control, dashboard gear and ⌘, all open the same window. Display preferences apply immediately. Account groups and reset passes share a draft until you save or discard it.
 
 Click the grid icon on the expanded notch to open the dashboard. Right-click the icon to switch groups. Choose **Task allocation** at the top of the dashboard. Pick 20, 90 or 180 minutes. The plan separates folders, suggests one account per service and keeps Claude general work and Fable on distinct verified logins. When both need the same login, choose which task gets it. Uncheck busy accounts to try another allocation. A quota-only row has too little history to count as a suggestion. A reset during the task requires a new check. The terminal button copies a command for a suggested account. Select the model in the terminal. Copy again if you change the login before running the command.
 
@@ -35,7 +35,7 @@ In **Task allocation**, expand **Work replay** before starting a 20, 90 or 180 m
 
 Select a **Token spike** or **API estimate spike** to inspect the model and interval. The baseline is the median of the preceding 5 to 12 active intervals for that account and model. A spike must reach twice the median and exceed it by at least 4.5 median absolute deviations and either 100,000 tokens or USD 1. Missing prices exclude that interval from cost comparisons. The largest excess in the selected range is shown.
 
-In **Group usage** or **Account activity**, click a bar or **Inspect peak** to pin an interval. Expand a model for input, output, cache reads and cache writes. The largest increase compares the same model and account across two adjacent intervals with captured activity. Yellow dots flag missing prices. CSV exports include the visible scope and all its models, including collapsed rows. They contain account labels and API-equivalent estimates in USD, not invoices. Select **Full period** to resume live activity updates.
+In **Group usage** or **Account activity**, click a bar or **Inspect peak** to pin an interval. The interval opens the model breakdown. For the entire group, expand **By account and model** or **By service**. Expand a model for input, output, cache reads and cache writes. The largest increase compares the same model and account across two adjacent intervals with captured activity. Yellow dots flag missing prices. CSV exports include the visible scope and all its models, including collapsed rows. They contain account labels and API-equivalent estimates in USD, not invoices. Select **Full period** to resume live activity updates.
 
 Drag a gauge to a group or use **More** → **Organize accounts** to move several at once. Pick a period or model on the dashboard to see the next resets and track expiring passes. Group usage is weighted by reported limits or published Claude session ratios for unambiguous tiers. The optional Codex Reset alert reads the public tracker every 15 minutes. It never changes individual quotas.
 
@@ -229,7 +229,7 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 
 `bash build.sh --dashboard`로 빌드한 `build-dashboard/DashIslandDashboard.app`을 연다. Dash Island가 실행 중이면 실행기가 기존 앱의 대시보드를 열고 종료한다. ⌘R을 누르면 필터에 맞는 계정 중 서비스별 대기 시간이 지난 계정의 한도를 다시 조회한다. Dash Island가 꺼져 있으면 대시보드는 서비스에 로그인하지 않고 저장된 사용량과 추이를 보여 준다.
 
-**계정**은 기본 앱이 저장한 Claude, Codex, Grok, Antigravity 사용량을 15초마다 읽는다. 연결은 기본 앱의 노치에서 관리한다. **더 보기**의 **예시 보기**는 로그인 없이 사용할 수 있다. 한도를 선택하면 최근 기록에서 사용 속도를 구하고 20분, 90분, 180분 뒤의 사용량을 예측한다. 그래프는 서비스에 요청을 보내거나 계정을 바꾸지 않는다.
+**계정**은 기본 앱이 저장한 Claude, Codex, Grok, Antigravity 사용량을 15초마다 읽는다. 기본 앱에 계정이 없으면 대시보드에서 서비스를 고르거나 노치에서 **계정 추가**를 누른다. 기존 연결은 노치에서 관리한다. **더 보기**의 **예시 보기**는 로그인 없이 사용할 수 있다. 한도를 선택하면 최근 기록에서 사용 속도를 구하고 20분, 90분, 180분 뒤의 사용량을 예측한다. 그래프는 서비스에 요청을 보내거나 계정을 바꾸지 않는다.
 
 노치에서 위젯을 누른 뒤 **대시보드**를 누르면 선택한 계정의 사용량을 볼 수 있다. 노치 왼쪽의 설정 버튼, 대시보드의 톱니바퀴, 단축키 ⌘,로 같은 창에서 설정을 연다. 표시 설정은 바꾸는 즉시 적용된다. **계정과 그룹**, **초기화권**에서 바꾼 내용은 한 번에 저장하거나 취소할 수 있다.
 
@@ -241,7 +241,7 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 
 **토큰 급증**이나 **API 환산액 급증**을 누르면 급증한 구간과 모델이 열린다. 기준은 같은 계정에서 같은 모델을 쓴 직전 5-12개 구간의 중앙값이다. 사용량이 기준의 2배 이상이고 증가폭이 중앙값 절대 편차의 4.5배 이상일 때만 비교한다. 증가폭이 10만 토큰 이상이거나 금액 보기에서 1달러 이상인 구간 중 증가폭이 가장 큰 구간을 표시한다. 단가가 빠진 구간은 금액 비교에서 제외한다.
 
-**그룹 사용량**이나 **계정 사용량**에서 막대를 누르거나 **최대 구간 보기**를 선택한다. 모델을 펼치면 입력, 출력, 캐시 읽기, 캐시 쓰기 토큰 수를 볼 수 있다. 앱은 직전 구간과 선택한 구간에 모두 기록이 있는 계정과 모델을 비교해 증가폭이 가장 큰 조합을 표시한다. 노란 점은 단가를 확인할 수 없는 기록이 있는 구간을 나타낸다. **전체 기간**을 누르면 사용량 그래프가 다시 자동으로 갱신된다.
+**그룹 사용량**이나 **계정 사용량**에서 막대를 누르거나 **최대 구간 보기**를 선택한다. 구간을 선택하면 모델별 내역이 열린다. 그룹의 전체 기간 내역은 **계정별 모델 사용량**이나 **서비스별 사용량**을 펼쳐 본다. 모델을 펼치면 입력, 출력, 캐시 읽기, 캐시 쓰기 토큰 수를 볼 수 있다. 앱은 직전 구간과 선택한 구간에 모두 기록이 있는 계정과 모델을 비교해 증가폭이 가장 큰 조합을 표시한다. 노란 점은 단가를 확인할 수 없는 기록이 있는 구간을 나타낸다. **전체 기간**을 누르면 사용량 그래프가 다시 자동으로 갱신된다.
 
 저장 버튼을 누르면 현재 필터와 기간에 속하는 모든 모델의 내역을 CSV로 저장한다. 접힌 행도 포함한다. 파일에는 계정 표시명과 미국 달러 기준 API 환산 추정액이 들어간다. 실제 구독 청구액과 다를 수 있다.
 

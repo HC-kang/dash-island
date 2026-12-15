@@ -29,13 +29,19 @@ struct TaskAllocation {
         let fable: Bool
         let pick: Pick?
         let hold: Hold?
+        var suggested: Bool { pick.map { $0.evidence != .limits } ?? false }
         var id: String { vendor + (fable ? "/Fable" : "") }
     }
     struct Section: Identifiable {
         let id: String
         let folder: UUID?
         let lanes: [Lane]
-        var supported: Int { lanes.filter { $0.pick.map { $0.evidence != .limits } == true }.count }
+        var supported: Int { lanes.filter(\.suggested).count }
+
+        // Keep provider order within each tier. Never compare percentages across services.
+        var displayLanes: [Lane] {
+            lanes.filter(\.suggested) + lanes.filter { !$0.suggested && $0.hold != .refresh }
+        }
     }
     let sections: [Section]
 

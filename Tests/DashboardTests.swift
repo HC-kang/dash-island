@@ -39,6 +39,20 @@ enum DashboardSuite {
             try assertEqual(at.timeIntervalSince(now), 300, accuracy: 1)
             try assertTrue(task(180).recommendation == nil)
             try assertTrue(plan(x).recommendation == nil)
+            let original = x.accounts[0]
+            x.accounts[0].windows[0].usedPercent = 100
+            let blocked = task(90)
+            try assertTrue(blocked.recommendation == nil)
+            try assertEqual(blocked.entries.first { $0.id == original.id }?.state, .full)
+            try assertEqual(blocked.firstInterruption, at)
+            x.accounts[0] = original
+            x.accounts[0].uniqueLogin = false
+            try assertEqual(x.accounts[0].dashboardState(label: "wk", current: true, now: now).0, .incomplete)
+            try assertEqual(TaskFit.assess(x.accounts[0], label: "wk", now: now, minutes: 20,
+                                          history: history[original.dashboardID], session: .init(), example: false), .unknown)
+            try assertTrue(task(20).recommendation == nil)
+            try assertTrue(task(20).used == nil)
+            x.accounts[0].uniqueLogin = true
             x.accounts[0].accessDenied = true
             try assertTrue(task(20).recommendation == nil)
         }

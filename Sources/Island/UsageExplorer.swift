@@ -130,6 +130,7 @@ struct UsageExplorer: View {
     @Environment(\.islandTheme) private var theme
     @State private var inspect: UsageAnalysis.Key?
     @State private var expanded: UsageAnalysis.Key?
+    @State private var showModels = false
     @State private var limit = 3
     @State private var failed = false
 
@@ -162,7 +163,17 @@ struct UsageExplorer: View {
                         Label("Full period", systemImage: "xmark.circle.fill")
                     }.buttonStyle(.plain).foregroundStyle(theme.accent.ink).fixedSize()
                 } else {
-                    Text(open == nil ? "By model" : "By account and model").fontWeight(.semibold)
+                    if open == nil {
+                        Text("By model").fontWeight(.semibold)
+                    } else {
+                        Button { showModels.toggle() } label: {
+                            HStack(spacing: 7) {
+                                Image(systemName: showModels ? "chevron.down" : "chevron.right").font(.caption)
+                                Text("By account and model").fontWeight(.semibold)
+                                Text("\(report.lines.count)").foregroundStyle(DeskColor.muted)
+                            }.frame(height: 26).contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityValue(showModels ? Text("Expanded") : Text("Collapsed"))
+                    }
                     Spacer(minLength: 0)
                     if let peak {
                         Button { interval = peak } label: {
@@ -220,7 +231,7 @@ struct UsageExplorer: View {
                     }.padding(11).background(theme.accent.color.opacity(0.065), in: RoundedRectangle(cornerRadius: 9))
                 }.buttonStyle(.plain)
             }
-            if !report.lines.isEmpty {
+            if !report.lines.isEmpty, open == nil || interval != nil || showModels {
                 LazyVStack(spacing: 1) {
                     ForEach(report.lines.prefix(limit)) { line in
                         detail(line, total: report.total)

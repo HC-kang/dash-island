@@ -98,6 +98,10 @@ enum ReplaySuite {
             try assertTrue(!match(book))
             peer.windows[1].limit = anchor.windows[1].limit
             try assertTrue(match(book))
+            peer.uniqueLogin = false
+            try assertTrue(!match(book))
+            peer.uniqueLogin = true
+            try assertTrue(match(book))
             var conflict = book
             conflict.profiles[peer.dashboardID]?.tier = "Pro"
             conflict.profiles[anchor.dashboardID]?.tier = "Pro"

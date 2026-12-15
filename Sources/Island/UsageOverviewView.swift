@@ -109,7 +109,7 @@ struct UsageOverviewView: View {
     @State private var choice = ""
     @State private var example = false
     @State private var query = ""
-    @State private var remaining = false
+    @State private var remainingOverride: Bool?
     @State private var minutes = 90
     @State private var session = DashboardSession()
     private enum Page { case account, activity, allocation }
@@ -218,10 +218,20 @@ struct UsageOverviewView: View {
         for i in demoData.accounts.indices { demoData.accounts[i].lastSuccessAt = now }
     }
 
+    private var firstRun: Bool {
+        #if ISLAND_PREVIEW || ISLAND_SPLIT
+        return false
+        #else
+        return !example && !failed && data?.accounts.isEmpty == true && AccountStore.shared.accounts.isEmpty
+        #endif
+    }
+
     private var dashboard: some View {
         VStack(spacing: 0) {
             GeometryReader { proxy in toolbar(compact: proxy.size.width < 970) }.frame(height: headerHeight)
-            GeometryReader { proxy in controls(compact: proxy.size.width < 980) }.frame(height: 43)
+            if !firstRun {
+                GeometryReader { proxy in controls(compact: proxy.size.width < 980) }.frame(height: 43)
+            }
             if page == .account, !rows.isEmpty {
                 DashboardRail(rows: rows, book: book, anchor: active, choice: choice, now: now, current: current, token: token, move: move) { selected = $0; page = .account }
             }
@@ -245,7 +255,9 @@ struct UsageOverviewView: View {
                     ScrollViewReader { scroll in
                         DashboardScroll(surface: preferences.baseTone.paper) {
                             AccountOverview(row: row, tier: book.tier(row), now: now, current: current(row), example: example,
-                                            remaining: $remaining, minutes: $minutes, history: history[row.dashboardID], session: session,
+                                            remaining: Binding(get: { remainingOverride ?? (preferences.displayMode == .remaining) },
+                                                               set: { remainingOverride = $0 }),
+                                            minutes: $minutes, history: history[row.dashboardID], session: session,
                                             live: session.readings[row.dashboardID] ?? [:], choice: $choice,
                                             range: $chartRange, account: example ? nil : matchedAccounts[row.dashboardID], jump: $activityJump, reload: reload)
                                 .padding(18)
@@ -255,7 +267,8 @@ struct UsageOverviewView: View {
                         }
                     }.id(row.id)
                 } else {
-                    empty.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if firstRun { welcome.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                    else { empty.frame(maxWidth: .infinity, maxHeight: .infinity) }
                 }
             }
         }
@@ -304,6 +317,7 @@ struct UsageOverviewView: View {
         }
         .font(.system(size: 13)).foregroundStyle(Color.white.opacity(0.96))
         .background(preferences.baseTone.paper).environment(\.colorScheme, .dark)
+        .onChange(of: preferences.displayMode) { _ in remainingOverride = nil }
         .onChange(of: active?.vendor) { _ in choice = "" }
         .alert("Cannot save. Reopen the editor to check for changes.", isPresented: $saveError) { Button("OK") {} }
         #if ISLAND_DASHBOARD
@@ -449,7 +463,19 @@ struct UsageOverviewView: View {
         }
     }
 
-    private func toolbar(compact: Bool) -> some View {
+    @ViewBuilder private func toolbar(compact: Bool) -> some View {
+        if firstRun {
+            HStack {
+                Text("Dash Island").font(.headline)
+                DashboardDragArea().frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button { settings(.general) } label: {
+                    Image(systemName: "gearshape").frame(width: 30, height: 30).contentShape(Rectangle())
+                }.buttonStyle(DashboardHeaderButton()).help("Settings").accessibilityLabel("Settings")
+            }.padding(.leading, 97).padding(.trailing, 12).frame(height: headerHeight)
+        } else { dashboardToolbar(compact: compact) }
+    }
+
+    private func dashboardToolbar(compact: Bool) -> some View {
         HStack(spacing: compact ? 2 : 5) {
             ForEach([""] + UsageOverview.services, id: \.self) { key in
                 let count = grouped.filter { key.isEmpty || $0.vendor == key }.count
@@ -625,6 +651,32 @@ struct UsageOverviewView: View {
             }
         }
     }
+
+    private var welcome: some View {
+        VStack(spacing: 12) {
+            Text("Check your limits before you start").font(.system(size: 24, weight: .semibold))
+            Text("Choose a service to add your first account.").foregroundStyle(DeskColor.muted)
+            HStack(spacing: 12) {
+                ForEach(VendorRegistry.all.map(\.id), id: \.self) { id in
+                    if let vendor = VendorRegistry.adapter(for: id) {
+                        Button { AccountChromeActions.beginAdd(adapter: vendor) } label: {
+                            VStack(spacing: 13) {
+                                VendorLogoView(vendorID: id, size: 27)
+                                Text(UsageOverview.name(id)).fontWeight(.medium)
+                            }.frame(width: 126, height: 100)
+                                .background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
+                                .contentShape(Rectangle())
+                        }.buttonStyle(DashboardHeaderButton(radius: 16))
+                            .accessibilityLabel(Text(vendor.displayName)).accessibilityHint("Add an account")
+                    }
+                }
+            }.padding(.vertical, 14)
+            Button { switchSource(true); page = .account } label: {
+                Label("Try example", systemImage: "flask").fontWeight(.medium)
+                    .foregroundStyle(preferences.islandTheme.accent.ink)
+            }.buttonStyle(.plain)
+        }
+    }
 }
 
 private struct AccountOverview: View {
@@ -673,7 +725,10 @@ private struct AccountOverview: View {
                     Text("Remaining").tag(true)
                 }.pickerStyle(.segmented).labelsHidden().fixedSize()
             }
-            if !current {
+            if row.uniqueLogin == false {
+                Label("Duplicate login. Check account settings.", systemImage: "exclamationmark.triangle")
+                    .font(.system(size: 12)).foregroundStyle(IslandColor.warning)
+            } else if !current {
                 Label(row.accessDenied == true ? "Service blocked usage" : row.health == "error" ? "Reading failed. Showing the previous values." : "Previous reading. Check the time before using these values.",
                       systemImage: "clock.badge.exclamationmark")
                     .font(.system(size: 12)).foregroundStyle(IslandColor.warning)
@@ -715,7 +770,7 @@ private struct AccountOverview: View {
         let (state, blockers) = row.dashboardState(label: window.label, current: current, now: now)
         let weeklyOnly = row.weeklyOnlyForecast(label: window.label, current: current, now: now)
         return TrendCard(window: window, history: measured, trend: trend, tint: tint,
-                         remaining: remaining, fresh: fresh && (state == .ready || weeklyOnly), weeklyOnly: weeklyOnly, state: state,
+                         duplicateLogin: row.uniqueLogin == false, remaining: remaining, fresh: fresh && (state == .ready || weeklyOnly), weeklyOnly: weeklyOnly, state: state,
                          blockers: blockers.map { WorkForecast.windowName($0.label) }.joined(separator: ", "),
                          range: $range, minutes: minutes)
     }

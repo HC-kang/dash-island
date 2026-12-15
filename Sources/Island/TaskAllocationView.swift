@@ -51,7 +51,7 @@ struct TaskAllocationView: View {
         let folder = book.folders.first { $0.id == section.folder }
         let count = section.supported
         let pending = section.lanes.filter { $0.hold == .refresh }
-        let visible = section.lanes.filter { $0.hold != .refresh }
+        let visible = section.displayLanes
         let tint = book.accent(section.folder)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
@@ -84,7 +84,7 @@ struct TaskAllocationView: View {
                         account(pick)
                         if !example, accounts[pick.row.dashboardID] != nil { copyButton(pick) }
                     } else if let hold = lane.hold {
-                        reason(hold).foregroundStyle(DeskColor.muted).font(.callout)
+                        reason(hold).foregroundStyle(holdTint(hold)).font(.callout)
                         Spacer(minLength: 0)
                         if hold == .shared {
                             Button {
@@ -125,12 +125,12 @@ struct TaskAllocationView: View {
         return Button { select(row.id) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(row.label).font(.system(size: 14, weight: .semibold)).lineLimit(1).truncationMode(.middle)
+                    Text(row.label).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(row.label)
                     if pick.active {
                         Image(systemName: "waveform").foregroundStyle(IslandColor.warning).help("Recent local activity")
                     }
                     if let tier = book.tier(row) {
-                        Text(tier).foregroundStyle(DeskColor.muted).font(.caption).lineLimit(1)
+                        Text(tier).foregroundStyle(DeskColor.muted).font(.caption).lineLimit(1).layoutPriority(-1)
                     }
                     Spacer(minLength: 2)
                     if let margin = pick.margin {
@@ -142,25 +142,13 @@ struct TaskAllocationView: View {
                         Text("Pace until \(UsagePace.clock(until, now: now))").foregroundStyle(accent)
                     }
                 }.lineLimit(1).minimumScaleFactor(0.78)
-                if let margin = pick.margin {
-                    GeometryReader { geo in
-                        let width = geo.size.width / 100
-                        HStack(spacing: 2) {
-                            if margin.window.usedPercent > 0 {
-                                Color.white.opacity(0.32).frame(width: max(0, width * CGFloat(margin.window.usedPercent) - 2))
-                            }
-                            accent.opacity(0.6).frame(width: max(1, width * CGFloat(margin.peak.points) - 2))
-                            accent.frame(maxWidth: .infinity)
-                        }.clipShape(Capsule())
-                    }.frame(height: 4).accessibilityHidden(true)
-                }
                 let w = pick.margin?.window ?? pick.window
                 HStack(spacing: 5) {
                     Text(WorkForecast.windowName(w.label)).lineLimit(1).truncationMode(.middle)
                     Text("\(w.usedPercent)% used")
                     if let m = pick.margin { Text("Peak +\(m.peak.points) pp") }
                     Spacer(minLength: 1)
-                    if let reset = w.resetAt { Text("Reset \(UsagePace.clock(reset, now: now))") }
+                    Text("Next reset \(UsagePace.clock(pick.reset, now: now))")
                 }.font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.78)
                 if pick.preservesFable {
                     Text("Fable limit reached. General work is still available.")
@@ -171,6 +159,13 @@ struct TaskAllocationView: View {
                 }
             }.monospacedDigit().contentShape(Rectangle())
         }.buttonStyle(.plain).help("View account in dashboard")
+    }
+
+    private func holdTint(_ hold: TaskAllocation.Hold) -> Color {
+        switch hold {
+        case .risk, .reset, .full: return IslandColor.warning
+        default: return DeskColor.muted
+        }
     }
 
     private func reason(_ hold: TaskAllocation.Hold) -> Text {

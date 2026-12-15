@@ -422,3 +422,17 @@
 "One task per account" = "One task per account";
 "Antigravity changes HOME for the CLI session." = "Antigravity changes HOME for the CLI session.";
 "Fable limit reached. General work is still available." = "Fable limit reached. General work is still available.";
+"Selected account at limit" = "Selected account at limit";
+"No confirmed alternative" = "No confirmed alternative";
+"Other accounts" = "Other accounts";
+"By service" = "By service";
+"Next reset %@" = "Next reset %@";
+"Notch summary" = "Notch summary";
+"Closest to limit" = "Closest to limit";
+"Show notch on" = "Show notch on";
+"Disconnected display" = "Disconnected display";
+"Using another screen until this display reconnects." = "Using another screen until this display reconnects.";
+"Likely to cover %lld min" = "Likely to cover %lld min";
+"At this pace, capacity should last through today." = "At this pace, capacity should last through today.";
+"Another account may run out at %@." = "Another account may run out at %@.";
+"Choose a service to add your first account." = "Choose a service to add your first account.";

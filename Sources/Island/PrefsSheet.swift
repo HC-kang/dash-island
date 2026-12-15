@@ -6,6 +6,8 @@ struct PrefsSheet: View {
     @ObservedObject private var launchAtLogin = LaunchAtLoginStore.shared
     @ObservedObject private var targetDisplay = TargetDisplayStore.shared
     let page: SettingsPage
+    @State private var displays = DisplayInfo.all()
+    @State private var customizeGlance = false
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
@@ -57,13 +59,6 @@ struct PrefsSheet: View {
             }
 
             #endif
-            prefBlock(title: "UPDATES") {
-                Text("Updates depend on activity and service limits. Idle accounts refresh every 15 minutes.")
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(DeskColor.muted)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
             prefBlock(title: "GENERAL") {
                 HStack {
                     Text("Launch at Login")
@@ -97,6 +92,8 @@ struct PrefsSheet: View {
                     .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
+                Text("Updates depend on activity and service limits. Idle accounts refresh every 15 minutes.")
+                    .font(.callout).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
             }
         }.onAppear { launchAtLogin.refresh() }
     }
@@ -119,37 +116,74 @@ struct PrefsSheet: View {
                     .labelsHidden()
                     .frame(width: 170)
                 }
-                Text("Count available accounts for")
-                    .font(Typography.settingsRow)
-                    .foregroundStyle(.white.opacity(0.88))
-                HStack(spacing: 12) {
-                    ForEach(VendorRegistry.all.map { ($0.id, $0.displayName) }, id: \.0) { id, name in
-                        Toggle(name, isOn: Binding(
-                            get: { preferences.glanceTotalVendors.contains(id) },
-                            set: { on in
-                                var next = preferences.glanceTotalVendors.filter { $0 != id }
-                                if on { next.append(id) }
-                                preferences.glanceTotalVendors = next
+                Divider()
+                DisclosureGroup(isExpanded: $customizeGlance) {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 12) {
+                            ForEach(VendorRegistry.all.map { ($0.id, $0.displayName) }, id: \.0) { id, name in
+                                Toggle(name, isOn: Binding(
+                                    get: { preferences.glanceTotalVendors.contains(id) },
+                                    set: { on in
+                                        var next = preferences.glanceTotalVendors.filter { $0 != id }
+                                        if on { next.append(id) }
+                                        preferences.glanceTotalVendors = next
+                                    }
+                                ))
+                                .toggleStyle(.checkbox)
+                                .font(.system(size: 11))
                             }
-                        ))
-                        .toggleStyle(.checkbox)
-                        .font(.system(size: 11))
+                        }
+                        Text("Choose services to count available accounts. Unknown readings are listed separately.")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(DeskColor.muted)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }.padding(.top, 8)
+                } label: {
+                    HStack {
+                        Text("Notch summary").font(Typography.settingsRow)
+                        Spacer()
+                        let vendors = VendorRegistry.all.filter { preferences.glanceTotalVendors.contains($0.id) }
+                        if vendors.isEmpty {
+                            Text("Closest to limit").foregroundStyle(DeskColor.muted)
+                        } else {
+                            Text("Available accounts").foregroundStyle(DeskColor.muted)
+                            ForEach(vendors.map(\.id), id: \.self) { id in
+                                VendorLogoView(vendorID: id, size: 13)
+                            }
+                        }
                     }
                 }
-                Text("Choose services to count available accounts. Unknown readings are listed separately.")
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(DeskColor.muted)
-                    .fixedSize(horizontal: false, vertical: true)
             }
 
             prefBlock(title: "SCREEN") {
-                screenPicker
-                Text("Auto: notched if available. Follow cursor: island hops to the display under the mouse. Or pin a specific screen.")
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(DeskColor.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Text("Show notch on").font(Typography.settingsRow)
+                    Spacer()
+                    Picker("Show notch on", selection: Binding(
+                        get: { targetDisplay.choice.rawValue },
+                        set: { targetDisplay.choice = .init(rawValue: $0) }
+                    )) {
+                        Text("Auto").tag("auto")
+                        Text("Follow cursor").tag("followCursor")
+                        if case .stable(let id) = targetDisplay.choice, !displays.contains(where: { $0.stableID == id }) {
+                            Text("Disconnected display").tag(id)
+                        }
+                        ForEach(displays, id: \.stableID) { info in
+                            Text(info.name).tag(info.stableID)
+                        }
+                    }.labelsHidden().frame(maxWidth: 230)
+                }
+                if case .stable(let id) = targetDisplay.choice, !displays.contains(where: { $0.stableID == id }) {
+                    Label("Using another screen until this display reconnects.", systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(IslandColor.warning)
+                } else if targetDisplay.choice == .auto {
+                    Text("Notched if available").font(.callout).foregroundStyle(DeskColor.muted)
+                }
             }
-
+        }
+        .onAppear { displays = DisplayInfo.all() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didChangeScreenParametersNotification)) { _ in
+            displays = DisplayInfo.all()
         }
     }
 
@@ -174,76 +208,6 @@ struct PrefsSheet: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
         }
-    }
-
-    private var screenPicker: some View {
-        let displays = DisplayInfo.all()
-        return VStack(alignment: .leading, spacing: 6) {
-            screenRow(
-                title: "Auto",
-                subtitle: "Notched if available",
-                selected: targetDisplay.choice == .auto
-            ) {
-                targetDisplay.choice = .auto
-            }
-            screenRow(
-                title: "Follow cursor",
-                subtitle: "Hops to the display under the mouse",
-                selected: targetDisplay.choice == .followCursor
-            ) {
-                targetDisplay.choice = .followCursor
-            }
-            ForEach(displays, id: \.stableID) { info in
-                let selected: Bool = {
-                    if case .stable(let id) = targetDisplay.choice { return id == info.stableID }
-                    return false
-                }()
-                let badge = [
-                    info.isBuiltin ? String(localized: "Built-in") : String(localized: "External"),
-                    info.hasNotch ? String(localized: "notch") : nil
-                ].compactMap { $0 }.joined(separator: ", ")
-                screenRow(
-                    title: info.name,
-                    subtitle: badge,
-                    selected: selected
-                ) {
-                    targetDisplay.choice = .stable(id: info.stableID)
-                }
-            }
-        }
-    }
-
-    private func screenRow(
-        title: String,
-        subtitle: String,
-        selected: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(selected ? preferences.rimAccent.ink : Color.white.opacity(0.28))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(LocalizedStringKey(title))
-                        .font(Typography.settingsRow)
-                        .foregroundStyle(.white.opacity(0.92))
-                        .lineLimit(1)
-                    Text(LocalizedStringKey(subtitle))
-                        .font(.system(size: 12, weight: .regular))
-                        .foregroundStyle(DeskColor.muted)
-                        .lineLimit(1)
-                }
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.white.opacity(selected ? 0.10 : 0.04))
-            )
-        }
-        .buttonStyle(.plain)
     }
 
     private func prefToggle(_ title: String, isOn: Binding<Bool>) -> some View {

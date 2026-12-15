@@ -28,6 +28,20 @@ enum TaskAllocationSuite {
                            history: history ? [a.dashboardID: log, b.dashboardID: log] : [:], matched: Set(rows.map(\.dashboardID)),
                            excluded: excluded).sections.flatMap(\.lanes)
         }
+        failures += check("display order leads with supported tasks, preserves risks and groups refresh requests") {
+            let model = sample.accounts[4]
+            let candidate = TaskAllocation.Pick(row: model, window: model.windows[0], evidence: .pace,
+                margin: nil, until: now.addingTimeInterval(3600), active: false, preservesFable: false,
+                reset: now.addingTimeInterval(7200))
+            let section = TaskAllocation.Section(id: "one", folder: nil, lanes: [
+                .init(vendor: "claude", fable: false, pick: nil, hold: .risk(nil)),
+                .init(vendor: "codex", fable: false, pick: nil, hold: .refresh),
+                .init(vendor: "grok", fable: false, pick: nil, hold: .excluded),
+                .init(vendor: "agy", fable: false, pick: candidate, hold: nil)
+            ])
+            try assertEqual(section.supported, 1)
+            try assertEqual(section.displayLanes.map(\.vendor), ["agy", "claude", "grok"])
+        }
         failures += check("allocation uses spent Fable for general work and protects the other login") {
             let plan = lanes([b,a])
             try assertEqual(plan.map { $0.pick?.row.id }, [a.id,b.id])

@@ -34,6 +34,7 @@ struct GroupUsageView: View {
     @Environment(\.dashboardVisible) private var visible
     let planning: Bool
     @State private var showReplay = false
+    @State private var showServices = false
     @Binding var excluded: Set<String>
     @Binding var preferFable: Set<String>
     let select: (String) -> Void
@@ -218,6 +219,18 @@ struct GroupUsageView: View {
                     .font(.caption).foregroundStyle(IslandColor.warning)
             }
         }.padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
+        if total.hasData {
+            DisclosureGroup("By service", isExpanded: $showServices) {
+                if showServices {
+                    serviceBreakdown(services, data: data, total: total).padding(.top, 10)
+                    Text("Captured calls for current members only. Quotas are shown separately by account.")
+                        .font(.caption).foregroundStyle(DeskColor.muted).padding(.top, 6)
+                }
+            }.font(.system(size: 13, weight: .medium)).padding(.horizontal, 4)
+        }
+    }
+
+    private func serviceBreakdown(_ services: [String], data: GroupActivity, total: DashboardActivity.Bin) -> some View {
         VStack(spacing: 10) {
             ForEach(services, id: \.self) { vendor in
                 if let bin = data.services[vendor]?.total {
@@ -243,8 +256,6 @@ struct GroupUsageView: View {
                 }
             }
         }.padding(.horizontal, 4)
-        Text("Captured calls for current members only. Quotas are shown separately by account.")
-            .font(.caption).foregroundStyle(DeskColor.muted)
     }
 
     private func metric(_ title: LocalizedStringKey, _ value: String) -> some View {
@@ -277,7 +288,10 @@ struct GroupUsageView: View {
                     HStack(spacing: 6) {
                         Text(book.folderName(row)).lineLimit(1)
                         Spacer()
-                        if windows.count == 1, let w = windows.first,
+                        if row.uniqueLogin == false {
+                            Image(systemName: "person.2").foregroundStyle(IslandColor.warning)
+                                .help("Duplicate login. Check account settings.")
+                        } else if windows.count == 1, let w = windows.first,
                            row.current(at: now, generated: generated), w.cached != true, w.blocked != true,
                            (w.resetAt ?? .distantPast) > now {
                             Text(WorkForecast.windowName(label)).lineLimit(1)

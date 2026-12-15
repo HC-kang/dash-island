@@ -50,7 +50,7 @@ struct SubscriptionReview {
         guard limits.isEmpty || (limits.count == rows.count && Set(limits).count == 1 && (limits.first ?? 0) > 0)
         else { return false }
         return rows.allSatisfy {
-            $0.vendor == first.vendor && book.profile($0).folder == folder &&
+            $0.uniqueLogin != false && $0.vendor == first.vendor && book.profile($0).folder == folder &&
             $0.plan == tier && StatusExport.Account.tier(book.tier($0)) == tier &&
             $0.windows.filter { $0.label == "wk" }.count == 1
         }

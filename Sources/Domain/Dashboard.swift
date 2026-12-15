@@ -45,7 +45,7 @@ extension StatusExport.Account {
     }
 
     func dashboardState(label: String, current: Bool, now: Date) -> (DashboardPlan.State, [StatusExport.Window]) {
-        guard accessDenied != true else { return (.incomplete, []) }
+        guard uniqueLogin != false, accessDenied != true else { return (.incomplete, []) }
         let relevant = workWindows(label)
         let reliable = current && relevant.contains(where: { $0.label == label }) && missingPair == nil &&
             Set(relevant.map(\.label)).count == relevant.count &&
@@ -73,7 +73,7 @@ extension StatusExport.Account {
     /// The common short window may be absent on an otherwise current weekly
     /// report. This supports a conditional weekly estimate, never a work recommendation.
     func weeklyOnlyForecast(label: String, current: Bool, now: Date) -> Bool {
-        guard accessDenied != true, current, label == "wk", missingPair == "5h", windows.filter({ $0.label == label }).count == 1 else { return false }
+        guard uniqueLogin != false, accessDenied != true, current, label == "wk", missingPair == "5h", windows.filter({ $0.label == label }).count == 1 else { return false }
         let known = windows.filter { ["wk", "mo"].contains($0.label) }
         return Set(known.map(\.label)).count == known.count &&
             known.allSatisfy { $0.cached != true && $0.blocked != true && $0.usedPercent < 100 && ($0.resetAt ?? .distantPast) > now }
@@ -197,6 +197,14 @@ struct DashboardPlan {
         entries.first { if case .likely = $0.fit { return true }; return false }
     }
 
+    /// A known interruption takes priority over an unknown peer's history.
+    var firstInterruption: Date? {
+        entries.compactMap { entry -> Date? in
+            if case .interruption(_, let date) = entry.fit { return date }
+            return nil
+        }.min()
+    }
+
     init(book: DashboardBook, export: StatusExport, anchor: Row, label: String, now: Date,
          minutes: Int = 90, history: [String: QuotaHistory] = [:],
          session: DashboardSession = .init(), example: Bool = false) {
@@ -230,7 +238,7 @@ struct DashboardPlan {
         var complete = true
         for (i, row) in peers.enumerated() {
             let window = windows[i]
-            let current = row.current(at: now, generated: export.generatedAt)
+            let current = row.uniqueLogin != false && row.current(at: now, generated: export.generatedAt)
             if current, let w = window, w.cached != true, w.blocked != true, let reset = w.resetAt,
                reset > now, let units = weights[i] {
                 total += units

@@ -5,6 +5,7 @@ struct TrendCard: View {
     let history: DashboardHistory
     let trend: DashboardTrend
     let tint: Color
+    let duplicateLogin: Bool
     let remaining: Bool
     let fresh: Bool
     let weeklyOnly: Bool
@@ -55,7 +56,7 @@ struct TrendCard: View {
                 HStack(spacing: 12) {
                     metric(remaining ? "Used" : "Remaining", "\(remaining ? window.usedPercent : 100 - window.usedPercent)%", tint)
                     metric("Recent pace", pace.rate.map { points($0) + " %p/h" } ?? "—")
-                    metric(weeklyOnly ? "Weekly depletion" : "Estimated depletion", eta, pace.exhausts != nil ? IslandColor.warning : .white)
+                    metric(weeklyOnly ? "Weekly depletion" : "Estimated depletion", eta, projection?.reachesLimit == true ? IslandColor.warning : .white)
                 }
             }
             if history.samples.isEmpty {
@@ -64,16 +65,18 @@ struct TrendCard: View {
                 HistoryPlot(history: history, tint: tint, remaining: remaining, projection: projection)
                     .frame(height: 130)
             }
-            HStack(spacing: 8) {
-                Image(systemName: state == .full ? "exclamationmark.circle.fill" : projection == nil ? "clock" : "waveform.path.ecg").foregroundStyle(state == .full ? IslandColor.warning : tint)
-                Text(message).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 0)
-                if let budget = pace.budget, !weeklyOnly, state == .ready {
-                    Text(pace.daily ? "Daily budget" : "Hourly budget")
-                        .foregroundStyle(DeskColor.muted)
-                    Text(points(budget) + " %p").monospacedDigit().fixedSize()
-                }
-            }.font(.system(size: 12))
+            if !duplicateLogin {
+                HStack(spacing: 8) {
+                    Image(systemName: state == .full ? "exclamationmark.circle.fill" : projection == nil ? "clock" : "waveform.path.ecg").foregroundStyle(state == .full ? IslandColor.warning : tint)
+                    Text(message).font(.system(size: 12, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if let budget = pace.budget, !weeklyOnly, state == .ready {
+                        Text(pace.daily ? "Daily budget" : "Hourly budget")
+                            .foregroundStyle(DeskColor.muted)
+                        Text(points(budget) + " %p").monospacedDigit().fixedSize()
+                    }
+                }.font(.system(size: 12))
+            }
             if weeklyOnly {
                 Label("Weekly only. The 5-hour limit is unknown.", systemImage: "info.circle")
                     .font(.system(size: 11)).foregroundStyle(IslandColor.warning)

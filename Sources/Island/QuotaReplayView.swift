@@ -38,7 +38,9 @@ struct QuotaReplayView: View {
                                 if let tier = book.tier(row) { Text(tier).font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1) }
                                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(DeskColor.muted)
                             }
-                            if result == .refresh, !row.current(at: now, generated: generated),
+                            if row.uniqueLogin == false {
+                                Text("Duplicate login. Check account settings.").foregroundStyle(IslandColor.warning)
+                            } else if result == .refresh, !row.current(at: now, generated: generated),
                                row.accessDenied != true, let history = history[row.dashboardID],
                                row.windows.filter({ $0.label == target }).count == 1,
                                let w = row.windows.first(where: { $0.label == target }),
