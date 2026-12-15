@@ -5,17 +5,59 @@ import Combine
 /// The app owns polling, notifications and credentials. Only window state
 /// and scoped refresh requests cross the private, inherited socket.
 private enum ViewMessage: Codable, Sendable {
-    case ready, show, shown, closing, groupsSaved, sync
+    case ready, shown, closing, groupsSaved, sync
+    case show(DashboardDestination)
     case focus(UUID?)
+    case preferences(ViewPreferences)
+    case login(Bool), refreshAll, quit
     case toggleFeed(Bool)
     case refresh(UUID, Set<String>, Bool)
     case refreshed(UUID, Bool, Int)
     case state(ViewState)
 }
 
+// The helper never registers itself for login or requests notification access.
+// Read once when it connects, then send preference edits back to the owner.
+struct ViewPreferences: Codable, Sendable, Equatable {
+    let base, accent, mode, currency, ears, display: String
+    let rim, alerts, planning: Bool
+    let vendors: [String]
+
+    @MainActor init() {
+        let p = PreferencesStore.shared
+        base = p.baseTone.rawValue
+        accent = p.rimAccent.rawValue
+        mode = p.displayMode.rawValue
+        currency = p.displayCurrency.rawValue
+        ears = p.glanceEarsMode.rawValue
+        display = TargetDisplayStore.shared.choice.rawValue
+        rim = p.glanceRim
+        alerts = p.alertNotifications
+        planning = p.planningAlerts
+        vendors = p.glanceTotalVendors
+    }
+
+    @MainActor func apply() {
+        let p = PreferencesStore.shared
+        if let v = PreferencesStore.BaseTone(rawValue: base), p.baseTone != v { p.baseTone = v }
+        if let v = PreferencesStore.RimAccent(rawValue: accent), p.rimAccent != v { p.rimAccent = v }
+        if let v = PreferencesStore.DisplayMode(rawValue: mode), p.displayMode != v { p.displayMode = v }
+        if let v = CurrencyDisplay.Currency(rawValue: currency), p.displayCurrency != v { p.displayCurrency = v }
+        if let v = IslandGlance.EarsMode(rawValue: ears), p.glanceEarsMode != v { p.glanceEarsMode = v }
+        if TargetDisplayStore.shared.choice.rawValue != display { TargetDisplayStore.shared.choice = .init(rawValue: display) }
+        if p.glanceRim != rim { p.glanceRim = rim }
+        if p.alertNotifications != alerts { p.alertNotifications = alerts }
+        if p.glanceTotalVendors != vendors { p.glanceTotalVendors = vendors }
+        if p.planningAlerts != planning {
+            p.planningAlerts = planning
+            if planning && !DashboardSessionHost.isView { AlertCenter.shared.enablePlanning() }
+        }
+    }
+}
+
 private struct ViewState: Codable, Sendable {
-    var base: String
-    var accent: String
+    var preferences: ViewPreferences
+    var login: Bool
     var feed: Bool
     var latest: Date?
     var checked: Date?
@@ -72,15 +114,18 @@ final class DashboardSessionHost {
     private var pending: [UUID: CheckedContinuation<(Bool, Int), Never>] = [:]
     private(set) var offers: [String: [ResetPass]] = [:]
 
-    func open() {
-        if Self.isView { UsageOverviewWindow.shared.present(); return }
+    private var destination = DashboardDestination.overview
+
+    func open(_ destination: DashboardDestination = .overview) {
+        self.destination = destination
+        if Self.isView { UsageOverviewWindow.shared.present(destination); return }
         if localWindow, UsageOverviewWindow.shared.window?.contentViewController != nil {
-            UsageOverviewWindow.shared.present()
+            UsageOverviewWindow.shared.present(destination)
             return
         }
         localWindow = false
         if let link {
-            if ready { link.send(.show) }
+            if ready { link.send(.show(destination)) }
             return
         }
         let url = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/IslandView.app/Contents/MacOS/IslandView")
@@ -110,7 +155,7 @@ final class DashboardSessionHost {
     private func fallback() {
         localWindow = true
         Log.app.warn("Dashboard helper unavailable, using local window")
-        UsageOverviewWindow.shared.present()
+        UsageOverviewWindow.shared.present(destination)
     }
 
     private func disconnect() {
@@ -134,7 +179,7 @@ final class DashboardSessionHost {
                            LimitResetCenter.shared.objectWillChange]
             Publishers.MergeMany(sources).debounce(for: .milliseconds(40), scheduler: RunLoop.main)
                 .sink { [weak self] in self?.sendState() }.store(in: &subscriptions)
-            connection.send(.show)
+            connection.send(.show(destination))
         case .shown: shown = true
         case .closing:
             disconnect()
@@ -143,6 +188,12 @@ final class DashboardSessionHost {
             store.reload()
             if id == nil || store.book.folders.contains(where: { $0.id == id }) { store.focus = id }
         case .toggleFeed(let enabled): GlobalResetFeed.shared.set(enabled)
+        case .preferences(let change): change.apply()
+        case .login(let value):
+            LaunchAtLoginStore.shared.setEnabled(value)
+            sendState()
+        case .refreshAll: UsageOrchestrator.shared.refresh()
+        case .quit: NSApp.terminate(nil)
         case .sync: sendState()
         case let .refresh(id, scope, manual):
             guard scope.count <= AccountStore.maxAccounts else { return }
@@ -155,14 +206,13 @@ final class DashboardSessionHost {
     }
 
     private func sendState() {
-        let prefs = PreferencesStore.shared
         let feed = GlobalResetFeed.shared
         let now = Date()
         var passes: [String: [ResetPass]] = [:]
         for w in UsageOrchestrator.shared.widgets where !w.identityMismatch {
             passes[w.vendorID + "/" + w.id.short] = LimitResetCenter.shared.dashboardPasses(w.id, now: now)
         }
-        link?.send(.state(ViewState(base: prefs.baseTone.rawValue, accent: prefs.rimAccent.rawValue,
+        link?.send(.state(ViewState(preferences: ViewPreferences(), login: LaunchAtLoginStore.shared.isEnabled,
             feed: feed.enabled, latest: feed.latest, checked: feed.checked, failed: feed.failed,
             denied: feed.denied, offers: passes)))
     }
@@ -189,13 +239,13 @@ final class DashboardSessionHost {
 
     private func receiveInView(_ message: ViewMessage) {
         switch message {
-        case .show:
-            UsageOverviewWindow.shared.present()
+        case .show(let destination):
+            shown = true
+            UsageOverviewWindow.shared.present(destination)
             link?.send(.shown)
         case .state(let s):
-            let prefs = PreferencesStore.shared
-            if let base = PreferencesStore.BaseTone(rawValue: s.base), prefs.baseTone != base { prefs.baseTone = base }
-            if let accent = PreferencesStore.RimAccent(rawValue: s.accent), prefs.rimAccent != accent { prefs.rimAccent = accent }
+            if !shown { s.preferences.apply() }
+            LaunchAtLoginStore.shared.mirror(s.login)
             GlobalResetFeed.shared.mirror(s.feed, latest: s.latest, checked: s.checked, failed: s.failed, denied: s.denied)
             offers = s.offers
         case .focus(let id):
@@ -216,6 +266,11 @@ final class DashboardSessionHost {
     func select(_ id: UUID?) {
         if Self.isView { link?.send(.focus(id)) }
     }
+
+    func update(_ prefs: ViewPreferences) { if Self.isView { link?.send(.preferences(prefs)) } }
+    func login(_ value: Bool) { link?.send(.login(value)) }
+    func refreshAll() { link?.send(.refreshAll) }
+    func quit() { link?.send(.quit) }
 
     func toggleFeed(_ value: Bool) { link?.send(.toggleFeed(value)) }
 

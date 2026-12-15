@@ -3,27 +3,13 @@ import SwiftUI
 struct PassWallet: View {
     let row: StatusExport.Account
     let example: Bool
-    let save: (DashboardBook, DashboardBook) throws -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var original: DashboardBook
-    @State private var passes: [ResetPass]
-    @State private var failed = false
-
-    init(row: StatusExport.Account, book: DashboardBook, example: Bool,
-         save: @escaping (DashboardBook, DashboardBook) throws -> Void) {
-        self.row = row
-        self.example = example
-        self.save = save
-        _original = State(initialValue: book)
-        _passes = State(initialValue: book.profile(row).passes)
-    }
+    @Binding var passes: [ResetPass]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack {
                 VendorLogoView(vendorID: row.vendor, size: 23)
                 Text(row.label).font(.title2.bold()).lineLimit(1)
-                Text("Reset passes").foregroundStyle(.secondary)
                 if example { Text("Example").foregroundStyle(.orange) }
                 Spacer()
                 Menu {
@@ -32,7 +18,7 @@ struct PassWallet: View {
                     }
                 } label: { Label("Add pass", systemImage: "plus") }.fixedSize()
             }
-            ScrollView {
+            ScrollView(.vertical, showsIndicators: false) {
                 VStack(alignment: .leading, spacing: 12) {
                     if passes.isEmpty {
                         ForEach(row.passes ?? []) { pass in
@@ -67,19 +53,9 @@ struct PassWallet: View {
                         }.padding(14).background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 13))
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }
+            }.frame(minHeight: 0, maxHeight: .infinity)
             Text("Manual entries replace the reported list. Update them after use. This does not redeem passes.")
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                if failed { Text("Cannot save. Reopen the editor to check for changes.").foregroundStyle(.orange) }
-                Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Done") {
-                    var draft = original
-                    draft.profiles[row.dashboardID, default: .init()].passes = passes
-                    do { try save(draft, original); dismiss() } catch { failed = true }
-                }.keyboardShortcut(.defaultAction)
-            }
-        }.padding(22).frame(width: 490, height: 370).preferredColorScheme(.dark)
+        }.padding(22)
     }
 }

@@ -333,7 +333,7 @@
 "Choose a model to check its quota" = "한도를 확인할 모델을 선택하세요";
 "Select a model" = "모델 선택";
 "Dash Island / Usage" = "Dash Island 사용량";
-"Usage overview" = "전체 사용량";
+"Usage overview" = "대시보드";
 "All" = "전체";
 "Source" = "데이터";
 "My accounts" = "내 계정";
@@ -366,7 +366,7 @@
 "Pick a limit and move the slider to try a different pace. Stripes mark the time between hitting that limit and the next reset or task end." = "한도를 고르고 슬라이더를 움직여 사용 속도를 바꿔 보세요. 빗금은 한도에 도달한 뒤 초기화되거나 작업이 끝날 때까지의 시간입니다.";
 "Isolated login" = "별도 로그인";
 "Model" = "모델";
-"Dash Island / Dashboard" = "Dash Island 계기판";
+"Dash Island / Dashboard" = "Dash Island 대시보드";
 "Groups & plans" = "그룹과 요금제";
 "Personal" = "개인";
 "Work" = "회사";
@@ -570,7 +570,7 @@
 "%lld running" = "실행 %lld개";
 "%lld waiting" = "응답 대기 %lld개";
 "Task count unavailable" = "작업 수 미확인";
-"View account in dashboard" = "계기판에서 계정 보기";
+"View account in dashboard" = "대시보드에서 계정 보기";
 "Same-group alternative" = "같은 그룹의 추천 계정";
 "Limit checked %@" = "한도 조회 %@";
 "Could not match the selected Orca account." = "Orca에서 선택한 계정을 식별하지 못했습니다.";
@@ -581,3 +581,15 @@
 "Likely enough for %lld min at the recent pace" = "최근 속도라면 %lld분 작업에 충분해 보입니다.";
 "Too little recent change to predict task completion." = "최근 사용량 변화가 작거나 기록이 부족해 예측을 보류합니다.";
 "%lld%% used" = "%lld%% 사용";
+"Dashboard" = "대시보드";
+"Account" = "계정";
+"General" = "일반";
+"Appearance" = "디자인";
+"Notch & display" = "노치와 화면";
+"Notifications" = "알림";
+"Accounts & groups" = "계정과 그룹";
+"Alerts" = "알림 설정";
+"Save or discard your edits first." = "변경 사항을 저장하거나 취소하세요.";
+"Discard edits" = "변경 취소";
+"Changes apply immediately" = "바로 적용됩니다";
+"Account unavailable. Refresh the dashboard." = "계정을 찾지 못했습니다. 대시보드를 새로 고치세요.";

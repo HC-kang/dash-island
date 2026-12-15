@@ -164,7 +164,7 @@ final class IslandWindowController {
         ) { [weak self] _ in
             Task { @MainActor in
                 // Don't steal focus from prefs / dialog mid-edit.
-                if PrefsWindowController.shared.isOpen { return }
+                if DashboardNavigation.shared.settings != nil { return }
                 if IslandDialogController.shared.isOpen { return }
                 if IslandDialogController.shared.isProgressOpen { return }
                 // Accessory apps need a real activation for Menu / contextMenu to open.

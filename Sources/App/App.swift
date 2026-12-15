@@ -36,6 +36,12 @@ struct DashIslandApp: App {
 
     var body: some Scene {
         Settings { EmptyView() }
+            .commands {
+                CommandGroup(replacing: .appSettings) {
+                    Button("Settings") { UsageOverviewWindow.open(.settings) }
+                        .keyboardShortcut(",", modifiers: .command)
+                }
+            }
         #if ISLAND_DASHBOARD
         MenuBarExtra("Dash Island Dashboard", systemImage: "gauge.with.dots.needle.50percent") {
             Button("Dash Island / Dashboard") { UsageOverviewWindow.open() }
@@ -130,6 +136,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return true
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if DashboardNavigation.shared.mayClose() { return .terminateNow }
+        UsageOverviewWindow.shared.window?.makeKeyAndOrderFront(nil)
+        return .terminateCancel
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         #if ISLAND_DASHBOARD
         return CommandLine.arguments.contains("--orca")
@@ -156,7 +168,7 @@ private struct PreviewMenu: View {
         }
         Divider()
         if !usage.widgets.isEmpty { Button("Refresh") { usage.refresh() } }
-        Button("Settings") { PrefsWindowController.shared.show() }.keyboardShortcut(",")
+        Button("Settings") { UsageOverviewWindow.open(.settings) }.keyboardShortcut(",")
         Button("Quit Dash Island") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
 }

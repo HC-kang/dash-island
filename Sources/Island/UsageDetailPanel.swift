@@ -365,6 +365,16 @@ struct UsageDetailView: View {
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
             Spacer()
+            Button {
+                UsageOverviewWindow.open(.account(provider, initial.id))
+            } label: {
+                Label("Dashboard", systemImage: "arrow.up.right.square")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(accent).fixedSize()
+                    .padding(.horizontal, 10).frame(height: 28)
+                    .background(accent.opacity(0.12), in: Capsule())
+                    .contentShape(Capsule())
+            }.buttonStyle(.plain).help("View account in dashboard")
             Button { UsageDetailPanel.shared.close() } label: {
                 Image(systemName: "xmark").font(.system(size: 12, weight: .medium))
                     .frame(width: 28, height: 28).contentShape(Circle())

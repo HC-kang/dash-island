@@ -1,7 +1,6 @@
 import SwiftUI
 
 private let mint = Color(red: 0.35, green: 0.88, blue: 0.74)
-private let ink = Color(red: 0.056, green: 0.065, blue: 0.076)
 private let smoke = Color(white: 0.71)
 
 extension DashboardBook {
@@ -25,10 +24,7 @@ struct DashboardEditor: View {
     typealias Row = StatusExport.Account
     let rows: [Row]
     let example: Bool
-    let save: (DashboardBook, DashboardBook) throws -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var original: DashboardBook
-    @State private var draft: DashboardBook
+    @Binding var draft: DashboardBook
     @State private var picked: Set<String>
     @State private var hover: String?
     @State private var target: UUID?
@@ -37,20 +33,16 @@ struct DashboardEditor: View {
     @State private var rename: UUID?
     @State private var name = ""
     @State private var removing: DashboardBook.Folder?
-    @State private var failure = false
     @State private var undo: DashboardBook?
     @State private var moved = ""
     @State private var dragKey = UUID().uuidString
     private func token(_ row: Row) -> String { dragKey + "-" + row.dashboardID.hashValue.description }
 
-    init(rows: [Row], book: DashboardBook, selected: String?, example: Bool,
-         save: @escaping (DashboardBook, DashboardBook) throws -> Void) {
+    init(rows: [Row], draft: Binding<DashboardBook>, selected: String?, example: Bool) {
         self.rows = rows
-        self.save = save
         self.example = example
         _picked = State(initialValue: Set([selected].compactMap { $0 }))
-        _original = State(initialValue: book)
-        _draft = State(initialValue: book)
+        _draft = draft
     }
 
     private var visible: [Row] {
@@ -96,7 +88,7 @@ struct DashboardEditor: View {
                         Text("Plan tier").frame(width: 92)
                         Text("Group").frame(width: 83)
                     }.padding(.horizontal, 12).frame(height: 26).font(.system(size: 12)).foregroundStyle(smoke)
-                    ScrollView {
+                    ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 5) {
                             ForEach(visible, id: \.id) { row in account(row) }
                             if visible.isEmpty { Text("No matching accounts").foregroundStyle(smoke).padding(28) }
@@ -112,40 +104,29 @@ struct DashboardEditor: View {
                                 .background(.white.opacity(0.09), in: Circle())
                         }.help("Add group")
                     }.frame(height: 26)
-                    ScrollView {
+                    ScrollView(showsIndicators: false) {
                         VStack(spacing: 9) {
                             ForEach(draft.folders) { folder in destination(folder) }
                             destination(nil)
                         }
                     }
                     Text("Select accounts or drag them here.").font(.caption).foregroundStyle(smoke)
-                }.frame(width: 227)
+                }.frame(minWidth: 172, idealWidth: 205, maxWidth: 227)
             }.padding(.horizontal, 21).padding(.bottom, 14)
             Divider()
             HStack(spacing: 14) {
-                if failure {
-                    Text("Cannot save. Reopen the editor to check for changes.").foregroundStyle(.orange)
-                } else {
-                    Text(picked.isEmpty && !moved.isEmpty ? moved : String(localized: "\(picked.count) selected"))
-                        .foregroundStyle(picked.isEmpty ? smoke : mint)
-                    if let undo {
-                        Button {
-                            draft = undo
-                            self.undo = nil
-                            moved = ""
-                        } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.foregroundStyle(smoke)
-                    }
+                Text(picked.isEmpty && !moved.isEmpty ? moved : String(localized: "\(picked.count) selected"))
+                    .foregroundStyle(picked.isEmpty ? smoke : mint)
+                if let undo {
+                    Button {
+                        draft = undo
+                        self.undo = nil
+                        moved = ""
+                    } label: { Label("Undo", systemImage: "arrow.uturn.backward") }.foregroundStyle(smoke)
                 }
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction).foregroundStyle(smoke)
-                Button {
-                    do { try save(draft, original); dismiss() } catch { failure = true }
-                } label: {
-                    Text("Done").fontWeight(.semibold).foregroundStyle(ink).frame(width: 82, height: 32)
-                        .background(mint, in: Capsule())
-                }.keyboardShortcut(.defaultAction)
-            }.padding(.horizontal, 24).frame(height: 64)
-        }.frame(width: 780, height: 528).background(ink).foregroundStyle(.white)
+            }.padding(.horizontal, 24).frame(height: 48)
+        }.foregroundStyle(.white)
             .buttonStyle(.plain).preferredColorScheme(.dark)
             .onChange(of: visible.map(\.dashboardID)) { _ in
                 picked.formIntersection(visible.map(\.id))
@@ -235,7 +216,7 @@ struct DashboardEditor: View {
             .background(chosen ? mint.opacity(0.09) : .white.opacity(hover == row.id ? 0.085 : 0.035), in: RoundedRectangle(cornerRadius: 13))
             .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(chosen ? mint.opacity(0.57) : .clear))
             .onHover { hover = $0 ? row.id : nil }
-            .draggable(token(row)) { Text(row.label).padding(12).background(ink, in: Capsule()) }
+            .draggable(token(row)) { Text(row.label).padding(12).background(Color.black, in: Capsule()) }
     }
 
     private func override(_ row: Row, _ value: String) {

@@ -12,7 +12,6 @@ struct IslandRootView: View {
     @ObservedObject private var preferences = PreferencesStore.shared
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    @State private var prefsOpen = false
     @State private var dialogOpen = false
     @State private var menuTracking = false
     @State private var statusPanelOpen = false
@@ -39,10 +38,9 @@ struct IslandRootView: View {
     /// Expanded shell tuck-away before window shrinks to compact.
     private let collapseShellNs: UInt64 = 140_000_000
 
-    /// Prefs, dialogs, menus, status popover — keep island expanded.
+    /// Dialogs, menus, status popover — keep island expanded.
     private var blockingOverlay: Bool {
-        prefsOpen
-            || dialogOpen
+        dialogOpen
             || menuTracking
             || statusPanelOpen
             || detailsOpen
@@ -127,7 +125,6 @@ struct IslandRootView: View {
             #if ISLAND_COMPACT
             if let entry = start?() {
                 pointerInside = entry.inside
-                prefsOpen = entry.prefs
                 dialogOpen = entry.dialog
                 detailsOpen = entry.details
                 if pointerInside || entry.click || blockingOverlay {
@@ -168,10 +165,6 @@ struct IslandRootView: View {
                 }
                 scheduleExpandRefresh()
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dashIslandPrefsOpenChanged)) { note in
-            prefsOpen = (note.object as? Bool) ?? PrefsWindowController.shared.isOpen
-            handleOverlayChange()
         }
         .onReceive(NotificationCenter.default.publisher(for: .dashIslandDialogOpenChanged)) { note in
             dialogOpen = (note.object as? Bool)
@@ -214,8 +207,7 @@ struct IslandRootView: View {
     }
 
     private func openPrefs() {
-        // Separate NSPanel — never `.sheet` on the island (that drags the HUD down).
-        PrefsWindowController.shared.show()
+        UsageOverviewWindow.open(.settings)
     }
 
     private func syncExpandedItemCount() {

@@ -10,7 +10,6 @@ final class CompactIslandHost: NSView {
     struct Entry {
         var inside = false
         var click = false
-        var prefs = false
         var dialog = false
         var details = false
     }
@@ -61,7 +60,7 @@ final class CompactIslandHost: NSView {
         NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification)
             .receive(on: DispatchQueue.main).sink { [weak self] _ in self?.updateSurface() }.store(in: &subscriptions)
         let center = NotificationCenter.default
-        for name in [Notification.Name.dashIslandPointerInsideChanged, .dashIslandPrefsOpenChanged,
+        for name in [Notification.Name.dashIslandPointerInsideChanged,
                      .dashIslandDialogOpenChanged, .dashIslandDetailsOpenChanged] {
             center.publisher(for: name).sink { [weak self] n in
                 self?.receive(name, n.object as? Bool ?? false)
@@ -97,7 +96,6 @@ final class CompactIslandHost: NSView {
                 mount()
             }
             return
-        case .dashIslandPrefsOpenChanged: entry.prefs = value
         case .dashIslandDialogOpenChanged: entry.dialog = value
         case .dashIslandDetailsOpenChanged: entry.details = value
         default: return
@@ -130,7 +128,7 @@ final class CompactIslandHost: NSView {
         unload?.cancel()
         unload = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
-            guard let self, model.state == .compact, !entry.inside, !entry.prefs,
+            guard let self, model.state == .compact, !entry.inside,
                   !entry.dialog, !entry.details else { return }
             guard let window = interactive?.window else { return }
             frame = interactive?.frame ?? frame

@@ -68,7 +68,7 @@
 "Choose a model to check its quota" = "Choose a model to check its quota";
 "Select a model" = "Select a model";
 "Dash Island / Usage" = "Dash Island / Usage";
-"Usage overview" = "Usage overview";
+"Usage overview" = "Dashboard";
 "All" = "All";
 "Source" = "Source";
 "My accounts" = "My accounts";
@@ -322,3 +322,15 @@
 "Likely enough for %lld min at the recent pace" = "Likely enough for %lld min at the recent pace";
 "Too little recent change to predict task completion." = "Too little recent change to predict task completion.";
 "%lld%% used" = "%lld%% used";
+"Dashboard" = "Dashboard";
+"Account" = "Account";
+"General" = "General";
+"Appearance" = "Appearance";
+"Notch & display" = "Notch & display";
+"Notifications" = "Notifications";
+"Accounts & groups" = "Accounts & groups";
+"Alerts" = "Alerts";
+"Save or discard your edits first." = "Save or discard your edits first.";
+"Discard edits" = "Discard edits";
+"Changes apply immediately" = "Changes apply immediately";
+"Account unavailable. Refresh the dashboard." = "Account unavailable. Refresh the dashboard.";

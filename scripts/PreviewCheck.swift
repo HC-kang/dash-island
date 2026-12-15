@@ -295,8 +295,8 @@ struct PreviewCheck {
             crowded.accounts.append(row)
         }
         try capture(UsageOverviewView(fixture: crowded), "overflow", width: 1060, height: 630)
-        try capture(DashboardEditor(rows: examples.accounts, book: .demo(examples), selected: examples.accounts.first?.id,
-                                    example: true, save: { _, _ in }), "groups", width: 780, height: 528)
+        try capture(DashboardEditor(rows: examples.accounts, draft: .constant(.demo(examples)), selected: examples.accounts.first?.id,
+                                    example: true).background(Color.black), "groups", width: 780, height: 528)
         for service in UsageOverview.services where service != "claude" {
             try capture(UsageOverviewView(fixture: examples, initialService: service),
                         "overview-" + service, width: 850, height: 620)

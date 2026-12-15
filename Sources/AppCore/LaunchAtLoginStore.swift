@@ -13,11 +13,21 @@ final class LaunchAtLoginStore: ObservableObject {
         self.isEnabled = Self.readEnabled()
     }
 
+    #if ISLAND_SPLIT
+    func mirror(_ value: Bool) { if isEnabled != value { isEnabled = value } }
+    #endif
+
     func refresh() {
+        #if ISLAND_SPLIT
+        if DashboardSessionHost.isView { return }
+        #endif
         isEnabled = Self.readEnabled()
     }
 
     func setEnabled(_ enabled: Bool) {
+        #if ISLAND_SPLIT
+        if DashboardSessionHost.isView { DashboardSessionHost.shared.login(enabled); return }
+        #endif
         do {
             if enabled {
                 try SMAppService.mainApp.register()

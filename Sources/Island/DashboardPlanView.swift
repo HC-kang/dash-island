@@ -33,7 +33,8 @@ struct DashboardRail: View {
                             .id(row.id)
                     }
                 }.padding(.horizontal, 18).padding(.vertical, 9)
-            }.onChange(of: active) { id in
+            }.onAppear { if let active { proxy.scrollTo(active) } }
+            .onChange(of: active) { id in
                 if let id { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { proxy.scrollTo(id) } }
             }
         }.frame(height: 168).background(.black)
@@ -290,26 +291,30 @@ struct DashboardPlanView: View {
 
 struct ResetFeedButton: View {
     @ObservedObject private var feed = GlobalResetFeed.shared
-    @State private var show = false
+    let open: () -> Void
     var body: some View {
-        Button { show.toggle() } label: {
+        Button(action: open) {
             Label("Codex Reset", systemImage: feed.enabled ? "bell.fill" : "bell")
         }.buttonStyle(.plain).foregroundStyle(feed.enabled ? IslandColor.liveTeal : .white.opacity(0.8))
-            .popover(isPresented: $show) {
-                VStack(alignment: .leading, spacing: 13) {
-                    Text("Codex Reset").font(.title2.bold())
-                    Toggle("Watch global resets", isOn: Binding(get: { feed.enabled }, set: feed.set))
-                    Text("Checks codex-reset.com every 15 minutes while the app runs. No account data is sent. A report does not confirm a personal reset.")
-                        .foregroundStyle(.secondary)
-                    if let date = feed.latest {
-                        Text("Last global report").font(.headline)
-                        Text(date.formatted(date: .abbreviated, time: .shortened))
-                    }
-                    if let checked = feed.checked { Text("Checked \(checked.formatted(date: .omitted, time: .shortened))") }
-                    if feed.failed { Text("Feed unavailable. Retrying in 15 minutes.").foregroundStyle(.orange) }
-                    if feed.enabled && feed.denied { Text("Notifications disabled in macOS").foregroundStyle(.orange) }
-                    Link("codex-reset.com", destination: GlobalResetFeed.url)
-                }.fixedSize(horizontal: false, vertical: true).frame(width: 300).padding(20)
+    }
+}
+
+struct ResetFeedSettings: View {
+    @ObservedObject private var feed = GlobalResetFeed.shared
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            Text("Codex Reset").font(.title2.bold())
+            Toggle("Watch global resets", isOn: Binding(get: { feed.enabled }, set: feed.set))
+            Text("Checks codex-reset.com every 15 minutes while the app runs. No account data is sent. A report does not confirm a personal reset.")
+                .foregroundStyle(.secondary)
+            if let date = feed.latest {
+                Text("Last global report").font(.headline)
+                Text(date.formatted(date: .abbreviated, time: .shortened))
             }
+            if let checked = feed.checked { Text("Checked \(checked.formatted(date: .omitted, time: .shortened))") }
+            if feed.failed { Text("Feed unavailable. Retrying in 15 minutes.").foregroundStyle(.orange) }
+            if feed.enabled && feed.denied { Text("Notifications disabled in macOS").foregroundStyle(.orange) }
+            Link("codex-reset.com", destination: GlobalResetFeed.url)
+        }.fixedSize(horizontal: false, vertical: true)
     }
 }

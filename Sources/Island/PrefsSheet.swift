@@ -1,67 +1,36 @@
 import AppKit
 import SwiftUI
 
-/// Dark preferences content hosted in `PrefsWindowController` (not a sheet).
 struct PrefsSheet: View {
     @ObservedObject var preferences: PreferencesStore
     @ObservedObject private var launchAtLogin = LaunchAtLoginStore.shared
     @ObservedObject private var targetDisplay = TargetDisplayStore.shared
-    var onDone: () -> Void
-
-    /// Leave room for traffic lights under transparent titlebar.
-    private let titlebarPad: CGFloat = 36
+    let page: SettingsPage
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // Header — inset below close button; no competing "Done" chrome.
-            HStack {
-                Text("Preferences")
-                    .font(Typography.settingsTitle)
-                    .foregroundStyle(.white)
-                Spacer(minLength: 0)
-                Button("Usage overview") {
-                    onDone()
-                    UsageOverviewWindow.open()
+        ScrollView(.vertical, showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(page.title).font(.system(size: 22, weight: .semibold))
+                switch page {
+                case .general: general
+                case .appearance:
+                    AppearanceControls(preferences: preferences)
+                        .padding(20).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
+                case .notch: notch
+                case .notifications: notifications
+                default: EmptyView()
                 }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, titlebarPad)
-            .padding(.bottom, 12)
-
-            hairline
-
-            // Short screens: the settings scroll; the header and Quit stay put.
-            ViewThatFits(in: .vertical) {
-                settingsBlocks
-                ScrollView(.vertical) { settingsBlocks }
-                    .scrollIndicators(.never)
-            }
-
-            hairline
-
-            HStack {
-                Button("Quit Dash Island") {
-                    onDone()
-                    NSApp.terminate(nil)
-                }
-                .font(Typography.settingsRow)
-                .foregroundStyle(IslandColor.critical.opacity(0.9))
-                .buttonStyle(.plain)
-                Spacer()
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 12)
-            .padding(.bottom, 16)
+            }.frame(maxWidth: 526, alignment: .leading)
+                .padding(.vertical, 25).padding(.horizontal, 24).frame(maxWidth: .infinity)
         }
-        .frame(width: 340)
-        .fixedSize(horizontal: true, vertical: false)
-        .background(Color.black)
-        .preferredColorScheme(.dark)
-        .onAppear { launchAtLogin.refresh() }
+        .tint(preferences.rimAccent.color)
+        #if ISLAND_SPLIT
+        .onChange(of: ViewPreferences()) { DashboardSessionHost.shared.update($0) }
+        #endif
     }
 
-    private var settingsBlocks: some View {
-        VStack(alignment: .leading, spacing: 18) {
+    private var general: some View {
+        VStack(alignment: .leading, spacing: 15) {
             prefBlock(title: "DISPLAY MODE") {
                 segmented(
                     selection: $preferences.displayMode,
@@ -79,8 +48,8 @@ struct PrefsSheet: View {
                     options: [(.usd, "USD"), (.krw, "KRW")]
                 )
                 Text("API-equivalent estimates. KRW uses a daily rate from open.er-api.com, fetched only while KRW is selected.")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.40))
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(DeskColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .onChange(of: preferences.displayCurrency) { currency in
@@ -88,8 +57,52 @@ struct PrefsSheet: View {
             }
 
             #endif
-            AppearanceControls(preferences: preferences)
+            prefBlock(title: "UPDATES") {
+                Text("Updates depend on activity and service limits. Idle accounts refresh every 15 minutes.")
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(DeskColor.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
+            prefBlock(title: "GENERAL") {
+                HStack {
+                    Text("Launch at Login")
+                        .font(Typography.settingsRow)
+                        .foregroundStyle(.white.opacity(0.88))
+                    Spacer()
+                    Toggle("Launch at Login", isOn: Binding(
+                        get: { launchAtLogin.isEnabled },
+                        set: { launchAtLogin.setEnabled($0) }
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .labelsHidden()
+                    .tint(preferences.rimAccent.color)
+                }
+
+                Button {
+                    #if ISLAND_SPLIT
+                    if DashboardSessionHost.isView { DashboardSessionHost.shared.refreshAll(); return }
+                    #endif
+                    UsageOrchestrator.shared.refresh()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text("Refresh all accounts now")
+                            .font(Typography.settingsRow)
+                    }
+                    .foregroundStyle(.white.opacity(0.85))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.vertical, 4)
+                }
+                .buttonStyle(.plain)
+            }
+        }.onAppear { launchAtLogin.refresh() }
+    }
+
+    private var notch: some View {
+        VStack(alignment: .leading, spacing: 15) {
             prefBlock(title: "AT A GLANCE") {
                 prefToggle("Warning color on the rim", isOn: $preferences.glanceRim)
                 HStack {
@@ -106,14 +119,6 @@ struct PrefsSheet: View {
                     .labelsHidden()
                     .frame(width: 170)
                 }
-                prefToggle("Usage threshold alerts", isOn: $preferences.alertNotifications)
-                prefToggle("Task and reset pass alerts", isOn: $preferences.planningAlerts)
-                    .onChange(of: preferences.planningAlerts) { enabled in
-                        if enabled { AlertCenter.shared.enablePlanning() }
-                    }
-                Text("Warn 20 minutes before depletion, when reserves run low, and 24 hours before a pass expires.")
-                    .font(.system(size: 10)).foregroundStyle(.white.opacity(0.52))
-                    .fixedSize(horizontal: false, vertical: true)
                 Text("Count available accounts for")
                     .font(Typography.settingsRow)
                     .foregroundStyle(.white.opacity(0.88))
@@ -132,62 +137,44 @@ struct PrefsSheet: View {
                     }
                 }
                 Text("Choose services to count available accounts. Unknown readings are listed separately.")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.40))
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(DeskColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
             prefBlock(title: "SCREEN") {
                 screenPicker
                 Text("Auto: notched if available. Follow cursor: island hops to the display under the mouse. Or pin a specific screen.")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.40))
+                    .font(.system(size: 12, weight: .regular))
+                    .foregroundStyle(DeskColor.muted)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            prefBlock(title: "UPDATES") {
-                Text("Updates depend on activity and service limits. Idle accounts refresh every 15 minutes.")
-                    .font(.system(size: 10, weight: .regular))
-                    .foregroundStyle(.white.opacity(0.45))
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            prefBlock(title: "GENERAL") {
-                HStack {
-                    Text("Launch at Login")
-                        .font(Typography.settingsRow)
-                        .foregroundStyle(.white.opacity(0.88))
-                    Spacer()
-                    Toggle("Launch at Login", isOn: Binding(
-                        get: { launchAtLogin.isEnabled },
-                        set: { launchAtLogin.setEnabled($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .tint(IslandColor.liveTeal)
-                }
-
-                Button {
-                    UsageOrchestrator.shared.refresh()
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "arrow.clockwise")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text("Refresh all accounts now")
-                            .font(Typography.settingsRow)
-                    }
-                    .foregroundStyle(.white.opacity(0.85))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.vertical, 4)
-                }
-                .buttonStyle(.plain)
-            }
         }
-        .padding(.horizontal, 18)
-        .padding(.vertical, 16)
     }
 
+    private var notifications: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            #if !ISLAND_DASHBOARD
+            prefBlock(title: "Alerts") {
+                prefToggle("Usage threshold alerts", isOn: $preferences.alertNotifications)
+                prefToggle("Task and reset pass alerts", isOn: $preferences.planningAlerts)
+                    .onChange(of: preferences.planningAlerts) { enabled in
+                        #if ISLAND_SPLIT
+                        if DashboardSessionHost.isView { return }
+                        #endif
+                        if enabled { AlertCenter.shared.enablePlanning() }
+                    }
+                Text("Warn 20 minutes before depletion, when reserves run low, and 24 hours before a pass expires.")
+                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.52))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            #endif
+            ResetFeedSettings().padding(17)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
+        }
+    }
 
     private var screenPicker: some View {
         let displays = DisplayInfo.all()
@@ -214,7 +201,7 @@ struct PrefsSheet: View {
                 let badge = [
                     info.isBuiltin ? String(localized: "Built-in") : String(localized: "External"),
                     info.hasNotch ? String(localized: "notch") : nil
-                ].compactMap { $0 }.joined(separator: " · ")
+                ].compactMap { $0 }.joined(separator: ", ")
                 screenRow(
                     title: info.name,
                     subtitle: badge,
@@ -243,8 +230,8 @@ struct PrefsSheet: View {
                         .foregroundStyle(.white.opacity(0.92))
                         .lineLimit(1)
                     Text(LocalizedStringKey(subtitle))
-                        .font(.system(size: 10, weight: .regular))
-                        .foregroundStyle(.white.opacity(0.40))
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(DeskColor.muted)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -259,16 +246,6 @@ struct PrefsSheet: View {
         .buttonStyle(.plain)
     }
 
-    private var hairline: some View {
-        LinearGradient(
-            colors: [.clear, .white.opacity(0.06), .white.opacity(0.06), .clear],
-            startPoint: .leading,
-            endPoint: .trailing
-        )
-        .frame(height: 1)
-        .padding(.horizontal, 14)
-    }
-
     private func prefToggle(_ title: String, isOn: Binding<Bool>) -> some View {
         HStack {
             Text(LocalizedStringKey(title))
@@ -279,18 +256,19 @@ struct PrefsSheet: View {
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
-                .tint(IslandColor.liveTeal)
+                .tint(preferences.rimAccent.color)
         }
     }
 
     private func prefBlock<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 13) {
             Text(LocalizedStringKey(title))
                 .font(Typography.settingsSection)
                 .tracking(0.8)
-                .foregroundStyle(.white.opacity(0.45))
+                .foregroundStyle(DeskColor.muted)
             content()
-        }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(17).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
     }
 
     private func segmented<T: Hashable>(
