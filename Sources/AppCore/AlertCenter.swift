@@ -15,7 +15,6 @@ final class AlertCenter {
     private let defaults: UserDefaults
     private var memory: [String: AlertMemory]
     private var cancellable: AnyCancellable?
-    private var authorized: Bool?
     private var retryAfter = [String: Date]()
     private var routes = [String: PlanningSignal]()
 
@@ -47,12 +46,13 @@ final class AlertCenter {
 
     func enablePlanning() {
         Task {
-            authorized = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])) ?? false
+            let authorized = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
             if authorized == true { evaluate(UsageOrchestrator.shared.widgets) }
         }
     }
 
     func evaluate(_ widgets: [WidgetViewModel]) {
+        WarningHistory.shared.observe(widgets, now: Date())
         var recovered = Set<AccountID>()
         let originalMemory = memory
         var alerts: [(AccountID, UsageAlert, PlanningSignal?)] = []
@@ -127,23 +127,41 @@ final class AlertCenter {
     private func deliver(_ alerts: [(AccountID, UsageAlert, PlanningSignal?)]) {
         let center = UNUserNotificationCenter.current()
         Task { @MainActor in
-            if authorized == nil {
-                authorized = (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false
-                Log.app.info("notifications authorized=\(authorized ?? false)")
+            let history = WarningHistory.shared
+            let settings = await center.notificationSettings()
+            let permitted: Bool?
+            if settings.authorizationStatus == .notDetermined {
+                permitted = try? await center.requestAuthorization(options: [.alert, .sound])
+            } else {
+                permitted = [.authorized, .provisional].contains(settings.authorizationStatus)
             }
-            guard authorized == true else {
-                for (_, _, signal) in alerts { retry(signal) }
+            guard permitted == true else {
+                for (_, _, signal) in alerts {
+                    if let signal, PreferencesStore.shared.planningAlerts {
+                        history.begin(UUID().uuidString, signal: signal, widget: nil,
+                                      initial: permitted == nil ? .failed : .blocked)
+                    }
+                    retry(signal)
+                }
                 return
             }
+            var verify = false
             for (id, alert, signal) in alerts {
                 let requestID = UUID().uuidString
-                if let signal, let out = signal.out {
-                    guard out > Date(), PreferencesStore.shared.planningAlerts,
-                          let issued = signal.issued, Date().timeIntervalSince(issued) < 60 else {
+                if let signal, signal.out != nil {
+                    let widgets = UsageOrchestrator.shared.widgets
+                    let store = DashboardStore.shared
+                    let book = store.readError ? DashboardBook() : store.book
+                    guard PreferencesStore.shared.planningAlerts,
+                          signal.stillCurrent(in: widgets, book: book, now: Date(), login: { key in
+                              guard let row = AccountStore.shared.accounts.first(where: { $0.id == key }) else { return nil }
+                              return row.lastAuthenticatedAt ?? row.createdAt
+                          }) else {
                         retry(signal)
                         continue
                     }
                     routes[requestID] = signal
+                    history.begin(requestID, signal: signal, widget: widgets.first { $0.id == id })
                 }
                 let content = UNMutableNotificationContent()
                 content.userInfo = ["account": id.uuidString]
@@ -153,12 +171,20 @@ final class AlertCenter {
                 if case .crossed(_, _, _, true) = alert { content.sound = .default }
                 if case .signIn = alert { content.sound = .default }
                 let request = UNNotificationRequest(identifier: requestID, content: content, trigger: nil)
-                do { try await center.add(request) } catch {
+                do {
+                    try await center.add(request)
+                    if signal?.out != nil {
+                        history.mark(requestID, .accepted)
+                        verify = true
+                    }
+                } catch {
+                    if signal?.out != nil { history.mark(requestID, .failed) }
                     routes[requestID] = nil
                     retry(signal)
                     Log.app.warn("notification failed error=\(error.localizedDescription)")
                 }
             }
+            if verify { await history.checkLater() }
         }
     }
 }

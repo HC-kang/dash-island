@@ -27,10 +27,14 @@ struct SubscriptionReview {
                 continue
             }
             defer { earlyReset = false }
-            guard !earlyReset, (0...1).contains(prior.used), (0...1).contains(sample.used),
+            // A later reading can replace the first post-reset observation
+            // inside a bucket. Do not lose evidence at the 24-hour boundary.
+            let first = sample.bucketStart ?? sample.at
+            guard (0...QuotaHistory.bucket).contains(sample.at.timeIntervalSince(first)),
+                  !earlyReset, (0...1).contains(prior.used), (0...1).contains(sample.used),
                   (0...30 * 86400).contains(now.timeIntervalSince(end)),
                   (0...1800).contains(end.timeIntervalSince(prior.at)),
-                  (0...86400).contains(sample.at.timeIntervalSince(end)),
+                  (0...86400).contains(first.timeIntervalSince(end)),
                   abs(next.timeIntervalSince(end) - week) < 7200,
                   found.last.map({ end.timeIntervalSince($0.end) > week - 7200 }) ?? true
             else { continue }
@@ -94,7 +98,11 @@ extension SubscriptionReview {
     struct Renewal: Identifiable {
         let row: Row
         let history: SubscriptionReview
-        let constrained: Bool
+        let pressure: Bool
+        let weeks: Int
+        enum Check: Equatable {
+            case plan, excluded, login, readings, pressure, gap, collecting(Date), ready
+        }
         var id: String { row.dashboardID }
 
         init(row: Row, archive: QuotaHistory?, now: Date, example: Bool) {
@@ -103,27 +111,40 @@ extension SubscriptionReview {
             let points = week.flatMap { archive?.comparable(row, window: $0, allowLegacy: false) } ?? []
             history = example ? .example(row.id.hasSuffix("-lab") ? 0 : 1, now: now)
                               : .init(samples: points, now: now)
+            var expected = example ? history.cycles.last?.end.addingTimeInterval(604800) : week?.resetAt
+            var count = 0
+            for cycle in history.cycles.reversed() {
+                guard let reset = expected, abs(reset.timeIntervalSince(cycle.end) - 604800) < 7200 else { break }
+                count += 1
+                expected = cycle.end
+            }
+            weeks = count
             let since = now.addingTimeInterval(-21 * 86400)
-            constrained = row.windows.contains {
-                $0.cached == true || $0.blocked == true || ($0.resetAt ?? .distantPast) <= now || $0.usedPercent >= 80
-            } || (archive?.samples.values.contains { list in
+            pressure = row.windows.contains { $0.usedPercent >= 80 } || (archive?.samples.values.contains { list in
                 list.contains { $0.at >= since && $0.at <= now && $0.used >= 0.8 }
             } ?? false)
         }
 
-        func eligible(now: Date, generated: Date, book: DashboardBook, example: Bool) -> Bool {
-            guard let tier = row.plan, StatusExport.Account.tier(tier) == tier,
-                  !["Free","Enterprise","Edu","Team","Business"].contains(tier), book.tier(row) == tier,
-                  row.uniqueLogin == true || example,
-                  row.current(at: now, generated: generated), !constrained,
-                  row.dashboardState(label: "wk", current: true, now: now).0 == .ready,
-                  history.cycles.count >= 2,
-                  let end = history.cycles.last?.end, (0...612000).contains(now.timeIntervalSince(end)),
+        // Use the same gate for explanations, renewal flags and pair scenarios.
+        func check(now: Date, generated: Date, book: DashboardBook, example: Bool) -> Check {
+            guard let tier = row.plan, StatusExport.Account.tier(tier) == tier, book.tier(row) == tier else { return .plan }
+            if ["Free","Enterprise","Edu","Team","Business"].contains(tier) { return .excluded }
+            guard row.uniqueLogin == true || example else { return .login }
+            guard row.current(at: now, generated: generated),
+                  row.windows.allSatisfy({ $0.cached != true && $0.blocked != true && ($0.resetAt ?? .distantPast) > now }),
                   let reset = row.windows.first(where: { $0.label == "wk" })?.resetAt,
-                  example || abs(reset.timeIntervalSince(end) - 604800) < 7200 else { return false }
-            return zip(history.cycles, history.cycles.dropFirst()).allSatisfy {
-                abs($1.end.timeIntervalSince($0.end) - 604800) < 7200
+                  reset.timeIntervalSince(now) <= 612000 else { return .readings }
+            if pressure { return .pressure }
+            guard row.dashboardState(label: "wk", current: true, now: now).0 == .ready else { return .readings }
+            guard weeks == history.cycles.count else { return .gap }
+            guard weeks >= 2 else {
+                return .collecting(weeks == 0 ? reset.addingTimeInterval(604800) : reset)
             }
+            return .ready
+        }
+
+        func eligible(now: Date, generated: Date, book: DashboardBook, example: Bool) -> Bool {
+            check(now: now, generated: generated, book: book, example: example) == .ready
         }
 
         func review(now: Date, generated: Date, book: DashboardBook, example: Bool) -> Bool {

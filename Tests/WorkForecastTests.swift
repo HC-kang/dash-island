@@ -24,6 +24,79 @@ enum WorkForecastSuite {
         func decide(_ series: [UsageSnapshot], _ duration: Int = 90) -> WorkForecast {
             widget(series).forecast(minutes: duration, now: now)
         }
+        f += check("warning receipts distinguish acceptance, observation and opens even when callbacks race") {
+            var r = WarningReceipt(id: "a", sent: now, early: true)
+            r.record(.accepted)
+            try assertTrue(r.state == .accepted && r.delivered == nil)
+            r.record(.opened, delivery: now)
+            r.record(.delivered, delivery: now.addingTimeInterval(2))
+            r.record(.accepted)
+            try assertTrue(r.state == .opened && r.delivered == now)
+            try assertEqual(WarningReceipt.recent(Array(repeating: r, count: 40), now: now).count, 32)
+            try assertTrue(WarningReceipt.recent([r], now: now.addingTimeInterval(604800)).isEmpty)
+        }
+        f += await MainActor.run {
+            check("only anonymous risk receipts survive restart, with separate denial and failure states") {
+                let name = "WarningHistoryTests-" + UUID().uuidString
+                let defaults = UserDefaults(suiteName: name)!
+                defer { defaults.removePersistentDomain(forName: name) }
+                let history = WarningHistory(defaults: defaults)
+                let id = UUID()
+                var signal = PlanningSignal(target: id, key: "private-key", until: now, kind: .pass)
+                history.begin("pass", signal: signal, widget: nil)
+                try assertTrue(history.records.isEmpty)
+                signal = PlanningSignal(target: id, key: "private-key", until: now, kind: .prepare,
+                                        source: id, out: now, issued: now)
+                history.begin("a", signal: signal, widget: nil, initial: .blocked)
+                history.begin("b", signal: signal, widget: nil, initial: .blocked)
+                history.begin("c", signal: signal, widget: nil, initial: .failed)
+                history.begin("d", signal: signal, widget: nil)
+                history.mark("d", .accepted)
+                history.mark("unknown", .opened)
+                let restored = WarningHistory(defaults: defaults)
+                try assertEqual(restored.records.map(\.state), [.blocked,.failed,.accepted])
+                let json = String(decoding: try JSONEncoder().encode(restored.records), as: UTF8.self)
+                try assertTrue(!json.contains(id.uuidString) && !json.contains("private-key"))
+            }
+        }
+        f += check("only a new full reading on the same login, window and plan qualifies after an alert") {
+            var w = widget(base)
+            w.verifiedCallAt = now
+            let early = PlanningSignal.evaluate([w], book: DashboardBook(), now: now).first { $0.kind == .prepare }!
+            let send = now.addingTimeInterval(5)
+            func current(_ widgets: [WidgetViewModel], _ login: Date?) -> Bool {
+                early.stillCurrent(in: widgets, book: DashboardBook(), now: send, login: { _ in login })
+            }
+            try assertTrue(current([w], now))
+            try assertTrue(!current([w], send) && !current([w], nil) && !current([], now))
+            var lost = w
+            lost.verifiedCallAt = nil
+            try assertTrue(!current([lost], now))
+            let future = now.addingTimeInterval(900)
+            func outcome(_ point: UsageSnapshot, login: Date = .distantPast) -> WarningWatch.Result {
+                var watch = WarningWatch(early, widget: w, now: send)!
+                var later = w
+                later.usageSnapshot = point
+                later.lastSuccessAt = point.fetchedAt
+                return watch.observe(later, login: login, now: future)
+            }
+            let full = sample(15,100,60)
+            try assertEqual(outcome(full), .full(future))
+            try assertEqual(outcome(sample(15,98,100)), .waiting)
+            try assertEqual(outcome(sample(15,15,60)), .stop)
+            try assertEqual(outcome(full, login: future), .stop)
+            try assertEqual(outcome(full, login: send), .stop)
+            var change = full
+            change.primary.cached = true
+            try assertEqual(outcome(change), .stop)
+            change = full
+            change.primary.resetAt = week
+            try assertEqual(outcome(change), .stop)
+            change = full
+            change.plan = "Plus"
+            try assertEqual(outcome(change), .stop)
+            try assertEqual(outcome(sample(0,100,60)), .waiting)
+        }
         f += check("early warning needs sustained verified activity and preserves the 20-minute escalation") {
             var w = widget(base)
             func warning() -> PlanningSignal? {

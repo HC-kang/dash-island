@@ -61,7 +61,9 @@ struct DashIslandApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        let info = notification.request.content.userInfo
+        if info["risk"] as? Bool == true || info["warningTest"] as? Bool == true { return [.banner, .list] }
+        return [.banner, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
@@ -70,9 +72,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             await MainActor.run { UsageOverviewWindow.open() }
             return
         }
+        let request = response.notification.request.identifier
+        if response.actionIdentifier == UNNotificationDefaultActionIdentifier {
+            let date = response.notification.date
+            await MainActor.run { WarningHistory.shared.mark(request, .opened, delivery: date) }
+        }
         guard let id = UUID(uuidString: response.notification.request.content.userInfo["account"] as? String ?? "") else { return }
         let risk = response.notification.request.content.userInfo["risk"] as? Bool == true
-        let request = response.notification.request.identifier
         await MainActor.run {
             if risk {
                 let account = AlertCenter.shared.destination(for: request, source: id)

@@ -26,6 +26,7 @@ struct PlanningSignal {
     var out: Date? = nil
     var issued: Date? = nil
     var groupID: UUID? = nil
+    var window: String? = nil
 
     func message(at now: Date) -> String {
         guard let out else { return kind.message }
@@ -38,6 +39,19 @@ struct PlanningSignal {
         }
         let reset = UsagePace.clock(until, now: now)
         return String(localized: "May run out at \(clock). No confirmed backup. Resets \(reset).")
+    }
+
+    // Authorization and earlier notifications in a batch can suspend delivery.
+    // Do not reuse a forecast after a new login or a changed backup choice.
+    func stillCurrent(in widgets: [WidgetViewModel], book: DashboardBook, now: Date,
+                      login: (AccountID) -> Date?) -> Bool {
+        guard let source, let issued, (0..<60).contains(now.timeIntervalSince(issued)),
+              let out, out > now, [source, target].allSatisfy({ (login($0) ?? .distantFuture) <= issued })
+        else { return false }
+        return Self.evaluate(widgets, book: book, now: now).contains {
+            $0.key == key && $0.target == target && $0.groupID == groupID && $0.kind == kind &&
+            $0.window == window && $0.until == until && $0.out == out
+        }
     }
 
     func suppressed(by sent: [String: Date], now: Date) -> Bool {
@@ -139,7 +153,7 @@ struct PlanningSignal {
             guard case .risk(let label, let out, let reset) = w.forecast(minutes: 20, now: now) else {
                 if let risk = ActiveQuotaRisk.detect(w, now: now), risk.preparing {
                     result.append(Self(target: w.id, key: "prepare/\(w.id)/\(risk.window)", until: risk.reset,
-                                       kind: .prepare, source: w.id, out: risk.out, issued: now))
+                                       kind: .prepare, source: w.id, out: risk.out, issued: now, window: risk.window))
                 }
                 continue
             }
@@ -148,7 +162,7 @@ struct PlanningSignal {
             let key = "risk/\(w.id)/\(label)"
             result.append(Self(target: backup?.id ?? w.id, key: key, until: reset,
                                kind: backup == nil ? .interruption : .switchSoon, source: w.id, out: out,
-                               issued: now, groupID: profile(w)?.folder))
+                               issued: now, groupID: profile(w)?.folder, window: label))
         }
         return result
     }

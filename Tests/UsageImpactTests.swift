@@ -152,6 +152,43 @@ enum UsageImpactSuite {
             pressure.record(window: "5h", used: 0.8, at: now)
             try assertTrue(!flag(a,pressure))
         }
+        failures += check("renewal countdown counts only consecutive resets matching the current week") {
+            func status(_ row: StatusExport.Account, _ archive: QuotaHistory) -> SubscriptionReview.Renewal.Check {
+                renewal(row, archive).check(now: now, generated: now, book: book, example: false)
+            }
+            var h = log(0.1)
+            try assertEqual(status(a, h), .ready)
+            h.samples["wk"]?.removeFirst(2)
+            try assertEqual(status(a, h), .collecting(end.addingTimeInterval(week)))
+            try assertEqual(status(a, .init()), .collecting(end.addingTimeInterval(2*week)))
+            try assertEqual(status(a, log(0.1,spacing:2*week)), .gap)
+            try assertEqual(renewal(a, log(0.1,spacing:2*week)).weeks, 1)
+            try assertEqual(status(member("a",80), h), .pressure)
+            var row = a
+            row.stale = true
+            try assertEqual(status(row, h), .readings)
+            row = a
+            row.uniqueLogin = nil
+            try assertEqual(status(row, h), .login)
+            row = a
+            row.plan = "Team"
+            try assertEqual(status(row, h), .excluded)
+            row.plan = nil
+            try assertEqual(status(row, h), .plan)
+        }
+        failures += check("bucket compression preserves the first post-reset reading at the 24-hour cutoff") {
+            var h = QuotaHistory()
+            let reset = now.addingTimeInterval(-87000)
+            h.record(window: "wk", used: 0.15, at: reset.addingTimeInterval(-60), resetAt: reset)
+            for offset in [-660.0, 0.0] {
+                h.record(window: "wk", used: 0.02, at: now.addingTimeInterval(offset), resetAt: reset.addingTimeInterval(week))
+            }
+            var samples = h.samples["wk"]!
+            try assertEqual(samples.count, 2)
+            try assertEqual(SubscriptionReview(samples: samples, now: now).cycles.count, 1)
+            samples[1].bucketStart = nil
+            try assertTrue(SubscriptionReview(samples: samples, now: now).cycles.isEmpty)
+        }
         failures += check("single-subscription scenario requires a matched pair and 20 percent headroom including this week") {
             func peak(_ peer: StatusExport.Account, _ other: Double, _ groups: DashboardBook) -> Int? {
                 SubscriptionReview.pair([renewal(a,log(0.2)),renewal(peer,log(other))], now: now, generated: now, book: groups)?.peak

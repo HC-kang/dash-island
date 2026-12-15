@@ -35,9 +35,18 @@ struct SubscriptionReviewView: View {
                     }.fixedSize(horizontal: false, vertical: true)
                 }
                 if candidates.isEmpty {
-                    let count = items.filter { $0.history.cycles.count >= 2 }.count
-                    Text("\(count) of \(items.count) accounts have two recorded weeks. No renewal flags yet.")
-                        .foregroundStyle(DeskColor.muted)
+                    let count = items.filter { status($0) == .ready }.count
+                    let earliest = items.compactMap { item -> Date? in
+                        if case .collecting(let date) = status(item) { return date }
+                        return nil
+                    }.min()
+                    if let earliest {
+                        Text("Next two-week check expected around \(day(earliest)).")
+                            .foregroundStyle(DeskColor.muted)
+                    } else {
+                        Text("\(count) of \(items.count) accounts assessed. No low-use plans flagged.")
+                            .foregroundStyle(DeskColor.muted)
+                    }
                 } else {
                     ForEach(candidates) { line($0) }
                     Text("Below 30% for at least two consecutive weeks and this week. Check other uses before renewing.")
@@ -46,7 +55,7 @@ struct SubscriptionReviewView: View {
                 DisclosureGroup("Weekly allowance review", isExpanded: $expanded) {
                     if expanded {
                         VStack(alignment: .leading, spacing: 12) {
-                            ForEach(items) { item in line(item) }
+                            ForEach(items) { item in line(item, detail: true) }
                             Text("Weekly evidence rule").foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
                         }.padding(.top, 8)
                     }
@@ -56,14 +65,42 @@ struct SubscriptionReviewView: View {
         }
     }
 
-    private func line(_ item: Item) -> some View {
+    private func day(_ date: Date) -> String {
+        date.formatted(.dateTime.month().day().locale(.ui))
+    }
+
+    private func status(_ item: Item) -> Item.Check {
+        item.check(now: now, generated: generated, book: book, example: example)
+    }
+
+    private func reason(_ item: Item) -> Text {
+        switch status(item) {
+        case .plan: return Text("Plan unconfirmed")
+        case .excluded: return Text("Outside individual plans")
+        case .login: return Text("Unique login unconfirmed")
+        case .readings: return Text("Needs fresh limits")
+        case .pressure: return Text("Reached 80% on a limit")
+        case .gap: return Text("Gap between weekly resets")
+        case .collecting(let date): return Text("Two weeks around \(day(date))")
+        case .ready:
+            if item.review(now: now, generated: generated, book: book, example: example) {
+                return Text("Review at renewal")
+            }
+            return Text("Used at least 30%")
+        }
+    }
+
+    private func line(_ item: Item, detail: Bool = false) -> some View {
         Button { select(item.row.id) } label: {
             HStack(spacing: 9) {
                 VendorLogoView(vendorID: item.row.vendor, size: 15)
                 Text(item.row.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                 if let tier = item.row.plan { Text(tier).foregroundStyle(DeskColor.muted) }
                 Spacer(minLength: 4)
-                if let peak = item.history.cycles.map(\.used).max() {
+                if detail {
+                    reason(item).foregroundStyle(DeskColor.muted)
+                }
+                if item.weeks >= 2, let peak = item.history.cycles.map(\.used).max() {
                     ForEach(item.history.cycles, id: \.end) { cycle in
                         Capsule().fill(DeskColor.rule).frame(width: 6, height: 22)
                             .overlay(alignment: .bottom) {
@@ -71,7 +108,15 @@ struct SubscriptionReviewView: View {
                             }.help(cycle.end.formatted(date: .abbreviated, time: .omitted) + "  \(IslandGlance.percent(cycle.used))%")
                     }
                     Text("Peak \(IslandGlance.percent(peak))% in \(item.history.cycles.count) weeks").monospacedDigit()
-                } else { Text("Waiting for reset history").foregroundStyle(DeskColor.muted) }
+                } else if status(item) != .excluded {
+                    HStack(spacing: 4) {
+                        ForEach(0..<2, id: \.self) { step in
+                            Capsule().fill(step < item.weeks ? theme.accent.ink : DeskColor.rule)
+                                .frame(width: 16, height: 5)
+                        }
+                        Text("\(item.weeks)/2 weeks").monospacedDigit()
+                    }
+                }
                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(DeskColor.muted)
             }.lineLimit(1).minimumScaleFactor(0.8).frame(minHeight: 24).contentShape(Rectangle())
         }.buttonStyle(.plain)

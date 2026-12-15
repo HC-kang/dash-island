@@ -459,3 +459,5 @@
 "Input review guidance" = "Check for large attachments included on every call. Consider summarizing a long conversation before starting a new session. Input content and actual charges are unknown.";
 "Input review criteria" = "At least 6 calls and 60% of calls in 15 minutes had at least 64,000 input tokens including cache reads, and at most 512 output tokens. The qualifying calls span at least two minutes.";
 "Comparison CSV privacy" = "Includes folder names and usage by interval. Excludes account names, model names and session IDs. Adjacent comparisons may share an interval. Do not add the rows together.";
+
+"Warning evidence note" = "Up to 32 recent warnings. Time from delivery to the first reading at 100% on the same limit is rounded up to the next minute. The limit may have been reached earlier.";
