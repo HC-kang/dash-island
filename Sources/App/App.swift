@@ -119,6 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         WorkMonitor.shared.start()
         StatusFile.shared.start()
         #if !ISLAND_PREVIEW
+        OrcaGuardCenter.shared.start()
         CollectorUpdater.shared.updateIfOutdated()
         #endif
         #if ISLAND_PREVIEW

@@ -27,6 +27,8 @@ Build with `bash build.sh --dashboard` and open `build-dashboard/DashIslandDashb
 
 **My accounts** reads Claude, Codex, Grok and Antigravity quotas from the running Dash Island app’s local status report every 15 seconds. Manage connections in the main island. **Example** works offline. Pick a limit. Dash Island estimates usage from recent local readings and marks the forecast with a dashed line. The chart never sends requests or switches accounts. Select a widget, then **Dashboard** to open that account. The notch settings control, dashboard gear and ⌘, all open the same window. Display preferences apply immediately. Account groups and reset passes share a draft until you save or discard it.
 
+Open **Orca** in the dashboard to check a new Claude or Codex task. The optional [Orca status item](docs/notes/orca-preflight.md) checks new terminal launches for a 90 minute task. It flags recent local accounts that may run out within 20 minutes. It cannot identify a running session’s account or switch accounts. The plugin runs as a separate Node.js process with your user permissions.
+
 Choose **Group usage** → **Work replay** before starting a 20, 90 or 180 minute task. Each account replays its largest measured increase for each relevant limit in the last seven days. The tightest margin wins. The time shown is the actual observed span, which can be up to 15 minutes shorter. Orca shows this scenario separately from its recent pace forecast. A replay cannot guarantee completion or switch accounts. Older readings assume unchanged limits. Only readings with recorded plan information can inform the equal-allowance subscription comparison.
 
 Select a **Token spike** or **API estimate spike** to inspect the model and interval. The baseline is the median of the preceding 5 to 12 active intervals for that account and model. A spike must reach twice the median and exceed it by at least 4.5 median absolute deviations and either 100,000 tokens or USD 1. Missing prices exclude that interval from cost comparisons. The largest excess in the selected range is shown.
@@ -228,6 +230,8 @@ MIT — see [LICENSE](LICENSE). Third-party code and marks: [THIRD_PARTY_NOTICES
 **내 계정**은 기본 앱이 저장한 Claude, Codex, Grok, Antigravity 사용량을 15초마다 읽는다. 연결은 기본 앱의 노치에서 관리한다. **예시**는 로그인 없이 사용할 수 있다. 한도를 선택하면 최근 기록에서 사용 속도를 구하고 20분, 90분, 180분 뒤의 사용량을 예측한다. 그래프는 서비스에 요청을 보내거나 계정을 바꾸지 않는다.
 
 노치에서 위젯을 누른 뒤 **대시보드**를 누르면 선택한 계정의 사용량을 볼 수 있다. 노치 왼쪽의 설정 버튼, 대시보드의 톱니바퀴, 단축키 ⌘,로 같은 창에서 설정을 연다. 표시 설정은 바꾸는 즉시 적용된다. **계정과 그룹**, **초기화권**에서 바꾼 내용은 한 번에 저장하거나 취소할 수 있다.
+
+대시보드에서 **Orca**를 열면 새 Claude 또는 Codex 작업에 쓸 계정을 점검할 수 있다. [Orca 상태 표시줄 플러그인](docs/notes/orca-preflight.md)을 설치하면 새 터미널 에이전트를 시작할 때 90분 작업을 기준으로 점검한다. 최근 이 Mac에서 호출한 계정이 20분 안에 한도를 소진할 것으로 보이면 경고한다. 실행 중인 세션의 계정은 특정할 수 없다. 계정을 자동으로 바꾸지 않는다. 플러그인은 사용자 권한으로 별도 Node.js 프로세스를 실행한다.
 
 **그룹 사용량**에서 **작업 리허설**을 열고 20분, 90분, 180분 중 하나를 고른다. 앱은 계정별로 최근 7일 동안 각 한도에서 사용률이 가장 많이 늘어난 구간을 찾는다. 같은 양을 다시 쓴다고 가정하고 여유가 가장 적은 한도를 표시한다. 실제 관측 구간은 선택한 시간보다 최대 15분 짧을 수 있다. Orca에서는 최근 속도로 예측한 결과와 리허설 결과를 따로 보여 준다. 리허설은 작업 완료를 보장하지 않는다. 과거에 등급 기록이 없으면 당시와 한도가 같다고 가정한다. 구독 수를 비교할 때는 등급 기록이 없는 구간을 제외한다.
 

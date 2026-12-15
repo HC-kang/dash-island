@@ -55,7 +55,8 @@ struct PlanningSignal {
             guard case .risk(let label, _, let reset) = w.forecast(minutes: 20, now: now) else { continue }
             let backup = WidgetViewModel.recommended(group.filter { $0.id != w.id && fresh($0) },
                                                      allowed: Set(group.map(\.id)), minutes: 20, now: now)
-            let key = "risk/\(w.id)/\(label)/\(Int(reset.timeIntervalSince1970))"
+            // until already tracks expiry. Countdown rounding must not re-alert a live window.
+            let key = "risk/\(w.id)/\(label)"
             result.append(Self(target: backup?.id ?? w.id, key: key, until: reset,
                                kind: backup == nil ? .interruption : .switchSoon))
         }

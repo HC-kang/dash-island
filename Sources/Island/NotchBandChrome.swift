@@ -11,6 +11,7 @@ struct NotchBandChrome: View {
     var glanceDot: Color = .clear
     var onOpenPrefs: () -> Void
 
+    @ObservedObject private var work = OrcaGuardCenter.shared
     @ObservedObject private var dashboard = DashboardStore.shared
     @ObservedObject private var orchestrator = UsageOrchestrator.shared
     @State private var gearHot = false
@@ -54,6 +55,7 @@ struct NotchBandChrome: View {
 
             Menu {
                 Button("Dash Island / Dashboard") { UsageOverviewWindow.open() }
+                Button("Orca preflight") { UsageOverviewWindow.open(.orca) }
                 Divider()
                 Picker("Group", selection: $dashboard.focus) {
                     Text("All groups").tag(nil as UUID?)
@@ -83,6 +85,14 @@ struct NotchBandChrome: View {
 
             Spacer(minLength: 4)
 
+            if let summary = work.summary {
+                Button { UsageOverviewWindow.open(.orca) } label: {
+                    Image(systemName: summary.tone == "warning" ? "exclamationmark.triangle.fill" : "checklist")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(summary.tone == "warning" ? IslandColor.warning : Color.white.opacity(0.74))
+                        .frame(width: 23, height: 22).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(summary.text).accessibilityLabel(summary.text)
+            }
             if let trailing = glance?.trailing {
                 bandText(trailing).padding(.trailing, 2)
             }

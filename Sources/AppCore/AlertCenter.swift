@@ -83,7 +83,9 @@ final class AlertCenter {
             let store = DashboardStore.shared
             let signals = PlanningSignal.evaluate(widgets, book: store.readError ? DashboardBook() : store.book,
                                                   now: now, recovered: recovered)
-            for signal in signals where sent[signal.key] == nil {
+            for signal in signals {
+                if let previous = sent[signal.key],
+                   !signal.key.hasPrefix("risk/") || abs(previous.timeIntervalSince(signal.until)) <= 2 { continue }
                 guard let target = widgets.first(where: { $0.id == signal.target }) else { continue }
                 if signal.kind == .recovered && prefs.alertNotifications { continue }
                 let service = VendorRegistry.adapter(for: target.vendorID)?.displayName ?? "Dash Island"

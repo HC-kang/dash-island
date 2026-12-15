@@ -1,0 +1,17 @@
+{
+  "manifestVersion": 2,
+  "execution": "trusted-worker",
+  "id": "dash-island-guard",
+  "name": "Dash Island / Work check",
+  "version": "1.0.0",
+  "description": "Show local Claude and Codex start suggestions and active account quota risks from Dash Island.",
+  "engines": { "orca": ">=1.4.308" },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "contributes": {
+    "statusBarItems": [{ "id": "quota", "icon": "gauge", "text": "Dash Island", "command": "dash-check" }],
+    "commands": [{ "id": "dash-check", "title": "Dash Island / Check local accounts" }],
+    "hooks": [{ "event": "agent.launch.before", "onError": "pass" }]
+  },
+  "capabilities": []
+}

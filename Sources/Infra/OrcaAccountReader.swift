@@ -5,13 +5,13 @@ import Foundation
 enum OrcaAccountReader {
     enum Failure: Error { case unavailable, missingData }
 
-    static func load() async throws -> OrcaPreflight {
+    static func load(includeAgents: Bool = true) async throws -> OrcaPreflight {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
                     let root = CredentialStore.appSupportURL.deletingLastPathComponent()
                     let dash = root.appendingPathComponent("DashIsland")
-                    let activity = (try? query(["agent", "list", "--environment", "local"])).flatMap(counts)
+                    let activity = includeAgents ? (try? query(["agent", "list", "--environment", "local"])).flatMap(counts) : nil
                     let bytes = try query(["account", "list"])
                     guard let readings = DashboardReadings.load(root: dash) else { throw Failure.missingData }
                     let links = try join(bytes, accounts: readings.accounts, dash: dash, support: root)
@@ -42,6 +42,10 @@ enum OrcaAccountReader {
         guard FileManager.default.isExecutableFile(atPath: cli.path) else { throw Failure.unavailable }
         let process = Process()
         process.executableURL = cli
+        // Never inherit a terminal's paired environment or an alternate CLI handoff.
+        var env = ProcessInfo.processInfo.environment
+        for key in ["ORCA_ENVIRONMENT", "ORCA_PAIRING_CODE", "ORCA_CLI_COMMAND"] { env[key] = nil }
+        process.environment = env
         process.arguments = args + ["--json"]
         process.standardInput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice

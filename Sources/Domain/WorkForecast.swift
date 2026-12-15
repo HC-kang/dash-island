@@ -26,7 +26,7 @@ struct WorkHistory: Equatable, Sendable {
 
     /// Busy polls can be just two minutes apart. Retain a ten-minute baseline
     /// and a recent interval instead of always picking the last three polls.
-    func exhaustion(for window: WindowUsage, now: Date) -> Date? {
+    func exhaustion(for window: WindowUsage, now: Date, vendor: String? = nil) -> Date? {
         guard window.cached != true, let current = readings.last, let reset = window.resetAt else { return nil }
         let maximumGap: TimeInterval = window.kind == .monthly ? 1020 : 900
         var recent: (Date, Double)?
@@ -34,7 +34,10 @@ struct WorkHistory: Equatable, Sendable {
         for sample in readings.dropLast().reversed() {
             if current.fetchedAt.timeIntervalSince(sample.fetchedAt) > maximumGap * 2 { break }
             let matching = sample.allWindows.filter { $0.kind == window.kind && $0.displayLabel == window.displayLabel }
-            guard matching.count == 1, let value = matching.first, value.isReported, value.resetAt == reset,
+            guard matching.count == 1, let value = matching.first, value.isReported,
+                  let old = value.resetAt,
+                  DashboardTrend.sameReset(old, reset, vendor: vendor, label: window.displayLabel,
+                                           observed: current.fetchedAt, tolerance: vendor == "claude" ? 1 : 0),
                   (0...previous).contains(value.usedFraction) else { break }
             previous = value.usedFraction
             if value.cached == true { continue }
@@ -176,7 +179,7 @@ enum WorkForecast: Equatable, Sendable {
         var safety = Date.distantFuture
         var insufficient = false
         for window in valid {
-            guard let reset = window.resetAt, let out = history.exhaustion(for: window, now: now), out > now else {
+            guard let reset = window.resetAt, let out = history.exhaustion(for: window, now: now, vendor: vendor), out > now else {
                 insufficient = true
                 continue
             }

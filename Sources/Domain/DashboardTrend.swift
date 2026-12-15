@@ -182,7 +182,7 @@ struct DashboardSession {
                       row.windows.filter({ $0.label == label }).count == 1 else { continue }
                 let series = key + "/" + label
                 let same = resets[key]?[label].map {
-                    DashboardTrend.sameReset($0, reset, vendor: row.vendor, label: label, observed: at, tolerance: 0)
+                    DashboardTrend.sameReset($0, reset, vendor: row.vendor, label: label, observed: at, tolerance: row.vendor == "claude" ? 1 : 0)
                 } ?? false
                 if seen.contains(series), !same {
                     isolated.insert(series)

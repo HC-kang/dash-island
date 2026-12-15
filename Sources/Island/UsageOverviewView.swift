@@ -175,6 +175,9 @@ struct UsageOverviewView: View {
         showHelp = false
         switch destination {
         case .overview: break
+        case .orca:
+            if example { switchSource(false) }
+            orcaOpen = true
         case .settings:
             if example { switchSource(false) }
             settings(.general)

@@ -633,3 +633,12 @@
 "If the busiest recorded stretch repeats" = "최근 7일 중 가장 바빴던 구간을 다시 쓴다면";
 "Past peak +%lld pp" = "과거 최대 +%lld%%p";
 "Refresh to see remaining quota" = "다시 조회하면 잔여 한도를 볼 수 있습니다";
+"Selected account recommended for %lld min" = "%lld분 작업에 현재 계정을 추천합니다";
+"Same-group alternative for %lld min" = "%lld분 작업에 추천하는 같은 그룹 계정";
+"Recent pace fits, but the recorded peak would reach the limit." = "최근 속도라면 충분하지만 과거 최대 사용량을 적용하면 한도에 도달합니다.";
+"Recent calls on this Mac" = "이 Mac에서 최근 호출한 계정";
+"New local tasks / %lld min" = "이 Mac의 새 작업 / %lld분";
+"Based on recent pace" = "최근 사용 속도 기준";
+"Start with %@" = "%@ 추천";
+"Check limits" = "한도 확인 필요";
+"Replay / %lld%% left" = "리허설에서 %lld%% 남음";

@@ -1,11 +1,12 @@
 import SwiftUI
 
-/// Only visible on request. No background Orca polling or account switching.
+/// Detailed activity counts are read only when the user opens or refreshes the sheet.
 struct OrcaPreflightView: View {
     @Binding var minutes: Int
     @State var session: DashboardSession
     let close: (StatusExport.Account?) -> Void
     @Environment(\.islandTheme) private var theme
+    @ObservedObject private var work = OrcaGuardCenter.shared
     @State private var snapshot: OrcaPreflight?
     @State private var book = DashboardBook()
     @State private var loading = true
@@ -37,6 +38,9 @@ struct OrcaPreflightView: View {
                 Spacer()
                 Toggle("Claude Fable", isOn: $fable).toggleStyle(.switch).controlSize(.small)
             }
+            if !work.risks.isEmpty {
+                activeWarning
+            }
             if loading {
                 ProgressView("Checking local accounts…").controlSize(.small)
                     .frame(maxWidth: .infinity, minHeight: 204)
@@ -46,19 +50,21 @@ struct OrcaPreflightView: View {
                     Button("Check Orca again") { revision += 1 }
                 }.frame(maxWidth: .infinity, minHeight: 204)
             } else if let snapshot {
-                TimelineView(.periodic(from: snapshot.checked, by: 10)) { tick in
-                    let now = max(tick.date, snapshot.checked)
-                    VStack(spacing: 10) {
-                        if now.timeIntervalSince(snapshot.checked) > WorkForecast.maxAge {
-                            Button("Selection expired. Check Orca again.") { revision += 1 }
-                                .frame(maxWidth: .infinity, minHeight: 204)
-                        } else {
-                            ForEach(OrcaPreflight.services, id: \.self) { vendor in
-                                card(snapshot, vendor: vendor, now: now)
+                ScrollView(.vertical, showsIndicators: false) {
+                    TimelineView(.periodic(from: snapshot.checked, by: 10)) { tick in
+                        let now = max(tick.date, snapshot.checked)
+                        VStack(spacing: 10) {
+                            if now.timeIntervalSince(snapshot.checked) > WorkForecast.maxAge {
+                                Button("Selection expired. Check Orca again.") { revision += 1 }
+                                    .frame(maxWidth: .infinity, minHeight: 204)
+                            } else {
+                                ForEach(OrcaPreflight.services, id: \.self) { vendor in
+                                    card(snapshot, vendor: vendor, now: now)
+                                }
                             }
                         }
                     }
-                }
+                }.frame(height: max(180, min(468, (NSScreen.main?.visibleFrame.height ?? 800) - (work.risks.isEmpty ? 226 : 316))))
                 HStack {
                     Text("Tasks are counted across each service.")
                     Spacer()
@@ -69,6 +75,25 @@ struct OrcaPreflightView: View {
         .font(.system(size: 13)).foregroundStyle(Color.white)
         .padding(23).frame(width: 548).background(theme.base.paper)
         .environment(\.colorScheme, .dark)
+        #if !ISLAND_PREVIEW
+        .onReceive(work.$latest) { revised in
+            guard !loading else { return }
+            guard var revised else {
+                guard snapshot != nil else { return }
+                snapshot = nil
+                failed = "Selection expired. Check Orca again."
+                return
+            }
+            if let previous = snapshot {
+                guard revised.checked >= previous.checked else { return }
+                if revised.checked == previous.checked { revised.activity = previous.activity }
+            }
+            failed = nil
+            session.update(revised.readings.report, accounts: revised.readings.accounts)
+            book = DashboardStore.shared.book
+            snapshot = revised
+        }
+        #endif
         .task(id: revision) {
             loading = true
             failed = nil
@@ -82,6 +107,9 @@ struct OrcaPreflightView: View {
                 book = groups.book
                 session.update(fresh.readings.report, accounts: fresh.readings.accounts)
                 snapshot = fresh
+                #if !ISLAND_PREVIEW
+                work.update(fresh, book: groups.book)
+                #endif
             } catch OrcaAccountReader.Failure.missingData {
                 failed = "Open Dash Island and check the account and group data."
             } catch {
@@ -89,6 +117,27 @@ struct OrcaPreflightView: View {
             }
             if !Task.isCancelled { loading = false }
         }
+    }
+
+    private var activeWarning: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Recent calls on this Mac", systemImage: "waveform.path.ecg").font(.caption.bold())
+            ForEach(work.risks.prefix(2)) { risk in
+                Button {
+                    close(nil)
+                    UsageOverviewWindow.open(.account(risk.vendor, risk.id))
+                } label: {
+                    HStack {
+                        VendorLogoView(vendorID: risk.vendor, size: 13)
+                        Text(risk.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
+                        Spacer()
+                        Text(risk.message(now: Date())).monospacedDigit()
+                        Image(systemName: "chevron.right").font(.caption2)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
+        }.foregroundStyle(IslandColor.warning).padding(12)
+            .background(IslandColor.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
     }
 
     private func card(_ source: OrcaPreflight, vendor: String, now: Date) -> some View {
@@ -130,7 +179,12 @@ struct OrcaPreflightView: View {
                         }
                     }.frame(height: 4).accessibilityHidden(true)
                 }
-                verdict(entry, now: now).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                if advice?.pick?.id == entry.id {
+                    Label("Selected account recommended for \(minutes) min", systemImage: "checkmark.circle.fill")
+                        .font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent.ink)
+                } else {
+                    verdict(entry, now: now).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
+                }
                 if entry.state == .ready, let advice {
                     let replay = QuotaReplay.assess(entry.row, label: advice.label, minutes: minutes, now: now,
                         generated: source.readings.report.generatedAt, history: source.readings.history[entry.row.dashboardID])
@@ -144,7 +198,7 @@ struct OrcaPreflightView: View {
                     Button { close(alternative.row) } label: {
                         HStack {
                             Image(systemName: "arrow.triangle.branch")
-                            Text("Same-group alternative")
+                            Text("Same-group alternative for \(minutes) min")
                             Spacer()
                             Text(alternative.row.label).bold().lineLimit(1).truncationMode(.middle)
                             Image(systemName: "chevron.right")
@@ -190,8 +244,7 @@ struct OrcaPreflightView: View {
                 Text("\(WorkForecast.windowName(name)) may run out at \(UsagePace.clock(out, now: now))")
                     .foregroundStyle(IslandColor.warning)
             case .likely:
-                Label("Likely enough for \(minutes) min at the recent pace", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(IslandColor.liveTeal)
+                Text("Recent pace fits, but the recorded peak would reach the limit.").foregroundStyle(IslandColor.warning)
             case .checkReset(let date):
                 Text("Recheck at \(UsagePace.clock(date, now: now))").foregroundStyle(IslandColor.warning)
             case .unknown:

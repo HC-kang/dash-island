@@ -1,0 +1,120 @@
+import Foundation
+
+/// Runtime evidence belongs to a provider account, never to an Orca pane.
+/// The host selection only affects advice for a new local launch.
+struct ActiveQuotaRisk: Equatable, Identifiable {
+    let id: AccountID
+    let vendor: String
+    let label: String
+    let window: String
+    let out: Date?
+    let expires: Date
+
+    static func detect(_ widget: WidgetViewModel, now: Date) -> Self? {
+        guard OrcaPreflight.services.contains(widget.vendorID), widget.readingIssue(at: now) == nil,
+              let call = widget.verifiedCallAt, (0..<180).contains(now.timeIntervalSince(call)),
+              let snapshot = widget.usageSnapshot, snapshot.ordinaryUsageAllowed != false,
+              !snapshot.ownWindows.contains(where: { $0.cached == true || $0.accessBlocked == true }) else { return nil }
+        let window: String, out: Date?, reset: Date
+        switch widget.forecast(minutes: 20, now: now) {
+        case .risk(let name, let time, let boundary):
+            window = name
+            out = time
+            reset = boundary
+        case .full(let name, .some(let boundary)):
+            window = name
+            out = nil
+            reset = boundary
+        default: return nil
+        }
+        let expiry = min(reset, call.addingTimeInterval(180), snapshot.fetchedAt.addingTimeInterval(WorkForecast.maxAge),
+                         out ?? .distantFuture)
+        guard expiry > now else { return nil }
+        return Self(id: widget.id, vendor: widget.vendorID, label: widget.title,
+                    window: window, out: out, expires: expiry)
+    }
+
+    func message(now: Date) -> String {
+        let name = WorkForecast.windowName(window)
+        if let out { return String(localized: "\(name) may run out at \(UsagePace.clock(out, now: now))") }
+        return String(localized: "\(name) limit reached")
+    }
+}
+
+/// Bounded, display-only data for the optional Orca status item. No prompts,
+/// identifiers, usage events or credentials cross this boundary.
+struct OrcaBrief: Codable, Equatable {
+    var nonce: String?
+    let version: Int
+    let text: String
+    let tooltip: String
+    let tone: String
+    let until: Double
+
+    static func clipped(_ value: String, _ length: Int) -> String {
+        let cleaned = value.unicodeScalars.filter {
+            !CharacterSet.controlCharacters.contains($0) && !CharacterSet.newlines.contains($0)
+        }
+        var result = ""
+        for c in String(cleaned) {
+            if result.utf16.count + c.utf16.count > length - 1 { return result + "…" }
+            result.append(c)
+        }
+        return result
+    }
+
+    init(text: String, tooltip: String, tone: String, expiry: Date) {
+        version = 1
+        self.text = Self.clipped(text, 64)
+        self.tooltip = Self.clipped(tooltip, 256)
+        self.tone = tone
+        until = (expiry.timeIntervalSince1970 * 1000).rounded(.down)
+    }
+
+    private static func name(_ raw: String) -> String {
+        // Account labels are sometimes e-mail addresses.
+        guard raw.contains("@") else { return clipped(raw, 22) }
+        return String(raw.prefix(1)) + "***"
+    }
+
+    static func risk(_ risk: ActiveQuotaRisk, now: Date) -> Self {
+        let provider = UsageOverview.name(risk.vendor)
+        let detail = risk.message(now: now)
+        return Self(text: "\(provider) / \(name(risk.label)) / \(detail)",
+                    tooltip: String(localized: "Recent calls on this Mac") + " / " + detail,
+                    tone: "warning", expiry: risk.expires)
+    }
+
+    static func start(_ advice: OrcaPreflight.Advice, checked: Date, now: Date, minutes: Int) -> Self {
+        let selected = advice.selected
+        let row = advice.pick?.row ?? selected.row
+        let service = UsageOverview.name(row.vendor)
+        let end = min(checked, row.lastSuccessAt ?? checked).addingTimeInterval(WorkForecast.maxAge)
+        let expiry = min(end, row.workWindows(advice.label).compactMap(\.resetAt).min() ?? end)
+        let prefix = String(localized: "New local tasks / \(minutes) min")
+        let account = Self.name(row.label)
+        let name = "\(service) / \(account)"
+        let duration = Double(minutes * 60)
+        if let pick = advice.pick, case .likely(_, let until) = pick.fit {
+            let suggestion = String(localized: "Start with \(account)")
+            return Self(text: "\(service) / \(suggestion)", tooltip: prefix + " / " + suggestion + " / " +
+                String(localized: "Based on recent pace"), tone: "accent", expiry: min(expiry, until.addingTimeInterval(-duration)))
+        }
+        if let margin = advice.replay, let boundary = row.workWindows(advice.label).compactMap(\.resetAt).min() {
+            let note = String(localized: "Replay / \(margin.remaining)% left")
+            return Self(text: "\(name) / \(note)", tooltip: prefix + " / " + note + " / " +
+                        String(localized: "Assumes unchanged limits"), tone: "neutral", expiry: min(expiry, boundary.addingTimeInterval(-duration)))
+        }
+        let risk = selected.state == .full || selected.fit.atRisk
+        var deadline = min(expiry, now.addingTimeInterval(60))
+        let detail: String
+        if case .interruption(let key, let date) = selected.fit {
+            deadline = min(deadline, date)
+            detail = String(localized: "\(WorkForecast.windowName(key)) may run out at \(UsagePace.clock(date, now: now))")
+        } else if selected.state == .full {
+            detail = String(localized: "At limit")
+        } else { detail = String(localized: "Check limits") }
+        return Self(text: "\(name) / \(detail)", tooltip: prefix + " / " + detail,
+                    tone: risk ? "warning" : "neutral", expiry: deadline)
+    }
+}

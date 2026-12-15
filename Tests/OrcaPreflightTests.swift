@@ -27,6 +27,27 @@ enum OrcaPreflightSuite {
             return snapshot.advice(vendor: "claude", book: settings, minutes: minutes, fable: fable,
                                    now: now.addingTimeInterval(age))
         }
+        failures += check("Orca prioritizes a viable current account and keeps replay separate from a pace pick") {
+            try assertEqual(advice(report, book, both)?.pick?.id, anchor.id)
+            var log = history[anchor.dashboardID]!
+            for w in anchor.windows {
+                let fraction = Double(w.usedPercent)/100
+                log.samples[w.label] = [
+                    .init(at: now.addingTimeInterval(-1200), used: fraction - 0.08, resetAt: w.resetAt),
+                    .init(at: now, used: fraction, resetAt: w.resetAt)
+                ]
+            }
+            let local = OrcaPreflight(readings: .init(report: report, history: [anchor.dashboardID:log]),
+                                      links: ["claude": .init(selected: anchor.dashboardID, available: both)], checked: now)
+            let result = local.advice(vendor: "claude", book: book, minutes: 20, fable: false, now: now)
+            try assertTrue(result?.pick == nil)
+            try assertEqual(result?.replay?.remaining, 14)
+            try assertTrue(local.advice(vendor: "claude", book: book, minutes: 180, fable: false, now: now)?.replay == nil)
+        }
+        failures += check("Orca display bounds include UTF-16 and reject control characters") {
+            let value = OrcaBrief.clipped("A\nB" + String(repeating: "🎻", count: 50), 64)
+            try assertTrue(value.hasPrefix("AB") && value.utf16.count <= 64)
+        }
         failures += check("Orca only recommends a matched, safe peer in the same assigned group") {
             var x = report
             x.accounts[0].windows[0].usedPercent = 99
@@ -52,6 +73,50 @@ enum OrcaPreflightSuite {
             x.accounts[0].lastSuccessAt = now.addingTimeInterval(-301)
             try assertEqual(advice(x, book, both, 20, true)?.selected.state, .incomplete)
             try assertTrue(advice(x, book, both, 20, true)?.alternative == nil)
+        }
+        failures += check("Orca drops a recommendation when the remaining safe span gets shorter than the task") {
+            var data = report
+            data.accounts[0].windows[0].resetAt = now.addingTimeInterval(1260)
+            var h = history
+            for i in [0,1] { h[anchor.dashboardID]?.samples["5h"]?[i].resetAt = data.accounts[0].windows[0].resetAt }
+            let snapshot = OrcaPreflight(readings: .init(report: data, history: h),
+                links: ["claude": .init(selected: anchor.dashboardID, available: both)], checked: now)
+            guard let reply = snapshot.advice(vendor: "claude", book: book, minutes: 20, fable: false, now: now)
+            else { try assertTrue(false); return }
+            let brief = OrcaBrief.start(reply, checked: now, now: now, minutes: 20)
+            try assertEqual(brief.tone, "accent")
+            try assertEqual(brief.until, (now.timeIntervalSince1970 + 60) * 1000)
+        }
+        failures += check("Orca invalidates changed logins and rechecks the newest limits") {
+            var user = Account(id: UUID(), vendorID: anchor.vendor, label: anchor.label, credentialRef: UUID().uuidString,
+                               sortIndex: 0, createdAt: now.addingTimeInterval(-5000), lastAuthenticatedAt: nil)
+            var source = report
+            source.accounts[0].id = user.id.short
+            let key = source.accounts[0].dashboardID
+            let snapshot = OrcaPreflight(readings: .init(report: source, accounts: [key:user]),
+                links: ["claude": .init(selected: key, available: [key])], checked: now)
+            source.accounts[0].windows[0].usedPercent = 100
+            let revised = snapshot.replacingLimits(source, accounts: [user], now: now)
+            try assertEqual(revised?.advice(vendor: "claude", book: book, minutes: 90, fable: false, now: now)?.selected.state, .full)
+            try assertTrue(snapshot.replacingLimits(source, accounts: [], now: now) == nil)
+            user.lastAuthenticatedAt = now
+            try assertTrue(snapshot.replacingLimits(source, accounts: [user], now: now) == nil)
+        }
+        failures += check("Orca matches a new live login against ISO 8601 storage without losing the service") {
+            var live = Account(id: UUID(), vendorID: anchor.vendor, label: anchor.label, credentialRef: UUID().uuidString,
+                               sortIndex: 0, createdAt: now.addingTimeInterval(-75.8), lastAuthenticatedAt: now.addingTimeInterval(-1.25))
+            let encoder = JSONEncoder(), decoder = JSONDecoder()
+            encoder.dateEncodingStrategy = .iso8601
+            decoder.dateDecodingStrategy = .iso8601
+            let stored = try decoder.decode(Account.self, from: encoder.encode(live))
+            var source = report
+            source.accounts[0].id = live.id.short
+            let key = source.accounts[0].dashboardID
+            let snapshot = OrcaPreflight(readings: .init(report: source, accounts: [key: stored]),
+                links: ["claude": .init(selected: key, available: [key])], checked: now)
+            try assertTrue(snapshot.replacingLimits(source, accounts: [live], now: now) != nil)
+            live.lastAuthenticatedAt = now
+            try assertTrue(snapshot.replacingLimits(source, accounts: [live], now: now) == nil)
         }
         failures += check("Orca counts local attention without inferring a session login") {
             let data = Data(#"{"result":{"truncated":false,"agents":[{"agent":"claude","state":"waiting"},{"agent":"claude","state":"blocked"},{"agent":"codex","state":"working"}]}}"#.utf8)

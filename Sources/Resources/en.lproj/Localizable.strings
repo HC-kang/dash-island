@@ -374,3 +374,12 @@
 "If the busiest recorded stretch repeats" = "If the busiest recorded stretch repeats";
 "Past peak +%lld pp" = "Past peak +%lld pp";
 "Refresh to see remaining quota" = "Refresh to see remaining quota";
+"Selected account recommended for %lld min" = "Selected account recommended for %lld min";
+"Same-group alternative for %lld min" = "Same-group alternative for %lld min";
+"Recent pace fits, but the recorded peak would reach the limit." = "Recent pace fits, but the recorded peak would reach the limit.";
+"Recent calls on this Mac" = "Recent calls on this Mac";
+"New local tasks / %lld min" = "New local tasks / %lld min";
+"Based on recent pace" = "Based on recent pace";
+"Start with %@" = "Start with %@";
+"Check limits" = "Check limits";
+"Replay / %lld%% left" = "Replay / %lld%% left";

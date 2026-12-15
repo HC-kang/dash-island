@@ -24,6 +24,35 @@ enum WorkForecastSuite {
         func decide(_ series: [UsageSnapshot], _ duration: Int = 90) -> WorkForecast {
             widget(series).forecast(minutes: duration, now: now)
         }
+        f += check("active quota risks require a recent verified call, not the Orca host selection or a local signal") {
+            var w = widget([sample(-20,85,58),sample(-10,90,59),sample(0,95,60)])
+            w.recentCallAt = now
+            try assertTrue(ActiveQuotaRisk.detect(w, now: now) == nil)
+            w.verifiedCallAt = now
+            let risk = ActiveQuotaRisk.detect(w, now: now)
+            try assertEqual(risk?.id, w.id)
+            try assertEqual(risk?.window, "5h")
+            try assertEqual(risk?.expires, now.addingTimeInterval(180))
+            try assertTrue(ActiveQuotaRisk.detect(w, now: now.addingTimeInterval(180)) == nil)
+            w.identityMismatch = true
+            try assertTrue(ActiveQuotaRisk.detect(w, now: now) == nil)
+            w.identityMismatch = false
+            w.usageSnapshot?.primary.cached = true
+            try assertTrue(ActiveQuotaRisk.detect(w, now: now) == nil)
+        }
+        f += check("active quota alerts tolerate small Claude reset jitter and reject real changes") {
+            var values = [sample(-20,85,58),sample(-10,90,59),sample(0,95,60)]
+            func risk() -> ActiveQuotaRisk? {
+                var w = widget(values)
+                w.verifiedCallAt = now
+                w.vendorID = "claude"
+                return ActiveQuotaRisk.detect(w, now: now)
+            }
+            values[1].primary.resetAt = short.addingTimeInterval(0.2)
+            try assertTrue(risk() != nil)
+            values[1].primary.resetAt = short.addingTimeInterval(600)
+            try assertTrue(risk() == nil)
+        }
         f += check("Claude weekly-only flows through availability, forecast, export and Fable scope") {
             let points = base.map { sample -> UsageSnapshot in
                 var s = sample

@@ -14,6 +14,14 @@ struct WorkWatch: Equatable {
     var waitingUntil: Date?
     var resetOnly = false
 
+    private mutating func newWarning(_ name: String, reset: Date, vendor: String, at now: Date) -> Bool {
+        if warned.contains(where: {
+            $0.window == name && DashboardTrend.sameReset($0.reset, reset, vendor: vendor, label: name,
+                                                         observed: now, tolerance: vendor == "claude" ? 1 : 0)
+        }) { return false }
+        return warned.insert(Warning(window: name, reset: reset)).inserted
+    }
+
     enum Event: Equatable {
         case danger, recovered
 
@@ -34,7 +42,7 @@ struct WorkWatch: Equatable {
         case .full(let window, let reset):
             guard let reset else { return nil }
             waitingUntil = max(reset, waitingUntil ?? reset)
-            guard !resetOnly, warned.insert(Warning(window: window, reset: reset)).inserted else { return nil }
+            guard !resetOnly, newWarning(window, reset: reset, vendor: widget.vendorID, at: now) else { return nil }
             return .danger
         case .hold(let reason) where reason != .samples && reason != .reset:
             return nil
@@ -46,7 +54,7 @@ struct WorkWatch: Equatable {
                 return .recovered
             }
             if !resetOnly, case .risk(let window, _, let reset) = forecast,
-               warned.insert(Warning(window: window, reset: reset)).inserted { return .danger }
+               newWarning(window, reset: reset, vendor: widget.vendorID, at: now) { return .danger }
             return nil
         }
     }

@@ -202,6 +202,7 @@ struct WidgetViewModel: Identifiable, Equatable, Sendable {
     var identityMismatch = false
     var staleAtBuild = false
     var recentCallAt: Date? = nil
+    var verifiedCallAt: Date? = nil
     var lastIncreaseAt: Date? = nil
 
     /// Flat strings for accessibility / demos.

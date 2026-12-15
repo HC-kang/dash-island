@@ -1323,6 +1323,10 @@ final class UsageOrchestrator: ObservableObject {
             identityMismatch: err == .parse(CodexAppServer.mismatch)
         )
         widget.recentCallAt = captured?.lastCall
+        if let captured, let key = projectionIdentity[account.id],
+           !projectionIdentity.contains(where: { $0.key != account.id && $0.value == key }) {
+            widget.verifiedCallAt = captured.lastCall
+        }
         if !awaiting, !generations.isHeld(account.id), !widget.identityMismatch, !widget.needsReauth {
             widget.lastIncreaseAt = burnByAccount[account.id]?.lastIncreaseAt
             if let local = burnByAccount[account.id]?.lastLocalCallAt,
