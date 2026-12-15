@@ -42,7 +42,22 @@ struct QuotaReplayView: View {
                                 if let tier = book.tier(row) { Text(tier).font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1) }
                                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(DeskColor.muted)
                             }
-                            ReplayVerdict(result: result, now: now)
+                            if result == .refresh, !row.current(at: now, generated: generated),
+                               row.accessDenied != true, let history = history[row.dashboardID],
+                               row.windows.filter({ $0.label == target }).count == 1,
+                               let w = row.windows.first(where: { $0.label == target }),
+                               let peak = QuotaReplay.peak(history.comparable(row, window: w, allowLegacy: true),
+                                                           vendor: row.vendor, label: target, now: now, minutes: minutes) {
+                                HStack {
+                                    Text(WorkForecast.windowName(target)).lineLimit(1).truncationMode(.middle)
+                                    Text("Past peak +\(peak.points) pp")
+                                    Spacer()
+                                    Label("Refresh to see remaining quota", systemImage: "clock")
+                                }.font(.system(size: 12)).foregroundStyle(DeskColor.muted)
+                                PeakTime(peak: peak, conditional: false)
+                            } else {
+                                ReplayVerdict(result: result, now: now)
+                            }
                         }.padding(.vertical, 13).contentShape(Rectangle())
                     }.buttonStyle(.plain).help("View account in dashboard")
                     if row.dashboardID != rows.last?.dashboardID { Divider() }
@@ -106,12 +121,21 @@ struct ReplayVerdict: View {
                     }.background(DeskColor.rule).clipShape(Capsule())
                 }.frame(height: 5).accessibilityHidden(true)
             }
-            let start = peak.start.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(.ui))
-            let duration = Int(peak.end.timeIntervalSince(peak.start) / 60)
-            HStack(spacing: 6) {
-                Text("7-day replay / \(start) for \(duration) min")
-                if margin.conditional { Text("Assumes unchanged limits") }
-            }.font(.caption).foregroundStyle(DeskColor.muted)
+            PeakTime(peak: peak, conditional: margin.conditional)
         }
+    }
+}
+
+private struct PeakTime: View {
+    let peak: QuotaReplay.Peak
+    let conditional: Bool
+
+    var body: some View {
+        let start = peak.start.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(.ui))
+        let duration = Int(peak.end.timeIntervalSince(peak.start) / 60)
+        HStack(spacing: 6) {
+            Text("7-day replay / \(start) for \(duration) min")
+            if conditional { Text("Assumes unchanged limits") }
+        }.font(.caption).foregroundStyle(DeskColor.muted)
     }
 }

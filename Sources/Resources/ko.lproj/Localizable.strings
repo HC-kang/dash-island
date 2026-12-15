@@ -631,3 +631,5 @@
 "%@ / median of %lld prior active intervals" = "%@ / 앞선 사용 구간 %lld개의 중앙값과 비교";
 "Assumes unchanged limits" = "당시와 한도가 같다고 가정";
 "If the busiest recorded stretch repeats" = "최근 7일 중 가장 바빴던 구간을 다시 쓴다면";
+"Past peak +%lld pp" = "과거 최대 +%lld%%p";
+"Refresh to see remaining quota" = "다시 조회하면 잔여 한도를 볼 수 있습니다";

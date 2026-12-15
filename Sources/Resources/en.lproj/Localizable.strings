@@ -372,3 +372,5 @@
 "%@ / median of %lld prior active intervals" = "%@ / median of %lld prior active intervals";
 "Assumes unchanged limits" = "Assumes unchanged limits";
 "If the busiest recorded stretch repeats" = "If the busiest recorded stretch repeats";
+"Past peak +%lld pp" = "Past peak +%lld pp";
+"Refresh to see remaining quota" = "Refresh to see remaining quota";
