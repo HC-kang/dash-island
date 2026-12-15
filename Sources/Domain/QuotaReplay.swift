@@ -39,10 +39,12 @@ enum QuotaReplay: Equatable {
             guard first < i else { continue }
             let prev = samples[i - 1]
             let gap = point.at.timeIntervalSince(prev.at)
+            // Match DashboardTrend. Providers may reconstruct the same reset
+            // from a countdown with subsecond variation between polls.
             guard gap > 0, gap <= 2 * QuotaHistory.bucket, point.used >= prev.used,
                   let boundary = samples[first].resetAt,
                   DashboardTrend.sameReset(boundary, reset, vendor: vendor, label: label,
-                                           observed: point.at, tolerance: 0) else { first = i; continue }
+                                           observed: point.at, tolerance: vendor == "claude" ? 1 : 0) else { first = i; continue }
             while first < i && point.at.timeIntervalSince(samples[first].at) > span { first += 1 }
             let a = samples[first]
             guard point.at.timeIntervalSince(a.at) >= minimum else { continue }

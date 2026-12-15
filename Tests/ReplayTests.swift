@@ -22,6 +22,14 @@ enum ReplaySuite {
             try assertTrue(peak([point(25,0),point(0,1)]) == nil)
             try assertTrue(peak([point(90,0),point(0,1)], 90) == nil)
         }
+        failures += check("Claude countdown jitter preserves a peak without crossing a changed reset") {
+            let first = point(20,0.1)
+            var last = point(0,0.2)
+            last.resetAt = first.resetAt?.addingTimeInterval(0.14)
+            try assertEqual(peak([first,last]), 10)
+            last.resetAt = first.resetAt?.addingTimeInterval(1.1)
+            try assertTrue(peak([first,last]) == nil)
+        }
         failures += check("replay splits at resets, missing boundaries, corrections, future and old samples") {
             try assertTrue(peak([point(20,0),point(0,1,reset:31)]) == nil)
             var missing = point(10,0.4)
