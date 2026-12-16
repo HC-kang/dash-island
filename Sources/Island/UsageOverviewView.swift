@@ -136,14 +136,14 @@ struct UsageOverviewView: View {
     @State private var showHelp = false
     @State private var orcaOpen = false
 
-    init(fixture: StatusExport? = nil, initialService: String = "", showGroup: Bool = false, headerHeight: CGFloat = 52) {
+    init(fixture: StatusExport? = nil, fixtureBook: DashboardBook? = nil, initialService: String = "", showGroup: Bool = false, headerHeight: CGFloat = 52) {
         self.headerHeight = headerHeight
         _page = State(initialValue: showGroup ? .activity : .account)
         _service = State(initialValue: initialService)
         self.fixture = fixture
         let sample = fixture ?? UsageOverview.examples(at: Date())
         _demoData = State(initialValue: sample)
-        _demoBook = State(initialValue: .demo(sample))
+        _demoBook = State(initialValue: fixtureBook ?? .demo(sample))
         _data = State(initialValue: fixture)
         _example = State(initialValue: fixture != nil)
         _now = State(initialValue: fixture?.generatedAt ?? Date())
@@ -236,13 +236,18 @@ struct UsageOverviewView: View {
             $0.trendPeriod(choice: choice, current: current($0), now: now, minutes: minutes,
                            history: history[$0.dashboardID], session: session, example: example)
         } ?? "" : ""
+        let plan: DashboardPlan? = {
+            guard page == .account, let row = active, let export else { return nil }
+            return DashboardPlan(book: book, export: export, anchor: row, label: period, now: now,
+                                 minutes: minutes, history: history, session: session, example: example)
+        }()
         return VStack(spacing: 0) {
             GeometryReader { proxy in toolbar(compact: proxy.size.width < 970) }.frame(height: headerHeight)
             if !firstRun {
                 GeometryReader { proxy in controls(compact: proxy.size.width < 980) }.frame(height: 43)
             }
             if page == .account, !rows.isEmpty {
-                DashboardRail(rows: rows, book: book, anchor: active, choice: period, now: now, current: current, token: token, move: move) { selected = $0; page = .account }
+                DashboardRail(rows: rows, book: book, anchor: active, plan: plan, now: now, current: current, token: token, move: move) { selected = $0; page = .account }
             }
             Rectangle().fill(DeskColor.rule).frame(height: 1)
             HStack(spacing: 0) {
@@ -257,8 +262,8 @@ struct UsageOverviewView: View {
                         selected = id
                         page = .account
                     }
-                } else if let row = active, let export {
-                    DashboardPlanView(row: row, export: export, book: book, now: now, choice: period,
+                } else if let row = active, let export, let plan {
+                    DashboardPlanView(row: row, export: export, plan: plan,
                                       minutes: $minutes, history: history, session: session, example: example,
                                       eligible: store.readError ? [] : Set(matchedAccounts.keys), refreshing: refreshing,
                                       refresh: { refreshLimits([row.dashboardID]) }, select: {

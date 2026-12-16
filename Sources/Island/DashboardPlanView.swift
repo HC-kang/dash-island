@@ -7,7 +7,7 @@ struct DashboardRail: View {
     let rows: [StatusExport.Account]
     let book: DashboardBook
     let anchor: StatusExport.Account?
-    let choice: String
+    let plan: DashboardPlan?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var active: String? { anchor?.id }
     let now: Date
@@ -42,7 +42,7 @@ struct DashboardRail: View {
 
     private func dial(_ row: StatusExport.Account) -> some View {
         let chosen = row.id == active
-        let period = anchor?.displayPeriod(choice)
+        let period = plan?.label
         let label = row.displayPeriod(row.vendor == anchor?.vendor ? period ?? "" : "")
         let index = row.windows.firstIndex { $0.label == label }
         let top = index.map { row.windows[$0] }
@@ -55,6 +55,7 @@ struct DashboardRail: View {
         // Keep the focused period on the outer arc even for a fourth model limit.
         let others = row.windows.enumerated().filter { $0.offset != index }
             .map { Double($0.element.usedPercent) / 100 }
+        let warning = plan?.entries.first { $0.row.dashboardID == row.dashboardID }?.fit.atRisk == true
         let tier = book.tier(row) ?? String(localized: "Tier unknown")
         return Button { select(row.id) } label: {
             VStack(spacing: 3) {
@@ -73,12 +74,25 @@ struct DashboardRail: View {
                 }.frame(height: 94).offset(y: 3)
                 Text(row.label).font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(DialText.account).truncationMode(.middle)
-                Text(tier).font(.system(size: 11)).foregroundStyle(DialText.detail)
+                HStack(spacing: 5) {
+                    if book.needsGroupLabel(row, among: rows) {
+                        let folder = book.profile(row).folder
+                        HStack(spacing: 3) {
+                            Image(systemName: book.icon(folder)).font(.system(size: 9))
+                            Text(book.folderName(row)).truncationMode(.middle)
+                        }.foregroundStyle(book.accent(folder)).layoutPriority(1)
+                    }
+                    Text(tier).foregroundStyle(DialText.detail)
+                }.font(.system(size: 11)).frame(maxWidth: Self.cardWidth - 18)
             }.lineLimit(1).frame(width: Self.cardWidth - 12, height: 145).padding(.horizontal, 6)
                 .overlay(alignment: .topLeading) { VendorLogoView(vendorID: row.vendor, size: 13).padding(11) }
                 .overlay(alignment: .topTrailing) {
                     VStack(spacing: 62) {
-                        Circle().fill(color).frame(width: 6, height: 6)
+                        if warning {
+                            Image(systemName: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10)).foregroundStyle(IslandColor.warning)
+                                .frame(width: 10, height: 6).accessibilityLabel("Task may be interrupted")
+                        } else { Circle().fill(color).frame(width: 6, height: 6) }
                         DialActivityMark(activity: activity)
                     }.frame(width: 16).padding(.top, 12).padding(.trailing, 8)
                 }
@@ -93,9 +107,9 @@ struct DashboardPlanView: View {
     @Environment(\.islandTheme) private var theme
     let row: StatusExport.Account
     let export: StatusExport
-    let book: DashboardBook
-    let now: Date
-    let choice: String
+    let plan: DashboardPlan
+    private var book: DashboardBook { plan.book }
+    private var now: Date { plan.now }
     @Binding var minutes: Int
     let history: [String: QuotaHistory]
     let session: DashboardSession
@@ -135,6 +149,11 @@ struct DashboardPlanView: View {
         }
     }
 
+    private func peerName(_ peer: StatusExport.Account) -> String {
+        book.needsGroupLabel(peer, among: export.accounts)
+            ? book.folderName(peer) + " / " + peer.label : peer.label
+    }
+
     private func taskSummary(_ entry: DashboardPlan.Entry, alternative: DashboardPlan.Entry?) -> some View {
         let end = now.addingTimeInterval(Double(minutes * 60))
         let tint = entry.state == .full ? IslandColor.critical :
@@ -161,8 +180,8 @@ struct DashboardPlanView: View {
                         Image(systemName: "arrow.triangle.branch").foregroundStyle(theme.accent.ink)
                         VStack(alignment: .leading, spacing: 3) {
                             Text("Alternative for \(minutes) min").font(.caption).foregroundStyle(DeskColor.muted)
-                            Text(alternative.row.label).font(.system(size: 15, weight: .semibold))
-                                .lineLimit(1).truncationMode(.middle).help(alternative.row.label)
+                            Text(verbatim: peerName(alternative.row)).font(.system(size: 15, weight: .semibold))
+                                .lineLimit(1).truncationMode(.middle).help(peerName(alternative.row))
                         }
                         Spacer(minLength: 0)
                         if let usage = alternative.window?.usedPercent {
@@ -173,7 +192,30 @@ struct DashboardPlanView: View {
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain).help("View account in dashboard")
             } else if entry.state == .full || entry.fit.atRisk {
-                Text("No confirmed alternative").font(.caption).foregroundStyle(DeskColor.muted)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("No confirmed alternative").font(.caption).foregroundStyle(DeskColor.muted)
+                    if let peer = plan.nextInterruption(excluding: entry.id) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "exclamationmark.triangle.fill").font(.caption)
+                            Text(verbatim: peerName(peer.entry.row)).lineLimit(1).truncationMode(.middle)
+                                .help(peerName(peer.entry.row))
+                            Spacer(minLength: 0)
+                            Text("Expected depletion at \(UsagePace.clock(peer.date, now: now))").fixedSize()
+                        }.foregroundStyle(IslandColor.warning)
+                    } else if plan.entries.count == 2,
+                              let peer = plan.entries.first(where: { $0.id != entry.id && $0.state == .incomplete }) {
+                        Button { select(peer.id) } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "questionmark.circle")
+                                Text(verbatim: peerName(peer.row)).lineLimit(1).truncationMode(.middle)
+                                    .help(peerName(peer.row))
+                                Spacer(minLength: 0)
+                                Text("Check status").fixedSize()
+                                Image(systemName: "chevron.right").font(.caption)
+                            }.foregroundStyle(DeskColor.muted).contentShape(Rectangle())
+                        }.buttonStyle(.plain).help("View account in dashboard")
+                    }
+                }
             }
         }.font(.system(size: 12, weight: .medium)).monospacedDigit()
             .fixedSize(horizontal: false, vertical: true)
@@ -273,13 +315,11 @@ struct DashboardPlanView: View {
         }
     }
 
-    private var label: String { row.displayPeriod(choice) }
+    private var label: String { plan.label }
     private func date(_ value: Date) -> String {
         value.formatted(.dateTime.month(.abbreviated).day().locale(.ui)) + " " + UsagePace.clock(value, now: value)
     }
     var body: some View {
-        let plan = DashboardPlan(book: book, export: export, anchor: row, label: label, now: now,
-                                 minutes: minutes, history: history, session: session, example: example)
         DashboardScroll(surface: theme.base.sidebar) {
             VStack(alignment: .leading, spacing: 12) {
                 HStack {

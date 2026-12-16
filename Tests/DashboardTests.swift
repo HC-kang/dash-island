@@ -13,6 +13,41 @@ enum DashboardSuite {
             DashboardPlan(book: settings, export: data, anchor: data.accounts[0], label: period, now: now)
         }
 
+        failures += check("distinguish visible names only when the same service spans different groups") {
+            var groups = book
+            var twin = peer
+            twin.label = "  " + anchor.label.uppercased()
+            let rows = [anchor, twin]
+            try assertTrue(!groups.needsGroupLabel(anchor, among: rows))
+            groups.profiles[twin.dashboardID]?.folder = book.folders[0].id
+            try assertTrue(groups.needsGroupLabel(anchor, among: rows))
+            try assertTrue(groups.needsGroupLabel(twin, among: rows))
+            try assertTrue(!groups.needsGroupLabel(anchor, among: [anchor]))
+            twin.vendor = "codex"
+            try assertTrue(!groups.needsGroupLabel(anchor, among: [anchor, twin]))
+        }
+        failures += check("warn about the earliest peer within the chosen group, ignoring stale and unrelated usage") {
+            var data = sample
+            var groups = book
+            data.accounts[0].windows[1].usedPercent = 100
+            data.accounts[1].windows[1].usedPercent = 90
+            var other = peer
+            other.id += "-second"
+            other.windows[1].usedPercent = 94
+            data.accounts.append(other)
+            groups.profiles[other.dashboardID] = .init(folder: book.profile(peer).folder)
+            func next() -> DashboardPlan.Entry? {
+                let current = DashboardPlan(book: groups, export: data, anchor: data.accounts[0], label: "wk",
+                                            now: now, minutes: 90, example: true)
+                return current.nextInterruption(excluding: anchor.id)?.entry
+            }
+            try assertEqual(next()?.id, other.id)
+            groups.profiles[other.dashboardID]?.folder = book.folders[0].id
+            try assertEqual(next()?.id, peer.id)
+            data.accounts[1].stale = true
+            try assertTrue(next() == nil)
+        }
+
         failures += check("dashboard opens on verified current work, prioritizes danger, never crosses a filter") {
             var rows = Array(sample.accounts.prefix(2))
             let ids = Set(rows.map(\.dashboardID))

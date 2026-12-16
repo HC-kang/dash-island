@@ -877,3 +877,4 @@
 "Same usage and limit: at limit" = "한도가 같고 그만큼 쓰면 한도 도달";
 "Same usage and limit: %lld pp short" = "한도가 같고 그만큼 쓰면 %lld%%p 부족";
 "Too little data to estimate task duration." = "작업 시간을 예측할 기록이 부족합니다.";
+"Task may be interrupted" = "작업 중 한도 소진 예상";

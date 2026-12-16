@@ -80,3 +80,26 @@ extension DashboardPlan.Entry {
                                   generated: generated, history: history)
     }
 }
+
+extension DashboardBook {
+    /// Only spend space on a group label when a name can lead to two groups.
+    func needsGroupLabel(_ row: Row, among visible: [Row]) -> Bool {
+        let group = profile(row).folder
+        let name = row.label.trimmingCharacters(in: .whitespacesAndNewlines)
+        return visible.contains {
+            $0.vendor == row.vendor && profile($0).folder != group &&
+            $0.label.trimmingCharacters(in: .whitespacesAndNewlines).localizedCaseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+}
+
+extension DashboardPlan {
+    /// Surface the earliest affected peer even when its row is below the fold.
+    /// This is a warning, never an allocation or a recommendation.
+    func nextInterruption(excluding id: String) -> (entry: Entry, date: Date)? {
+        entries.compactMap { other -> (entry: Entry, date: Date)? in
+            guard other.id != id, case .interruption(_, let date) = other.fit else { return nil }
+            return (other, date)
+        }.min { $0.date < $1.date }
+    }
+}

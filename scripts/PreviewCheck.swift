@@ -325,8 +325,10 @@ struct PreviewCheck {
                 used: 0.10 + Double(i) * 0.02, resetAt: held.windows[0].resetAt))
         }
         func comparison(_ row: StatusExport.Account) -> some View {
-            DashboardPlanView(row: row, export: .init(generatedAt: now, accounts: [row]),
-                              book: .demo(examples), now: now, choice: "wk", minutes: .constant(90),
+            let report = StatusExport(generatedAt: now, accounts: [row])
+            let plan = DashboardPlan(book: .demo(examples), export: report, anchor: row, label: "wk",
+                                     now: now, history: [row.dashboardID: record])
+            return DashboardPlanView(row: row, export: report, plan: plan, minutes: .constant(90),
                               history: [row.dashboardID: record], session: .init(), example: false,
                               eligible: [row.dashboardID], refreshing: false, refresh: {}, select: { _ in },
                               edit: {}, tickets: {}).frame(width: 302)
@@ -338,6 +340,38 @@ struct PreviewCheck {
             HStack(spacing: 1) { comparison(held); comparison(staleRow) }
         }.foregroundStyle(.white).environment(\.colorScheme, .dark).background(Color.black),
         "limited-history", width: 605, height: 248)
+        // Same provider, display name and tier in different groups. The lower
+        // usage shown on the personal login must not attract a work task.
+        var workload = examples
+        let labels = ["Studio", "Atlas", "Atlas", "Lab", "Research", "Design", "Edit", "Ops", "Docs", "Nova", "Test", "Draft"]
+        workload.accounts = [0,1,1,2,3,4,2,3,4,2,3,4].enumerated().map { i, index in
+            var row = examples.accounts[index]
+            row.id = "example-\(i)"
+            row.label = labels[i]
+            if i < 3 {
+                row.passes = nil
+                row.lastIncreaseAt = nil
+                row.windows = [.init(label: "wk", usedPercent: [100, 4, 41][i],
+                                     resetAt: now.addingTimeInterval(60000))]
+                row.claudeWeeklyOnly = true
+            }
+            return row
+        }
+        var groups = DashboardBook.demo(workload)
+        let personal = groups.folders[0].id
+        groups.profiles[workload.accounts[1].dashboardID]?.folder = personal
+        for scene in ["choice", "risk", "unknown"] {
+            workload.accounts[2].windows[0].usedPercent = scene == "risk" ? 94 : 41
+            workload.accounts[2].stale = scene == "unknown"
+            let plan = DashboardPlan(book: groups, export: workload, anchor: workload.accounts[0], label: "wk",
+                                     now: now, minutes: 90, example: true)
+            let anchor = plan.entries.first { $0.id == workload.accounts[0].id }!
+            let backup = plan.alternative(to: anchor, eligible: [], example: true)
+            precondition(backup?.id == (scene == "choice" ? workload.accounts[2].id : nil))
+            precondition((plan.firstInterruption != nil) == (scene == "risk"))
+            try capture(UsageOverviewView(fixture: workload, fixtureBook: groups), "focus-" + scene,
+                        width: 850, height: 540)
+        }
         var interruption = examples
         interruption.accounts[0].windows[0].usedPercent = 96
         interruption.accounts[1].windows[0].resetAt = now.addingTimeInterval(8000)
