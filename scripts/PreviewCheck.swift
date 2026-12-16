@@ -313,6 +313,31 @@ struct PreviewCheck {
         let gauges = GaugeClusterView(widgets: [full, risk, room], accountCount: 3, allowsEditing: false)
         let examples = UsageOverview.examples(at: now)
         try capture(UsageOverviewView(fixture: examples), "overview", width: 1060, height: 800)
+        // A valid allowance without recent motion can still have a comparable
+        // peak. Make it distinct from a fresh forecast and from a stale quota.
+        var held = examples.accounts[0]
+        held.windows = [held.windows[1]]
+        held.claudeWeeklyOnly = true
+        held.passes = nil
+        var record = QuotaHistory()
+        for i in 0...6 {
+            record.samples["wk", default: []].append(.init(at: now.addingTimeInterval(Double(i - 12) * 900),
+                used: 0.10 + Double(i) * 0.02, resetAt: held.windows[0].resetAt))
+        }
+        func comparison(_ row: StatusExport.Account) -> some View {
+            DashboardPlanView(row: row, export: .init(generatedAt: now, accounts: [row]),
+                              book: .demo(examples), now: now, choice: "wk", minutes: .constant(90),
+                              history: [row.dashboardID: record], session: .init(), example: false,
+                              eligible: [row.dashboardID], refreshing: false, refresh: {}, select: { _ in },
+                              edit: {}, tickets: {}).frame(width: 302)
+        }
+        var staleRow = held
+        staleRow.stale = true
+        try capture(VStack(alignment: .leading, spacing: 0) {
+            Label("Example data", systemImage: "flask").foregroundStyle(.orange).padding(.leading, 18).frame(height: 38)
+            HStack(spacing: 1) { comparison(held); comparison(staleRow) }
+        }.foregroundStyle(.white).environment(\.colorScheme, .dark).background(Color.black),
+        "limited-history", width: 605, height: 248)
         var interruption = examples
         interruption.accounts[0].windows[0].usedPercent = 96
         interruption.accounts[1].windows[0].resetAt = now.addingTimeInterval(8000)

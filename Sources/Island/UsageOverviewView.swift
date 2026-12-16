@@ -260,7 +260,8 @@ struct UsageOverviewView: View {
                 } else if let row = active, let export {
                     DashboardPlanView(row: row, export: export, book: book, now: now, choice: period,
                                       minutes: $minutes, history: history, session: session, example: example,
-                                      eligible: store.readError ? [] : Set(matchedAccounts.keys), select: {
+                                      eligible: store.readError ? [] : Set(matchedAccounts.keys), refreshing: refreshing,
+                                      refresh: { refreshLimits([row.dashboardID]) }, select: {
                         scope = (row.vendor, period)
                         query = ""
                         selected = $0
@@ -461,10 +462,13 @@ struct UsageOverviewView: View {
     }
 
     private func refreshVisible() {
-        guard !example, !refreshing else { return }
+        refreshLimits(Set(rows.map(\.dashboardID)))
+    }
+
+    private func refreshLimits(_ scope: Set<String>) {
+        guard !example, !refreshing, !scope.isEmpty else { return }
         refreshing = true
         refreshNote = nil
-        let scope = Set(rows.map(\.dashboardID))
         Task { @MainActor in
             defer { refreshing = false }
             #if ISLAND_DASHBOARD
@@ -483,7 +487,7 @@ struct UsageOverviewView: View {
             let report = StatusExport.make(widgets: UsageOrchestrator.shared.widgets, now: Date())
             let fresh = report.accounts.filter { scope.contains($0.dashboardID) && $0.current(at: Date(), generated: report.generatedAt) }.count
             #endif
-            if !example, scope == Set(rows.map(\.dashboardID)) {
+            if !example, scope == Set(rows.map(\.dashboardID)) || (scope.count == 1 && scope.first == active?.dashboardID) {
                 let status = String(localized: "Current readings") + "  " + String(fresh) + "/" + String(scope.count)
                 refreshNote = changed || fresh == scope.count ? status :
                     status + "   " + String(localized: "Waiting for the next allowed request")

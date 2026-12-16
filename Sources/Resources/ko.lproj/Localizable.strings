@@ -872,3 +872,8 @@
 "Risk at %@" = "%@ 소진 예상";
 "Fable limit reached" = "Fable 전용 한도 소진";
 "No eligible plans yet" = "현재 점검 조건을 충족한 계정이 없습니다.";
+"7-day high over %lld min / +%lld pp" = "최근 7일 중 최대 증가폭  %1$lld분간 +%2$lld%%p";
+"Same usage and limit: %lld%% left" = "한도가 같고 그만큼 쓰면 %lld%% 남음";
+"Same usage and limit: at limit" = "한도가 같고 그만큼 쓰면 한도 도달";
+"Same usage and limit: %lld pp short" = "한도가 같고 그만큼 쓰면 %lld%%p 부족";
+"Too little data to estimate task duration." = "작업 시간을 예측할 기록이 부족합니다.";

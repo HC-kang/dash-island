@@ -101,6 +101,8 @@ struct DashboardPlanView: View {
     let session: DashboardSession
     let example: Bool
     let eligible: Set<String>
+    let refreshing: Bool
+    let refresh: () -> Void
     @State private var showPasses = false
     let select: (String) -> Void
     let edit: () -> Void
@@ -218,10 +220,43 @@ struct DashboardPlanView: View {
                 headline("Reset during task", "clock.arrow.circlepath", tint)
                 Text("Recheck at \(UsagePace.clock(at, now: now))").foregroundStyle(DeskColor.muted)
             case .unknown:
-                headline("Forecast pending", "clock", tint)
-                if entry.state == .ready {
-                    Text("Not enough recent usage").foregroundStyle(DeskColor.muted)
-                } else { issue(entry) }
+                fallback(entry)
+            }
+        }
+    }
+
+    @ViewBuilder private func fallback(_ entry: DashboardPlan.Entry) -> some View {
+        let comparison = entry.comparison(minutes: minutes, now: now, generated: export.generatedAt,
+                                          history: history[row.dashboardID], session: session)
+        if case .reset(let at) = comparison {
+            headline("Reset during task", "clock.arrow.circlepath", DeskColor.muted)
+            Text("Recheck at \(UsagePace.clock(at, now: now))").foregroundStyle(DeskColor.muted)
+        } else if case .measured(let margin) = comparison {
+            let w = margin.window
+            let span = Int(margin.peak.end.timeIntervalSince(margin.peak.start) / 60)
+            let tint = margin.remaining > 0 ? DeskColor.muted : IslandColor.warning
+            headline("\(WorkForecast.windowName(w.label))  \(100 - w.usedPercent)% left", "clock.arrow.circlepath", tint)
+            Text("7-day high over \(span) min / +\(margin.peak.points) pp").foregroundStyle(DeskColor.muted)
+            Group {
+                if margin.remaining > 0 {
+                    Text("Same usage and limit: \(margin.remaining)% left")
+                } else if margin.remaining == 0 {
+                    Text("Same usage and limit: at limit")
+                } else {
+                    Text("Same usage and limit: \(-margin.remaining) pp short")
+                }
+            }.foregroundStyle(margin.remaining > 0 ? Color.primary : tint)
+        } else if entry.state == .ready, let w = entry.window {
+            headline("\(WorkForecast.windowName(w.label))  \(100 - w.usedPercent)% left", "gauge.medium", DeskColor.muted)
+            Text("Too little data to estimate task duration.").foregroundStyle(DeskColor.muted)
+        } else {
+            headline("Forecast pending", "clock", DeskColor.muted)
+            issue(entry)
+            if !example, row.accessDenied != true, row.uniqueLogin != false, row.health != "error" {
+                Button(action: refresh) {
+                    Label("Refresh limits", systemImage: "arrow.clockwise")
+                        .foregroundStyle(theme.accent.ink).padding(.vertical, 3)
+                }.buttonStyle(.plain).disabled(refreshing)
             }
         }
     }

@@ -479,3 +479,7 @@
 "Alternative for %lld min" = "View alternative for %lld min";
 "Risk at %@" = "Limit near %@";
 "No eligible plans yet" = "No accounts meet the review criteria yet.";
+"7-day high over %lld min / +%lld pp" = "7-day peak over %lld min / +%lld pp";
+"Same usage and limit: %lld%% left" = "%lld%% left if usage and limits match";
+"Same usage and limit: at limit" = "At limit if usage and limits match";
+"Same usage and limit: %lld pp short" = "%lld pp short if usage and limits match";

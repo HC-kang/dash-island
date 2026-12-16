@@ -66,3 +66,17 @@ extension StatusExport.Account {
         return label
     }
 }
+
+extension DashboardPlan.Entry {
+    /// Comparison only. A historical peak must never become evidence of
+    /// current pace, or promote an unknown fit to a backup recommendation.
+    func comparison(minutes: Int, now: Date, generated: Date, history: QuotaHistory?,
+                    session: DashboardSession) -> QuotaReplay? {
+        guard state == .ready, fit == .unknown, let window,
+              row.current(at: now, generated: generated),
+              row.workWindows(window.label).allSatisfy({ session.allowsArchive(row, label: $0.label) })
+        else { return nil }
+        return QuotaReplay.assess(row, label: window.label, minutes: minutes, now: now,
+                                  generated: generated, history: history)
+    }
+}

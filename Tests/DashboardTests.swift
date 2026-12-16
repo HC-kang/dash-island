@@ -123,6 +123,34 @@ enum DashboardSuite {
             try assertEqual(trend("Gemini Pro"), "Gemini Pro")
         }
 
+        failures += check("show a historical comparison only for a fresh unknown pace, never promote it to a pick") {
+            var row = anchor
+            row.windows = [row.windows[1]]
+            row.claudeWeeklyOnly = true
+            var log = QuotaHistory()
+            for i in 0...6 {
+                log.samples["wk", default: []].append(.init(at: now.addingTimeInterval(Double(i - 12) * 900),
+                    used: 0.10 + Double(i) * 0.02, resetAt: row.windows[0].resetAt))
+            }
+            func result(at date: Date) throws -> QuotaReplay? {
+                let export = StatusExport(generatedAt: now, accounts: [row])
+                let plan = DashboardPlan(book: book, export: export, anchor: row, label: "wk", now: date,
+                                         history: [row.dashboardID:log])
+                try assertTrue(plan.recommendation == nil)
+                return plan.entries[0].comparison(minutes: 90, now: date, generated: now, history: log, session: .init())
+            }
+            guard case .measured(let margin) = try result(at: now) else { try assertTrue(false); return }
+            try assertEqual(margin.peak.points, 12)
+            try assertEqual(margin.remaining, 42)
+            try assertTrue(margin.conditional)
+            try assertEqual(try result(at: now.addingTimeInterval(301)), nil)
+            row.windows[0].usedPercent = 98
+            guard case .measured(let low) = try result(at: now) else { try assertTrue(false); return }
+            try assertEqual(low.remaining, -10)
+            row.uniqueLogin = false
+            try assertEqual(try result(at: now), nil)
+        }
+
         failures += check("job fit beats a nearer reset, risk on either window rejects an account") {
             var x = sample
             x.accounts[1].windows[1].usedPercent = 99
