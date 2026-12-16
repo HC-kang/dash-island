@@ -10,6 +10,14 @@ struct WarningReceipt: Identifiable, Equatable, Codable {
     var state = State.requesting
     var delivered: Date?
     var full: Date?
+    enum Continuation: String, Codable { case across, after }
+    enum Feedback: String, Codable { case helped, interrupted, unrelated }
+    var continuation: Continuation?
+    var feedback: Feedback?
+    var canReport: Bool {
+        guard let delivered, let full else { return false }
+        return delivered < full && (state == .delivered || state == .opened)
+    }
 
     mutating func record(_ event: State, delivery: Date? = nil) {
         if let delivery, delivery >= sent, delivered == nil { delivered = delivery }
@@ -29,6 +37,8 @@ struct WarningReceipt: Identifiable, Equatable, Codable {
 /// account, plan, window identifiers or an inferred time of exhaustion.
 struct WarningWatch {
     let account: AccountID
+    let backup: AccountID?
+    let group: UUID?
     let vendor: String
     let window: String
     let reset: Date
@@ -47,6 +57,8 @@ struct WarningWatch {
         guard matches.count == 1, let w = matches.first, w.isReported, w.cached != true,
               w.accessBlocked != true, w.resetAt == signal.until, (0..<1).contains(w.usedFraction) else { return nil }
         account = widget.id
+        backup = signal.kind == .switchSoon ? signal.target : nil
+        group = signal.groupID
         vendor = widget.vendorID
         window = label
         reset = signal.until

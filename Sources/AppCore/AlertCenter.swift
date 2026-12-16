@@ -151,6 +151,7 @@ final class AlertCenter {
                 if let signal, signal.out != nil {
                     let widgets = UsageOrchestrator.shared.widgets
                     let store = DashboardStore.shared
+                    store.reload()
                     let book = store.readError ? DashboardBook() : store.book
                     guard PreferencesStore.shared.planningAlerts,
                           signal.stillCurrent(in: widgets, book: book, now: Date(), login: { key in

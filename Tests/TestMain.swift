@@ -21,6 +21,7 @@ struct TestMain {
         failures += SessionUsageSuite.run()
         failures += RecentWorkSuite.run()
         failures += UsageImpactSuite.run()
+        failures += ImpactEvidenceSuite.run()
         failures += QuotaHistorySuite.run()
         failures += CurrencyDisplaySuite.run()
         failures += CollectorUpdaterSuite.run()

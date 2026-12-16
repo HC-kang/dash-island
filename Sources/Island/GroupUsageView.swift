@@ -131,6 +131,7 @@ struct GroupUsageView: View {
                         }
                         summary(snapshot, detailKey: detailKey)
                         if interval == nil { projects(data, key: key, detailKey: detailKey) }
+                        PaidComparisonView(example: example).id(example)
                         SubscriptionReviewView(rows: rows, book: book, history: history, now: now, generated: generated, example: example,
                                                allowScenario: groupsAvailable && !filtered, select: select)
                     } else {

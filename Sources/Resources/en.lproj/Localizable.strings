@@ -461,3 +461,8 @@
 "Comparison CSV privacy" = "Includes folder names and usage by interval. Excludes account names, model names and session IDs. Adjacent comparisons may share an interval. Do not add the rows together.";
 
 "Warning evidence note" = "Up to 32 recent warnings. Time from delivery to the first reading at 100% on the same limit is rounded up to the next minute. The limit may have been reached earlier.";
+
+"Payment import hint" = "Select two English text PDFs with the same billing email, adjacent monthly periods and Amount paid in USD or KRW. Supports ChatGPT, Claude, SuperGrok and Google AI subscriptions.";
+"Payment scope" = "Only these two payments are compared, independent of group filters. Taxes and discounts can change the total. This does not establish savings caused by Dash Island.";
+"Continuation evidence note" = "For Claude and Codex, we compare calls with recorded output tokens in the same session from 3 minutes before the warning through up to 10 minutes after observing 100%. Only your feedback identifies an interruption.";
+"Could not identify one billing email." = "The email must be on the Bill to line or directly below it.";

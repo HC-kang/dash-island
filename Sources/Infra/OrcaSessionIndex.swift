@@ -18,24 +18,36 @@ final class OrcaSessionIndex {
     private var ambiguous = Set<String>()
     private(set) var available = false
 
-    func resolve(_ provider: String, event: String, digest: Data? = nil, allowLogs: Bool = true) -> Reference? {
-        if provider == "claude" {
-            if let digest { return claudeSessions[digest] }
-            if let split = event.firstIndex(of: ":"), UInt64(event[event.index(after: split)...]) != nil,
-               let id = UUID(uuidString: String(event[..<split])) {
-                return claudeSessions[Self.sessionDigest(id)]
-            }
-            guard allowLogs else { return nil }
-            if !checkedLogs { readLegacyLogs() }
-            return ambiguous.contains(event) ? nil : requests[event]
+    enum SessionKey: Hashable {
+        case codex(UUID)
+        case claude(Data)
+    }
+
+    /// Direct collector evidence only. Never fall back to searching logs.
+    static func directSession(_ provider: String, event: String, digest: Data?) -> SessionKey? {
+        if provider == "claude", let digest {
+            return digest.count == 32 && digest.contains(where: { $0 != 0 }) ? .claude(digest) : nil
         }
         guard let split = event.firstIndex(of: ":"),
-              let id = UUID(uuidString: String(event[..<split])) else { return nil }
+              let id = UUID(uuidString: String(event[..<split])),
+              id.uuidString != "00000000-0000-0000-0000-000000000000" else { return nil }
         let stamp = event[event.index(after: split)...]
+        if provider == "claude" { return UInt64(stamp) == nil ? nil : .claude(sessionDigest(id)) }
         guard provider == "codex", (Int64(stamp) ?? 0) > 0 ||
                 (try? Date.ISO8601FormatStyle(includingFractionalSeconds: stamp.contains(".")).parse(String(stamp))) != nil
         else { return nil }
-        return conversations[id]
+        return .codex(id)
+    }
+
+    func resolve(_ provider: String, event: String, digest: Data? = nil, allowLogs: Bool = true) -> Reference? {
+        switch Self.directSession(provider, event: event, digest: digest) {
+        case .codex(let id): return conversations[id]
+        case .claude(let key): return claudeSessions[key]
+        case nil:
+            guard provider == "claude", digest == nil, allowLogs else { return nil }
+            if !checkedLogs { readLegacyLogs() }
+            return ambiguous.contains(event) ? nil : requests[event]
+        }
     }
 
     private struct Key: Hashable { let provider: String; let id: UUID }

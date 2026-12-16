@@ -66,9 +66,52 @@ final class WarningHistory: ObservableObject {
             case .stop: watches[id] = nil
             case .full(let date):
                 records[i].full = date
+                followUp(id: id, watch: watch, full: date)
                 watches[id] = nil
                 save()
             }
+        }
+    }
+
+    func report(_ id: String, _ feedback: WarningReceipt.Feedback?) {
+        guard let i = records.firstIndex(where: { $0.id == id }), records[i].canReport else { return }
+        records[i].feedback = feedback
+        save()
+    }
+
+    /// No new quota polls. Make at most one local, bounded read after the
+    /// observation interval, and discard results on login or group changes.
+    private func followUp(id: String, watch: WarningWatch, full: Date) {
+        guard let backup = watch.backup, let group = watch.group,
+              ["codex","claude"].contains(watch.vendor) else { return }
+        let end = min(watch.reset, full.addingTimeInterval(600))
+        Task { @MainActor in
+            let delay = max(0, min(601, end.timeIntervalSinceNow + 1))
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, PreferencesStore.shared.planningAlerts else { return }
+            await reconcile()
+            @MainActor func member(_ key: AccountID) -> Account? {
+                let store = DashboardStore.shared
+                guard let account = AccountStore.shared.accounts.first(where: { $0.id == key }),
+                      account.vendorID == watch.vendor,
+                      (account.lastAuthenticatedAt ?? account.createdAt) <= watch.issued,
+                      UsageOrchestrator.shared.widgets.first(where: { $0.id == key })?.uniqueLogin == true,
+                      !store.readError, store.book.folders.contains(where: { $0.id == group }),
+                      store.book.profiles[watch.vendor + "/" + key.short]?.folder == group else { return nil }
+                return account
+            }
+            DashboardStore.shared.reload()
+            guard let row = records.first(where: { $0.id == id }), row.canReport, let delivered = row.delivered,
+                  let source = member(watch.account), let target = member(backup) else { return }
+            let check = ContinuityCheck(source: source, target: target, issued: watch.issued,
+                                        delivered: delivered, full: full, reset: watch.reset)
+            let root = CredentialStore.appSupportURL
+            let result = await Task.detached(priority: .utility) { check.read(root: root, now: Date()) }.value
+            DashboardStore.shared.reload()
+            guard PreferencesStore.shared.planningAlerts, let result, let i = records.firstIndex(where: { $0.id == id }),
+                  member(watch.account) == source, member(backup) == target else { return }
+            records[i].continuation = result
+            save()
         }
     }
 

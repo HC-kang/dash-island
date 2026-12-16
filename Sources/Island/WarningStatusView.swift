@@ -50,6 +50,7 @@ struct WarningStatusView: View {
                 DisclosureGroup("Limit warnings in the last 7 days (\(history.records.count))", isExpanded: $expanded) {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(history.records.reversed()) { row in
+                            if row.id != history.records.last?.id { Divider() }
                             HStack(alignment: .top, spacing: 12) {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(row.early ? "Within 45 min" : "Within 20 min").fontWeight(.medium)
@@ -65,6 +66,11 @@ struct WarningStatusView: View {
                                     }
                                 }.multilineTextAlignment(.trailing).fixedSize(horizontal: false, vertical: true)
                             }.monospacedDigit()
+                            if row.canReport { outcome(row) }
+                        }
+                        if history.records.contains(where: \.canReport) {
+                            Text("Continuation evidence note")
+                                .foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
                         }
                         Text("Warning evidence note")
                             .foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
@@ -77,6 +83,36 @@ struct WarningStatusView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             Task { await refresh() }
         }
+    }
+
+    private func outcome(_ row: WarningReceipt) -> some View {
+        HStack(spacing: 8) {
+            switch row.continuation {
+            case .across:
+                Label("Same session on backup before and after 100%", systemImage: "arrow.left.arrow.right")
+            case .after:
+                Label("Same session resumed on backup after 100%", systemImage: "arrow.forward")
+            case nil:
+                Text("Session continuity unconfirmed").foregroundStyle(DeskColor.muted)
+            }
+            Spacer(minLength: 0)
+            Menu {
+                Button("Warning helped avoid a stop") { history.report(row.id, .helped) }
+                Button("Work stopped") { history.report(row.id, .interrupted) }
+                Button("Not relevant") { history.report(row.id, .unrelated) }
+                if row.feedback != nil {
+                    Divider()
+                    Button("Clear response") { history.report(row.id, nil) }
+                }
+            } label: {
+                switch row.feedback {
+                case .helped: Text("Reported avoided")
+                case .interrupted: Text("Reported stopped")
+                case .unrelated: Text("Not relevant")
+                case nil: Text("Did work stop?")
+                }
+            }.menuStyle(.borderlessButton).fixedSize()
+        }.font(.system(size: 11)).fixedSize(horizontal: false, vertical: true)
     }
 
     private func refresh() async {
