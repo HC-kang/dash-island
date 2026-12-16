@@ -472,3 +472,10 @@
 "Session interval tip" = "Select an interval in the chart to narrow the search to that period.";
 "Claude request ID unmatched" = "Claude request not found in checked records";
 "Conflicting or invalid session data" = "Could not verify a unique login or session";
+
+"Room until %@" = "Likely to last until %@";
+"At the current pace / %@" = "Based on recent pace / %@ limit";
+"Expected depletion at %@" = "May run out at %@";
+"Alternative for %lld min" = "View alternative for %lld min";
+"Risk at %@" = "Limit near %@";
+"No eligible plans yet" = "No accounts meet the review criteria yet.";

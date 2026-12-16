@@ -11,6 +11,10 @@ struct NotchBandChrome: View {
     var glanceDot: Color = .clear
     var onOpenPrefs: () -> Void
 
+    #if ISLAND_PREVIEW
+    var previewRisk: ActiveQuotaRisk?
+    #endif
+
     @ObservedObject private var work = OrcaGuardCenter.shared
     @ObservedObject private var dashboard = DashboardStore.shared
     @ObservedObject private var orchestrator = UsageOrchestrator.shared
@@ -115,26 +119,54 @@ struct NotchBandChrome: View {
         }
     }
 
+    private var urgent: ActiveQuotaRisk? {
+        #if ISLAND_PREVIEW
+        if let previewRisk { return previewRisk }
+        #endif
+        return ActiveQuotaRisk.firstVisible(work.risks, group: dashboard.focus, book: dashboard.book, now: Date())
+    }
+
     private var trailingControls: some View {
         HStack(spacing: 0) {
-            if let summary = work.summary {
+            if let risk = urgent {
                 Button {
-                    if let risk = work.risks.first, let current = work.currentRisk(risk.id) {
-                        let destination = current.backup?.id == risk.backup?.id ? current.destination(at: Date()) : risk.id
-                        UsageOverviewWindow.open(.account(current.vendor, destination))
-                    } else { UsageOverviewWindow.open(.orca) }
+                    let current = work.currentRisk(risk.id)
+                    guard ActiveQuotaRisk.firstVisible([risk], group: dashboard.focus,
+                        book: dashboard.book, now: Date()) != nil else { return }
+                    let target = current?.backup?.id == risk.backup?.id ? current?.destination(at: Date()) : nil
+                    UsageOverviewWindow.open(risk.route(target))
                 } label: {
-                    Image(systemName: summary.tone == "warning" ? "exclamationmark.triangle.fill" : "checklist")
+                    let detail = risk.out.map { String(localized: "Risk at \(UsagePace.clock($0, now: Date()))") }
+                        ?? String(localized: "Limit reached")
+                    let mark = Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(summary.tone == "warning" ? IslandColor.warning : Color.white.opacity(0.74))
-                        .frame(width: 23, height: 22).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(summary.tooltip).accessibilityLabel(summary.tooltip)
-            }
-            if let trailing = glance?.trailing {
-                ViewThatFits(in: .horizontal) {
-                    bandText(trailing).padding(.trailing, 2)
-                    Color.clear.frame(width: 0)
-                }.layoutPriority(-1)
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) {
+                            VendorLogoView(vendorID: risk.vendor, size: 12)
+                            Text(UsageOverview.name(risk.vendor))
+                            Text(detail)
+                        }.fixedSize().padding(.horizontal, 4)
+                        HStack(spacing: 4) { mark; Text(detail) }.fixedSize().padding(.horizontal, 3)
+                        mark.frame(width: 22)
+                    }.font(.system(size: 10, weight: .semibold)).monospacedDigit()
+                        .foregroundStyle(IslandColor.warning).frame(height: 22).contentShape(Rectangle())
+                }.buttonStyle(.plain).help(OrcaBrief.risk(risk, now: Date()).tooltip)
+                    .accessibilityLabel(OrcaBrief.risk(risk, now: Date()).tooltip)
+            } else {
+                if work.risks.isEmpty, let summary = work.summary {
+                    Button { UsageOverviewWindow.open(.orca) } label: {
+                        Image(systemName: summary.tone == "warning" ? "exclamationmark.triangle.fill" : "checklist")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(summary.tone == "warning" ? IslandColor.warning : Color.white.opacity(0.74))
+                            .frame(width: 23, height: 22).contentShape(Rectangle())
+                    }.buttonStyle(.plain).help(summary.tooltip).accessibilityLabel(summary.tooltip)
+                }
+                if let trailing = glance?.trailing {
+                    ViewThatFits(in: .horizontal) {
+                        bandText(trailing).padding(.trailing, 2)
+                        Color.clear.frame(width: 0)
+                    }.layoutPriority(-1)
+                }
             }
 
             // Trailing ear — last poll age; click opens per-source status.

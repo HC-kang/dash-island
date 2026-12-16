@@ -16,7 +16,7 @@ struct TaskAllocationView: View {
     let refreshing: Bool
     let refresh: () -> Void
     @Binding var preferFable: Set<String>
-    let select: (String) -> Void
+    let select: (String, String) -> Void
     @Environment(\.islandTheme) private var theme
     @State private var copied: String?
     @State private var feedback: LocalizedStringKey?
@@ -72,7 +72,7 @@ struct TaskAllocationView: View {
                     Text(lane.fable ? "Fable" : UsageOverview.name(lane.vendor))
                         .font(.system(size: 12, weight: .medium)).frame(width: 75, alignment: .leading)
                     if let pick = lane.pick, pick.evidence == .limits {
-                        Button { select(pick.row.id) } label: {
+                        Button { select(pick.row.id, pick.window.label) } label: {
                             HStack {
                                 Text(pick.row.label).lineLimit(1).truncationMode(.middle)
                                 Spacer()
@@ -87,7 +87,7 @@ struct TaskAllocationView: View {
                         VStack(alignment: .leading, spacing: 5) {
                             reason(hold).foregroundStyle(holdTint(hold)).font(.callout)
                             if let item = lane.expiry, let expiry = item.pass.expiry {
-                                Button { select(item.row.id) } label: {
+                                Button { select(item.row.id, lane.fable ? "Fable" : "") } label: {
                                     HStack(spacing: 5) {
                                         Image(systemName: "ticket")
                                         Text(item.row.label).lineLimit(1).truncationMode(.middle)
@@ -134,7 +134,7 @@ struct TaskAllocationView: View {
     private func account(_ pick: Pick) -> some View {
         let row = pick.row
         let accent = theme.accent.ink
-        return Button { select(row.id) } label: {
+        return Button { select(row.id, pick.window.label) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
                     Text(row.label).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(row.label)

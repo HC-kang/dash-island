@@ -4,7 +4,7 @@ import SwiftUI
 struct OrcaPreflightView: View {
     @Binding var minutes: Int
     @State var session: DashboardSession
-    let close: (StatusExport.Account?) -> Void
+    let close: ((row: StatusExport.Account, period: String)?) -> Void
     @Environment(\.islandTheme) private var theme
     @ObservedObject private var work = OrcaGuardCenter.shared
     @State private var snapshot: OrcaPreflight?
@@ -154,7 +154,7 @@ struct OrcaPreflightView: View {
                     let current = work.currentRisk(risk.id)
                     #endif
                     let target = current?.backup?.id == risk.backup?.id ? current?.destination(at: Date()) : nil
-                    UsageOverviewWindow.open(.account(risk.vendor, target ?? risk.id))
+                    UsageOverviewWindow.open(risk.route(target))
                 } label: {
                     HStack {
                         VendorLogoView(vendorID: risk.vendor, size: 13)
@@ -198,8 +198,8 @@ struct OrcaPreflightView: View {
                     if a.waiting > 0 { Text("\(a.waiting) waiting").foregroundStyle(IslandColor.warning) }
                 } else { Text("Task count unavailable").foregroundStyle(DeskColor.muted) }
             }.font(.system(size: 12)).monospacedDigit()
-            if let entry {
-                Button { close(entry.row) } label: {
+            if let entry, let advice {
+                Button { close((entry.row, advice.label)) } label: {
                     HStack(spacing: 7) {
                         Text(entry.row.label).font(.system(size: 19, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(DeskColor.muted)
@@ -218,13 +218,13 @@ struct OrcaPreflightView: View {
                         }
                     }.frame(height: 4).accessibilityHidden(true)
                 }
-                if advice?.pick?.id == entry.id {
+                if advice.pick?.id == entry.id {
                     Label("Selected account recommended for \(minutes) min", systemImage: "checkmark.circle.fill")
                         .font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.accent.ink)
                 } else {
                     verdict(entry, now: now).font(.system(size: 13, weight: .medium)).fixedSize(horizontal: false, vertical: true)
                 }
-                if entry.state == .ready, let advice {
+                if entry.state == .ready {
                     let replay = QuotaReplay.assess(entry.row, label: advice.label, minutes: minutes, now: now,
                         generated: source.readings.report.generatedAt, history: source.readings.history[entry.row.dashboardID])
                     if case .measured = replay {
@@ -232,12 +232,12 @@ struct OrcaPreflightView: View {
                         ReplayVerdict(result: replay, now: now, compact: true)
                     }
                 }
-                if let alternative = advice?.alternative ?? advice?.parallel {
+                if let alternative = advice.alternative ?? advice.parallel {
                     Divider()
-                    Button { close(alternative.row) } label: {
+                    Button { close((alternative.row, advice.label)) } label: {
                         HStack {
                             Image(systemName: "arrow.triangle.branch")
-                            if advice?.parallel != nil {
+                            if advice.parallel != nil {
                                 Text("For a second task")
                             } else { Text("Same-group alternative for \(minutes) min") }
                             Spacer()

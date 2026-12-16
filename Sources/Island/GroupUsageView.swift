@@ -46,7 +46,8 @@ struct GroupUsageView: View {
     @State private var showServices = false
     @Binding var excluded: Set<String>
     @Binding var preferFable: Set<String>
-    let select: (String) -> Void
+    let openAccount: (String, String) -> Void
+    private func select(_ id: String) { openAccount(id, "") }
     @State private var money = false
     @State private var interval: Int?
     @ObservedObject private var rates = ExchangeRateStore.shared
@@ -108,19 +109,24 @@ struct GroupUsageView: View {
             DashboardScroll(surface: theme.base.paper) {
                 VStack(alignment: .leading, spacing: 16) {
                     header(data)
-                    if !example { InterruptionWarning(rows: rows, now: now, select: select) }
+                    if !example {
+                        InterruptionWarning(rows: rows, now: now) { id, backup in
+                            if backup { minutes = 20 }
+                            select(id)
+                        }
+                    }
                     if planning && !groupsAvailable {
                         Label("Cannot read groups", systemImage: "exclamationmark.circle")
                             .foregroundStyle(IslandColor.warning)
                     } else if planning {
                         TaskAllocationView(rows: rows, book: book, now: now, generated: generated, minutes: minutes,
                                            history: history, session: session, accounts: accounts, excluded: excluded,
-                                           example: example, refreshing: refreshing, refresh: refresh, preferFable: $preferFable, select: select)
+                                           example: example, refreshing: refreshing, refresh: refresh, preferFable: $preferFable, select: openAccount)
                         DisclosureGroup("Work replay", isExpanded: $showReplay) {
                             if showReplay {
                                 QuotaReplayView(rows: rows.filter { !excluded.contains($0.dashboardID) }, book: book,
                                                 now: now, generated: generated, example: example,
-                                                history: history, minutes: minutes, select: select)
+                                                history: history, minutes: minutes, select: openAccount)
                                     .padding(.top, 12)
                             }
                         }.font(.system(size: 13, weight: .medium))
@@ -131,7 +137,6 @@ struct GroupUsageView: View {
                         }
                         summary(snapshot, detailKey: detailKey)
                         if interval == nil { projects(data, key: key, detailKey: detailKey) }
-                        PaidComparisonView(example: example).id(example)
                         SubscriptionReviewView(rows: rows, book: book, history: history, now: now, generated: generated, example: example,
                                                allowScenario: groupsAvailable && !filtered, select: select)
                     } else {
@@ -455,7 +460,7 @@ struct GroupUsageView: View {
 private struct InterruptionWarning: View {
     let rows: [StatusExport.Account]
     let now: Date
-    let select: (String) -> Void
+    let select: (String, Bool) -> Void
     @ObservedObject private var guardCenter = OrcaGuardCenter.shared
 
     var body: some View {
@@ -469,7 +474,8 @@ private struct InterruptionWarning: View {
             Button {
                 let current = guardCenter.currentRisk(risk.id)
                 let destination = current?.backup?.id == backup?.id ? current?.destination(at: Date()) : nil
-                select((destination ?? risk.id).short)
+                let id = destination ?? risk.id
+                select(id.short, id != risk.id)
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "clock.badge.exclamationmark").font(.title2).foregroundStyle(IslandColor.warning)

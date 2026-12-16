@@ -19,8 +19,8 @@ struct SubscriptionReviewView: View {
         }
         let candidates = items.filter { $0.review(now: now, generated: generated, book: book, example: example) }
         let pair = allowScenario && !example ? SubscriptionReview.pair(items, now: now, generated: generated, book: book) : nil
-        if !items.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            if !items.isEmpty {
                 HStack {
                     Label("Review before renewal", systemImage: "calendar.badge.clock").font(.headline)
                     Spacer()
@@ -43,6 +43,8 @@ struct SubscriptionReviewView: View {
                     if let earliest {
                         Text("Next two-week check expected around \(day(earliest)).")
                             .foregroundStyle(DeskColor.muted)
+                    } else if count == 0 {
+                        Text("No eligible plans yet").foregroundStyle(DeskColor.muted)
                     } else {
                         Text("\(count) of \(items.count) accounts assessed. No low-use plans flagged.")
                             .foregroundStyle(DeskColor.muted)
@@ -60,9 +62,11 @@ struct SubscriptionReviewView: View {
                         }.padding(.top, 8)
                     }
                 }
-            }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-                .padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
-        }
+                Divider()
+            }
+            PaidComparisonView(example: example).id(example)
+        }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+            .padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
     }
 
     private func day(_ date: Date) -> String {

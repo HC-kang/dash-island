@@ -5,7 +5,15 @@ enum DashboardDestination: Equatable, Codable, Sendable {
     case allocation
     case orca
     case account(String, UUID)
+    case backup(String, UUID)
     case settings
+}
+
+extension ActiveQuotaRisk {
+    func route(_ target: UUID?) -> DashboardDestination {
+        guard let target, target != id, target == backup?.id else { return .account(vendor, id) }
+        return .backup(vendor, target)
+    }
 }
 
 enum SettingsPage: CaseIterable {

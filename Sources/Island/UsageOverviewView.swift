@@ -106,7 +106,9 @@ struct UsageOverviewView: View {
     @State private var now = Date()
     @State private var service = ""
     @State private var selected: String?
-    @State private var choice = ""
+    @State private var initialSelectionMade = false
+    @State private var scope: (vendor: String, label: String)?
+    private var choice: String { scope?.vendor == active?.vendor ? scope?.label ?? "" : "" }
     @State private var example = false
     @State private var query = ""
     @State private var remainingOverride: Bool?
@@ -190,7 +192,8 @@ struct UsageOverviewView: View {
         case .settings:
             if example { switchSource(false) }
             settings(.general)
-        case let .account(vendor, id):
+        case let .account(vendor, id), let .backup(vendor, id):
+            if case .backup = destination { minutes = 20 }
             switchSource(false)
             page = .account
             let key = vendor + "/" + id.short
@@ -212,7 +215,7 @@ struct UsageOverviewView: View {
             preferFable.removeAll()
         }
         example = demo
-        query = ""; selected = nil; service = ""; choice = ""
+        query = ""; selected = nil; service = ""; scope = nil
         undoMove = nil; dragKey = UUID().uuidString
         demoData.generatedAt = now
         for i in demoData.accounts.indices { demoData.accounts[i].lastSuccessAt = now }
@@ -227,13 +230,19 @@ struct UsageOverviewView: View {
     }
 
     private var dashboard: some View {
-        VStack(spacing: 0) {
+        // Keep the dial, comparison, action and graph on one quota. An explicit
+        // period overrides automatic attention to the first blocking limit.
+        let period = page == .account ? active.map {
+            $0.trendPeriod(choice: choice, current: current($0), now: now, minutes: minutes,
+                           history: history[$0.dashboardID], session: session, example: example)
+        } ?? "" : ""
+        return VStack(spacing: 0) {
             GeometryReader { proxy in toolbar(compact: proxy.size.width < 970) }.frame(height: headerHeight)
             if !firstRun {
                 GeometryReader { proxy in controls(compact: proxy.size.width < 980) }.frame(height: 43)
             }
             if page == .account, !rows.isEmpty {
-                DashboardRail(rows: rows, book: book, anchor: active, choice: choice, now: now, current: current, token: token, move: move) { selected = $0; page = .account }
+                DashboardRail(rows: rows, book: book, anchor: active, choice: period, now: now, current: current, token: token, move: move) { selected = $0; page = .account }
             }
             Rectangle().fill(DeskColor.rule).frame(height: 1)
             HStack(spacing: 0) {
@@ -243,13 +252,20 @@ struct UsageOverviewView: View {
                                    accounts: matchedAccounts, history: history, session: session,
                                    groupsAvailable: example || !store.readError, refreshing: refreshing, refresh: refreshVisible,
                                    minutes: $minutes, range: $chartRange, jump: $activityJump,
-                                   planning: page == .allocation, excluded: $excluded, preferFable: $preferFable) { selected = $0; page = .account }
+                                   planning: page == .allocation, excluded: $excluded, preferFable: $preferFable) { id, period in
+                        scope = rows.first { $0.id == id }.map { ($0.vendor, period) }
+                        selected = id
+                        page = .account
+                    }
                 } else if let row = active, let export {
-                    DashboardPlanView(row: row, export: export, book: book, now: now, choice: choice,
-                                      minutes: $minutes, history: history, session: session, example: example, select: {
+                    DashboardPlanView(row: row, export: export, book: book, now: now, choice: period,
+                                      minutes: $minutes, history: history, session: session, example: example,
+                                      eligible: store.readError ? [] : Set(matchedAccounts.keys), select: {
+                        scope = (row.vendor, period)
                         query = ""
                         selected = $0
                     }, edit: { settings(.accounts) }, tickets: { settings(.passes) })
+                    .id(row.dashboardID)
                     .frame(width: 302).background(preferences.baseTone.sidebar)
                     Rectangle().fill(DeskColor.rule).frame(width: 1)
                     ScrollViewReader { scroll in
@@ -258,7 +274,8 @@ struct UsageOverviewView: View {
                                             remaining: Binding(get: { remainingOverride ?? (preferences.displayMode == .remaining) },
                                                                set: { remainingOverride = $0 }),
                                             minutes: $minutes, history: history[row.dashboardID], session: session,
-                                            live: session.readings[row.dashboardID] ?? [:], choice: $choice,
+                                            live: session.readings[row.dashboardID] ?? [:],
+                                            choice: Binding(get: { period }, set: { scope = (row.vendor, $0) }),
                                             range: $chartRange, account: example ? nil : matchedAccounts[row.dashboardID], jump: $activityJump, reload: reload)
                                 .padding(18)
                         }
@@ -318,7 +335,9 @@ struct UsageOverviewView: View {
         .font(.system(size: 13)).foregroundStyle(Color.white.opacity(0.96))
         .background(preferences.baseTone.paper).environment(\.colorScheme, .dark)
         .onChange(of: preferences.displayMode) { _ in remainingOverride = nil }
-        .onChange(of: active?.vendor) { _ in choice = "" }
+        .onChange(of: active?.vendor) { vendor in
+            if scope?.vendor != vendor { scope = nil }
+        }
         .alert("Cannot save. Reopen the editor to check for changes.", isPresented: $saveError) { Button("OK") {} }
         #if ISLAND_DASHBOARD
         .onAppear {
@@ -326,16 +345,18 @@ struct UsageOverviewView: View {
         }
         #endif
         .sheet(isPresented: $orcaOpen) {
-            OrcaPreflightView(minutes: $minutes, session: session) { row in
+            OrcaPreflightView(minutes: $minutes, session: session) { selection in
                 orcaOpen = false
-                guard let row, !example else { return }
+                guard let selection, !example else { return }
+                let row = selection.row
                 if let focus, book.profile(row).folder != focus {
                     store.focus = nil
                     #if ISLAND_SPLIT
                     DashboardSessionHost.shared.select(nil)
                     #endif
                 }
-                query = ""; service = row.vendor; selected = row.id; page = .account; choice = ""
+                query = ""; service = row.vendor; selected = row.id; page = .account
+                scope = (row.vendor, selection.period)
                 reload += 1
             }
             .environment(\.islandTheme, preferences.islandTheme)
@@ -413,7 +434,17 @@ struct UsageOverviewView: View {
                 }
                 data = combined
                 #endif
-                if let data { session.update(data, accounts: matchedAccounts) } else { session = DashboardSession() }
+                if let data {
+                    session.update(data, accounts: matchedAccounts)
+                    if !initialSelectionMade && !data.accounts.isEmpty {
+                        initialSelectionMade = true
+                        if selected == nil, navigation.request == nil, navigation.settings == nil,
+                           page == .account, !example, service.isEmpty, query.isEmpty, !orcaOpen {
+                            selected = DashboardPlan.initialAccount(in: rows, generated: data.generatedAt, now: now,
+                                minutes: minutes, history: history, session: session, matched: Set(matchedAccounts.keys))
+                        }
+                    }
+                } else { session = DashboardSession() }
                 do { try await Task.sleep(for: .seconds(15)) } catch { return }
             }
         }
@@ -699,7 +730,7 @@ private struct AccountOverview: View {
 
     private var tint: Color { VendorLogoView.markTint(for: row.vendor) }
     private var selected: StatusExport.Window? {
-        let matches = row.windows.filter { $0.label == row.displayPeriod(choice) }
+        let matches = row.windows.filter { $0.label == choice }
         return matches.first { $0.resetAt == duplicate?.resetAt } ?? matches.first
     }
 

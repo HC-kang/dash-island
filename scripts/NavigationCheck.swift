@@ -8,11 +8,17 @@ enum NavigationCheck {
     }
 
     static func click(_ window: NSWindow, at point: NSPoint) {
-        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        // Native switches wait synchronously for mouse-up. SwiftUI buttons
+        // return immediately. Keep both events inside the disposable app.
+        for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
             let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
-            window.sendEvent(event)
+            if type == .leftMouseUp { NSApp.postEvent(event, atStart: true) }
+            else { window.sendEvent(event) }
+        }
+        if let up = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true) {
+            window.sendEvent(up)
         }
         settle()
     }
@@ -51,7 +57,11 @@ enum NavigationCheck {
             out: now.addingTimeInterval(600), expires: now.addingTimeInterval(180),
             reset: now.addingTimeInterval(92000),
             backup: .init(id: id, label: report.accounts.last!.label, expires: now.addingTimeInterval(180)))
-        let view = OrcaPreflightView(minutes:.constant(90), session:.init(), close:{ _ in }, fixture:(snapshot,[risk]))
+        precondition(risk.route(id) == .backup("codex", id))
+        precondition(risk.route(nil) == .account("codex", risk.id))
+        precondition(risk.route(UUID()) == .account("codex", risk.id))
+        var selected: (row: StatusExport.Account, period: String)?
+        let view = OrcaPreflightView(minutes:.constant(90), session:.init(), close:{ selected = $0 }, fixture:(snapshot,[risk]))
         let hosted = NSHostingView(rootView: view.environment(\.islandTheme, PreferencesStore.shared.islandTheme))
         let panel = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 548, height: 680),
                              styleMask: .borderless, backing:.buffered, defer:false)
@@ -68,6 +78,12 @@ enum NavigationCheck {
         hosted.cacheDisplay(in: hosted.bounds, to: bitmap)
         try bitmap.representation(using:.png,properties:[:])!.write(to: URL(fileURLWithPath:"continuity.png"))
         print("Continuity fixture", hosted.bounds)
+        click(panel, at: NSPoint(x: 463, y: panel.frame.height - 345))
+        precondition(selected?.row.id == source.accounts[1].id && selected?.period == "wk", "Parallel selection lost its scope")
+        click(panel, at: NSPoint(x: 502, y: panel.frame.height - 98))
+        click(panel, at: NSPoint(x: 70, y: panel.frame.height - 259))
+        precondition(selected?.row.id == source.accounts[0].id && selected?.period == "Fable", "Missing Fable must stay selected")
+        print("Verified parallel and Fable scopes")
         click(panel, at: NSPoint(x: 470, y: panel.frame.height - 168))
         UsageOverviewWindow.open(.settings)
         settle()

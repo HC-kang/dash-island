@@ -266,9 +266,13 @@ struct PreviewCheck {
             .environment(\.islandTheme, prefs.islandTheme)
             .environment(\.islandMotion, .init(reduceMotion: true)), "notch", width: 576, height: 166)
         DashboardStore.shared.focus = DashboardStore.shared.book.folders.last?.id
-        for width in [316, 576] {
-            let bandImage = try capture(band.frame(width: CGFloat(width)).background(.black),
-                                        "notch-\(width)", width: CGFloat(width), height: 32)
+        var alertBand = band
+        alertBand.previewRisk = ActiveQuotaRisk(id: UUID(), vendor: "claude", label: "Studio", window: "wk",
+            out: now.addingTimeInterval(480), expires: now.addingTimeInterval(170), reset: now.addingTimeInterval(86400))
+        for (name, chrome, width) in [("notch", band, 316), ("notch", band, 576),
+                                      ("risk", alertBand, 316), ("risk", alertBand, 576)] {
+            let bandImage = try capture(chrome.frame(width: CGFloat(width)).background(.black),
+                                        "\(name)-\(width)", width: CGFloat(width), height: 32)
             let scale = bandImage.pixelsWide / width
             for x in ((width - 180) / 2 * scale)..<((width + 180) / 2 * scale) {
                 for y in 0..<bandImage.pixelsHigh {
@@ -309,16 +313,22 @@ struct PreviewCheck {
         let gauges = GaugeClusterView(widgets: [full, risk, room], accountCount: 3, allowsEditing: false)
         let examples = UsageOverview.examples(at: now)
         try capture(UsageOverviewView(fixture: examples), "overview", width: 1060, height: 800)
+        var interruption = examples
+        interruption.accounts[0].windows[0].usedPercent = 96
+        interruption.accounts[1].windows[0].resetAt = now.addingTimeInterval(8000)
+        interruption.accounts[1].windows[1].usedPercent = 37
+        interruption.accounts[1].lastIncreaseAt = nil
+        try capture(UsageOverviewView(fixture: interruption), "interruption", width: 850, height: 540)
         try capture(UsageOverviewView(fixture: examples), "insight", width: 1060, height: 1060)
         try capture(UsageOverviewView(fixture: examples, showGroup: true), "group-usage", width: 1060, height: 1090)
         try capture(UsageOverviewView(fixture: examples, showGroup: true), "group-narrow", width: 850, height: 805)
         let replay = QuotaReplayView(rows: examples.accounts, book: .demo(examples), now: now, generated: now,
-                                     example: true, history: [:], minutes: 90, select: { _ in })
+                                     example: true, history: [:], minutes: 90, select: { _, _ in })
         try capture(replay.padding(16).frame(width: 512), "replay", width: 512, height: 650)
         let allocation = TaskAllocationView(rows: examples.accounts, book: .demo(examples), now: now,
                                             generated: now, minutes: 20, history: [:], session: .init(),
                                             accounts: [:], excluded: [], example: true, refreshing: false,
-                                            refresh: {}, preferFable: .constant([]), select: { _ in })
+                                            refresh: {}, preferFable: .constant([]), select: { _, _ in })
         try capture(allocation.padding(16).frame(width: 512), "allocation", width: 512, height: 760)
         let owner = examples.accounts[0]
         // A picker transition must use new units for both the amount and the winning interval.

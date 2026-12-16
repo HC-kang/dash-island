@@ -83,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if risk {
                 let account = AlertCenter.shared.destination(for: request, source: id)
                 if let row = AccountStore.shared.accounts.first(where: { $0.id == account }) {
-                    UsageOverviewWindow.open(.account(row.vendorID, account))
+                    UsageOverviewWindow.open(account == id ? .account(row.vendorID, account) : .backup(row.vendorID, account))
                 } else { UsageOverviewWindow.open() }
                 return
             }

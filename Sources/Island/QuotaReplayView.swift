@@ -8,7 +8,7 @@ struct QuotaReplayView: View {
     let example: Bool
     let history: [String: QuotaHistory]
     let minutes: Int
-    let select: (String) -> Void
+    let select: (String, String) -> Void
     @State private var fable = false
     @Environment(\.islandTheme) private var theme
 
@@ -28,7 +28,7 @@ struct QuotaReplayView: View {
                     let target = fable && row.vendor == "claude" ? "Fable" : row.displayPeriod("")
                     let result = QuotaReplay.assess(row, label: target, minutes: minutes, now: now,
                                                     generated: generated, history: history[row.dashboardID], example: example)
-                    Button { select(row.id) } label: {
+                    Button { select(row.id, target) } label: {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 7) {
                                 VendorLogoView(vendorID: row.vendor, size: 15)

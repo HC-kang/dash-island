@@ -13,6 +13,116 @@ enum DashboardSuite {
             DashboardPlan(book: settings, export: data, anchor: data.accounts[0], label: period, now: now)
         }
 
+        failures += check("dashboard opens on verified current work, prioritizes danger, never crosses a filter") {
+            var rows = Array(sample.accounts.prefix(2))
+            let ids = Set(rows.map(\.dashboardID))
+            func focus(_ scope: [StatusExport.Account], matched: Set<String>) -> String? {
+                DashboardPlan.initialAccount(in: scope, generated: now, now: now, minutes: 90,
+                                             history: [:], session: .init(), matched: matched)
+            }
+            try assertEqual(focus(rows, matched: ids), nil)
+            for i in rows.indices {
+                rows[i].verifiedCallAt = now.addingTimeInterval(i == 0 ? -90 : -2)
+                rows[i].uniqueLogin = true
+            }
+            try assertEqual(focus(rows, matched: ids), peer.id)
+            rows[0].windows[0].usedPercent = 100
+            try assertEqual(focus(rows, matched: ids), anchor.id)
+            try assertEqual(focus([rows[1]], matched: ids), peer.id)
+            try assertEqual(focus(rows, matched: [peer.dashboardID]), peer.id)
+            rows[0].stale = true
+            rows[1].verifiedCallAt = now.addingTimeInterval(-180)
+            try assertEqual(focus(rows, matched: ids), nil)
+            rows[1].verifiedCallAt = now.addingTimeInterval(1)
+            try assertEqual(focus(rows, matched: ids), nil)
+            rows[1].verifiedCallAt = now
+            rows[1].uniqueLogin = false
+            try assertEqual(focus(rows, matched: ids), nil)
+        }
+        failures += check("keep a fit even when a different account resets first, suggest one idle peer on depletion") {
+            var data = sample
+            var groups = book
+            var eligible = Set(data.accounts.map(\.dashboardID))
+            var history = [String: QuotaHistory]()
+            for i in 0...1 {
+                data.accounts[i].uniqueLogin = true
+                data.accounts[i].lastIncreaseAt = nil
+                data.accounts[i].windows[1].usedPercent = 38
+                let account = data.accounts[i]
+                var log = QuotaHistory()
+                for w in account.windows {
+                    log.samples[w.label] = [2,1,0].map { n in
+                        .init(at: now.addingTimeInterval(-300 * Double(n)), used: Double(w.usedPercent - n)/100, resetAt: w.resetAt)
+                    }
+                }
+                history[account.dashboardID] = log
+            }
+            func decision(_ label: String = "wk") -> (String?, String?) {
+                let p = DashboardPlan(book: groups, export: data, anchor: data.accounts[0], label: label,
+                                      now: now, minutes: 20, history: history)
+                let e = p.entries.first { $0.id == anchor.id }!
+                return (p.recommendation?.id, p.alternative(to: e, eligible: eligible, example: false)?.id)
+            }
+            try assertEqual(decision().0, peer.id)
+            try assertEqual(decision().1, nil)
+            data.accounts[0].windows[0].usedPercent = 100
+            try assertEqual(decision().1, peer.id)
+            data.accounts[1].verifiedCallAt = now
+            try assertEqual(decision().1, nil)
+            data.accounts[1].verifiedCallAt = nil
+            data.accounts[1].lastIncreaseAt = now.addingTimeInterval(-20)
+            try assertEqual(decision().1, nil)
+            data.accounts[1].lastIncreaseAt = nil
+            data.accounts[1].uniqueLogin = nil
+            try assertEqual(decision().1, nil)
+            data.accounts[1].uniqueLogin = true
+            eligible.remove(peer.dashboardID)
+            try assertEqual(decision().1, nil)
+            eligible.insert(peer.dashboardID)
+            try assertEqual(decision("Fable").1, peer.id)
+            data.accounts[1].windows.removeLast()
+            try assertEqual(decision("Fable").1, nil)
+            groups.profiles[peer.dashboardID]?.folder = book.folders[0].id
+            try assertEqual(decision().1, nil)
+            groups = book
+            groups.folders.removeLast()
+            try assertEqual(decision().1, nil)
+        }
+
+        failures += check("the visible notch group owns the warning even when another group runs out first") {
+            let one = UUID(), two = UUID()
+            var groups = book
+            func warning(_ id: UUID) -> ActiveQuotaRisk {
+                .init(id: id, vendor: "claude", label: "Work", window: "wk", out: nil,
+                      expires: now.addingTimeInterval(10), reset: now.addingTimeInterval(300))
+            }
+            let risks = [warning(one), warning(two)]
+            let home = groups.folders[0].id, office = groups.folders[1].id
+            groups.profiles["claude/" + one.short] = .init(folder: home)
+            groups.profiles["claude/" + two.short] = .init(folder: office)
+            try assertEqual(ActiveQuotaRisk.firstVisible(risks, group: nil, book: groups, now: now)?.id, one)
+            try assertEqual(ActiveQuotaRisk.firstVisible(risks, group: office, book: groups, now: now)?.id, two)
+            try assertEqual(ActiveQuotaRisk.firstVisible([risks[0]], group: office, book: groups, now: now), nil)
+            try assertEqual(ActiveQuotaRisk.firstVisible(risks, group: office, book: groups, now: now.addingTimeInterval(10)), nil)
+        }
+        failures += check("show the blocking trend unless a different period was explicitly pinned") {
+            var row = anchor
+            func trend(_ choice: String = "") -> String {
+                row.trendPeriod(choice: choice, current: true, now: now, minutes: 90, history: nil, session: .init(), example: true)
+            }
+            try assertEqual(trend(), "wk")
+            row.windows[0].usedPercent = 96
+            try assertEqual(trend(), "5h")
+            try assertEqual(trend("wk"), "wk")
+            row.windows[0].usedPercent = 100
+            try assertEqual(trend(), "5h")
+            try assertEqual(trend("Fable"), "Fable")
+            row = sample.accounts.last!
+            row.windows[1].usedPercent = 100
+            try assertEqual(trend(), "Gemini Flash")
+            try assertEqual(trend("Gemini Pro"), "Gemini Pro")
+        }
+
         failures += check("job fit beats a nearer reset, risk on either window rejects an account") {
             var x = sample
             x.accounts[1].windows[1].usedPercent = 99

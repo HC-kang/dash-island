@@ -19,6 +19,15 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
     var backup: Backup? = nil
     var preparing = false
 
+    static func firstVisible(_ risks: [Self], group: UUID?, book: DashboardBook, now: Date) -> Self? {
+        risks.first { risk in
+            guard risk.expires > now else { return false }
+            guard let group else { return true }
+            return book.folders.contains { $0.id == group } &&
+                book.profiles[risk.vendor + "/" + risk.id.short]?.folder == group
+        }
+    }
+
     static func resolve(_ widgets: [WidgetViewModel], book: DashboardBook, now: Date) -> [Self] {
         let risks = widgets.compactMap { detect($0, now: now) }
         guard !risks.isEmpty else { return [] }

@@ -8,6 +8,11 @@ enum TaskFit: Equatable {
     case unknown
     case interruption(String, Date)
 
+    var isLikely: Bool {
+        if case .likely = self { return true }
+        return false
+    }
+
     var atRisk: Bool {
         if case .interruption = self { return true }
         return false

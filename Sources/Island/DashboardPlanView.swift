@@ -100,6 +100,8 @@ struct DashboardPlanView: View {
     let history: [String: QuotaHistory]
     let session: DashboardSession
     let example: Bool
+    let eligible: Set<String>
+    @State private var showPasses = false
     let select: (String) -> Void
     let edit: () -> Void
     let tickets: () -> Void
@@ -131,75 +133,109 @@ struct DashboardPlanView: View {
         }
     }
 
-    private func taskSummary(_ plan: DashboardPlan) -> some View {
-        let selected = plan.entries.first { $0.id == row.id }
-        let risk = selected?.fit.atRisk == true || selected?.state == .full || (plan.recommendation == nil && plan.firstInterruption != nil)
-        let first = plan.recommendation
-        let color = risk ? IslandColor.warning : first == nil ? DeskColor.muted : theme.accent.ink
-        return VStack(alignment: .leading, spacing: 10) {
+    private func taskSummary(_ entry: DashboardPlan.Entry, alternative: DashboardPlan.Entry?) -> some View {
+        let end = now.addingTimeInterval(Double(minutes * 60))
+        let tint = entry.state == .full ? IslandColor.critical :
+            entry.fit.atRisk ? IslandColor.warning : entry.fit.isLikely ? theme.accent.ink : DeskColor.muted
+        return VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Text("Task").font(.callout).foregroundStyle(DeskColor.muted)
+                Text("Task").foregroundStyle(DeskColor.muted)
                 Spacer()
                 Picker("Task", selection: $minutes) {
                     ForEach(WorkForecast.durations, id: \.self) { Text("\($0) min").tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 180)
+                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 163)
             }
-            if let first {
-                if first.id == row.id {
-                    Label("Likely to cover \(minutes) min", systemImage: "checkmark.circle.fill")
-                        .font(.system(size: 17, weight: .semibold)).foregroundStyle(theme.accent.ink)
-                    if case .likely(_, let until) = first.fit,
-                       let midnight = Calendar.current.dateInterval(of: .day, for: now)?.end,
-                       until >= midnight, now.addingTimeInterval(Double(minutes * 60)) <= midnight {
-                        Text("At this pace, capacity should last through today.").foregroundStyle(DeskColor.muted)
-                    } else { fitLabel(first.fit) }
-                } else {
-                    Button { select(first.id) } label: {
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text("Use first").foregroundStyle(theme.accent.ink)
-                            HStack {
-                                Text(first.row.label).font(.system(size: 21, weight: .semibold))
-                                    .lineLimit(1).truncationMode(.middle).help(first.row.label)
-                                Spacer(minLength: 4)
-                                Image(systemName: "chevron.right").foregroundStyle(theme.accent.ink)
-                            }
-                        }.contentShape(Rectangle())
-                    }.buttonStyle(.plain)
-                    if case .interruption(_, let at) = selected?.fit {
-                        Text("Switch before \(UsagePace.clock(at, now: now))").foregroundStyle(IslandColor.warning)
-                    } else if selected?.state == .full {
-                        Text("Selected account at limit").foregroundStyle(IslandColor.warning)
-                    } else { fitLabel(first.fit) }
-                    if let reset = first.deadline, let w = first.window {
-                        HStack {
-                            Text("\(w.usedPercent)% used")
-                            Spacer(minLength: 2)
-                            Text("Resets \(date(reset))")
-                        }.font(.caption).monospacedDigit().foregroundStyle(DeskColor.muted)
-                    }
+            VStack(alignment: .leading, spacing: 7) {
+                verdict(entry, end: end, tint: tint)
+                if entry.fit.isLikely, row.vendor == "claude", label != "Fable",
+                   row.dashboardState(label: "Fable", current: row.current(at: now, generated: export.generatedAt), now: now)
+                    .1.contains(where: { $0.label == "Fable" }) {
+                    Text("Fable limit reached").font(.caption).foregroundStyle(IslandColor.warning)
                 }
-            } else if let selected, selected.fit.atRisk {
-                fitLabel(selected.fit)
-                Text("No confirmed alternative").foregroundStyle(DeskColor.muted)
-            } else if selected?.state == .full {
-                Text("Selected account at limit").foregroundStyle(IslandColor.warning)
-                if let at = plan.firstInterruption {
-                    Text("Another account may run out at \(UsagePace.clock(at, now: now)).").foregroundStyle(IslandColor.warning)
-                } else if let date = plan.entries.filter({ $0.state == .full }).compactMap(\.deadline).min() {
-                    Text("Recheck at \(UsagePace.clock(date, now: now))")
-                }
-            } else if plan.firstInterruption != nil {
-                Text("Depletion risk. No confirmed alternative.").foregroundStyle(IslandColor.warning)
-            } else if case .checkReset(let date) = selected?.fit {
-                Text("Reset during task. Recheck at \(UsagePace.clock(date, now: now))")
-            } else if plan.entries.contains(where: { $0.state == .ready }) {
-                Text("Not enough history to predict task fit.").foregroundStyle(DeskColor.muted)
-            } else {
-                Text("No confirmed fit yet. Check the limits below.").foregroundStyle(DeskColor.muted)
             }
-        }.font(.system(size: 12, weight: .medium))
+            if let alternative {
+                Button { select(alternative.id) } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: "arrow.triangle.branch").foregroundStyle(theme.accent.ink)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Alternative for \(minutes) min").font(.caption).foregroundStyle(DeskColor.muted)
+                            Text(alternative.row.label).font(.system(size: 15, weight: .semibold))
+                                .lineLimit(1).truncationMode(.middle).help(alternative.row.label)
+                        }
+                        Spacer(minLength: 0)
+                        if let usage = alternative.window?.usedPercent {
+                            Text("\(usage)% used").font(.caption).foregroundStyle(DeskColor.muted).fixedSize()
+                        }
+                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(theme.accent.ink)
+                    }.padding(10).background(theme.accent.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
+                }.buttonStyle(.plain).help("View account in dashboard")
+            } else if entry.state == .full || entry.fit.atRisk {
+                Text("No confirmed alternative").font(.caption).foregroundStyle(DeskColor.muted)
+            }
+        }.font(.system(size: 12, weight: .medium)).monospacedDigit()
             .fixedSize(horizontal: false, vertical: true)
-            .padding(13).background(color.opacity(0.075), in: RoundedRectangle(cornerRadius: 14))
+            .padding(14).background(tint.opacity(0.065), in: RoundedRectangle(cornerRadius: 16))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(tint.opacity(0.16)))
+    }
+
+    private func headline(_ title: LocalizedStringKey, _ icon: String, _ tint: Color) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: icon).foregroundStyle(tint).font(.system(size: 15, weight: .medium))
+            Text(title).font(.system(size: 18, weight: .semibold, design: .rounded))
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func verdict(_ entry: DashboardPlan.Entry, end: Date, tint: Color) -> some View {
+        if entry.state == .full {
+            let blocks = entry.blocked.sorted().map(WorkForecast.windowName).joined(separator: ", ")
+            headline("\(blocks) limit reached", "pause.circle.fill", tint)
+            if let reset = entry.deadline {
+                Text("Recheck at \(date(reset))").foregroundStyle(DeskColor.muted)
+            }
+        } else {
+            switch entry.fit {
+            case .likely(let key, _):
+                headline("Room until \(UsagePace.clock(end, now: now))", "checkmark.circle.fill", tint)
+                Text("At the current pace / \(WorkForecast.windowName(key))").foregroundStyle(DeskColor.muted)
+            case .interruption(let key, let out):
+                headline("Expected depletion at \(UsagePace.clock(out, now: now))", "exclamationmark.triangle.fill", tint)
+                let fraction = min(1, max(0, out.timeIntervalSince(now) / Double(minutes * 60)))
+                GeometryReader { g in
+                    let width = g.size.width
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(tint.opacity(0.2)).frame(height: 4)
+                        Capsule().fill(tint).frame(width: width * fraction, height: 4)
+                        Circle().fill(tint).frame(width: 8, height: 8).offset(x: max(0, width - 8) * fraction)
+                    }.frame(height: 8)
+                }.frame(height: 8).accessibilityHidden(true)
+                HStack {
+                    Text(WorkForecast.windowName(key)).foregroundStyle(tint)
+                    Spacer()
+                    Text("Task ends \(UsagePace.clock(end, now: now))").foregroundStyle(DeskColor.muted)
+                }
+            case .checkReset(let at):
+                headline("Reset during task", "clock.arrow.circlepath", tint)
+                Text("Recheck at \(UsagePace.clock(at, now: now))").foregroundStyle(DeskColor.muted)
+            case .unknown:
+                headline("Forecast pending", "clock", tint)
+                if entry.state == .ready {
+                    Text("Not enough recent usage").foregroundStyle(DeskColor.muted)
+                } else { issue(entry) }
+            }
+        }
+    }
+
+    @ViewBuilder private func issue(_ e: DashboardPlan.Entry) -> some View {
+        if e.row.uniqueLogin == false {
+            Text("Duplicate login. Check account settings.").foregroundStyle(IslandColor.warning)
+        } else if e.row.accessDenied == true {
+            Text("Service blocked usage").foregroundStyle(IslandColor.warning)
+        } else if let missing = e.row.missingPair, e.row.current(at: now, generated: export.generatedAt) {
+            Text("\(WorkForecast.windowName(missing)) limit not reported").foregroundStyle(IslandColor.warning)
+        } else {
+            Text("Check missing or old readings").foregroundStyle(DeskColor.muted)
+        }
     }
 
     private var label: String { row.displayPeriod(choice) }
@@ -220,7 +256,9 @@ struct DashboardPlanView: View {
                     Text(WorkForecast.windowName(label)).font(.callout).foregroundStyle(DeskColor.muted)
                         .lineLimit(1).truncationMode(.middle)
                 }
-                taskSummary(plan)
+                let selected = plan.entries.first { $0.id == row.id }
+                let alternative = selected.flatMap { plan.alternative(to: $0, eligible: eligible, example: example) }
+                if let selected { taskSummary(selected, alternative: alternative) }
                 if book.profile(row).folder == nil {
                     Button(action: edit) {
                         Label("Move to a group", systemImage: "folder.badge.plus")
@@ -234,14 +272,12 @@ struct DashboardPlanView: View {
                         Text("\(used)%").fontWeight(.semibold).monospacedDigit()
                     }.font(.callout)
                 }
-                let others = plan.entries.filter { $0.id != plan.recommendation?.id }
+                let others = plan.entries.filter { $0.id != row.id && $0.id != alternative?.id }
                 if !others.isEmpty {
                     Divider()
                     HStack {
-                        Text(plan.recommendation == nil ? "Account priority" : "Other accounts").font(.headline)
-                        Spacer()
-                        let available = others.filter { $0.state == .ready }.count
-                        Text("\(available)/\(others.count) available").font(.caption).foregroundStyle(DeskColor.muted)
+                        Text("Other accounts").font(.headline)
+                        Text(others.count.formatted()).foregroundStyle(DeskColor.muted)
                     }
                 }
                 ForEach(others) { e in
@@ -250,61 +286,65 @@ struct DashboardPlanView: View {
                             statusIcon(e)
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
-                                    Text(e.row.label).lineLimit(1).truncationMode(.middle)
-                                    Text(book.tier(e.row) ?? String(localized: "Tier unknown")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(e.row.label).lineLimit(1).truncationMode(.middle).help(e.row.label)
+                                    Text(book.tier(e.row) ?? String(localized: "Tier unknown"))
+                                        .font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1)
                                     Spacer(minLength: 0)
                                     if let w = e.window { Text("\(w.usedPercent)%").monospacedDigit() }
                                     if plan.basis == .relative, let capacity = e.capacity {
                                         Text("× \(Int(capacity))").font(.caption).foregroundStyle(.secondary)
                                     }
                                 }
-                                if e.state == .ready && e.fit != .unknown {
-                                    fitLabel(e.fit)
-                                }
-                                if let deadline = e.deadline {
-                                    Text(e.state == .full ? "Blocked until \(date(deadline))" : "Resets \(date(deadline))")
-                                        .font(.caption).foregroundStyle(DeskColor.muted)
-                                } else {
-                                    if e.row.uniqueLogin == false {
-                                        Text("Duplicate login. Check account settings.").foregroundStyle(IslandColor.warning)
-                                    } else if e.row.accessDenied == true {
-                                        Text("Service blocked usage").foregroundStyle(IslandColor.warning)
-                                    } else if let missing = e.row.missingPair, e.row.current(at: now, generated: export.generatedAt) {
-                                        Text("\(WorkForecast.windowName(missing)) limit not reported").font(.caption).foregroundStyle(IslandColor.warning)
-                                    } else {
-                                        Text("Check missing or old readings").font(.caption)
-                                    }
-                                    if let reset = e.window?.resetAt, reset > now {
-                                        Text("Resets \(date(reset))").font(.caption).foregroundStyle(.secondary)
-                                    }
-                                }
+                                Group {
+                                    if e.state == .incomplete { issue(e) }
+                                    else if e.state == .full, let deadline = e.deadline {
+                                        Text("Blocked until \(date(deadline))").foregroundStyle(IslandColor.critical)
+                                    } else if e.fit == .unknown, let reset = e.deadline {
+                                        Text("Resets \(date(reset))").foregroundStyle(DeskColor.muted)
+                                    } else { fitLabel(e.fit) }
+                                }.font(.system(size: 12))
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
-                if !plan.tickets.isEmpty {
+                let passes = plan.tickets
+                if !passes.isEmpty {
                     Divider()
-                    HStack {
-                        Text("Reset passes").font(.headline)
-                        Spacer()
-                        Button(action: tickets) { Image(systemName: "ticket") }.buttonStyle(.plain).help("Edit reset passes")
-                    }
-                    ForEach(plan.tickets) { item in
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack {
-                                Text(item.pass.scope.title).fontWeight(.semibold)
-                                Text("× \(item.pass.count)").monospacedDigit()
-                                Spacer()
-                                if item.manual { Text("Manual").font(.caption).foregroundStyle(.secondary) }
+                    DisclosureGroup(isExpanded: $showPasses) {
+                        passList(passes, plan: plan).padding(.top, 9)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Label("Reset passes", systemImage: "ticket").font(.system(size: 13, weight: .medium))
+                            Spacer()
+                            if let expiry = passes.compactMap(\.pass.expiry).first(where: { $0 > now }) {
+                                Text("Expires \(date(expiry))").font(.caption)
+                                    .foregroundStyle(expiry.timeIntervalSince(now) <= 86400 ? IslandColor.warning : DeskColor.muted)
                             }
-                            Text([item.entry.row.label, item.pass.expiry.map { String(localized: "Expires \(date($0))") } ?? String(localized: "Expiry unknown")].joined(separator: " / "))
-                                .foregroundStyle(.secondary)
-                            Text(plan.advice(item)).foregroundStyle(IslandColor.warning)
-                        }.font(.system(size: 12))
+                        }
                     }
                 }
             }.padding(18).frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    private func passList(_ passes: [DashboardPlan.Ticket], plan: DashboardPlan) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(passes) { item in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack {
+                        Text(item.pass.scope.title).fontWeight(.semibold)
+                        Text("× \(item.pass.count)").monospacedDigit()
+                        Spacer()
+                        if item.manual { Text("Manual").font(.caption).foregroundStyle(.secondary) }
+                    }
+                    Text([item.entry.row.label, item.pass.expiry.map { String(localized: "Expires \(date($0))") } ?? String(localized: "Expiry unknown")].joined(separator: " / "))
+                        .foregroundStyle(DeskColor.muted)
+                    Text(plan.advice(item)).foregroundStyle(IslandColor.warning)
+                }
+            }
+            Button(action: tickets) { Label("Edit reset passes", systemImage: "pencil") }
+                .buttonStyle(.plain).foregroundStyle(theme.accent.ink)
+        }.font(.system(size: 12))
     }
 }
 
