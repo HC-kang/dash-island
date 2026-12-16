@@ -45,6 +45,7 @@ struct SessionUsage: Sendable {
     }
     let available: Bool
     var inputs = InputReview()
+    private(set) var coverage = SessionCoverage()
     private(set) var prior = [Key: UsageComposition]()
     private(set) var entries = [Key: Entry]()
     private(set) var missing = [String: Set<Int>]()
@@ -70,10 +71,14 @@ struct SessionUsage: Sendable {
     }
 
     mutating func record(_ ref: Reference?, member: String, event: LocalUsageEvent, cost: Double?, index: Int,
-                         review: DateInterval? = nil) {
+                         review: DateInterval? = nil, tracking: (provider: String, origin: SessionCoverage.Origin, end: Date)? = nil) {
         let bin = Bin(tokens: event.tokens.total, usd: cost, unpriced: cost == nil)
         let key = ref.map { Key(ref: $0, member: member) }.flatMap { key in
             entries.count < 1024 || entries[key] != nil ? key : nil
+        }
+        if let tracking {
+            coverage.record(provider: tracking.provider, origin: tracking.origin, event: event, through: tracking.end,
+                            bin: bin, matched: ref != nil, included: key != nil)
         }
         if let review {
             inputs.record(key, member: member, event: event, cost: cost, start: review.start, end: review.end)
@@ -87,7 +92,10 @@ struct SessionUsage: Sendable {
         entries[key, default: Entry(id: key, last: event.date)].add(bin, event: event, index: index)
     }
 
-    mutating func unmatched(_ bin: Bin) { unlinked.merge(bin) }
+    mutating func unmatched(_ bin: Bin) {
+        unlinked.merge(bin)
+        coverage.exclude(bin, for: .unsupported)
+    }
 
     func projects(money: Bool) -> [Project] {
         let groups = Dictionary(grouping: entries.values) { $0.id.ref.directory }
@@ -122,6 +130,16 @@ struct SessionUsage: Sendable {
             guard amount.hasData else { continue }
             guard members[member] == "codex" || members[member] == "claude" else {
                 report.unmatched(amount); continue
+            }
+            if let provider = members[member] {
+                for event in DashboardActivity.exampleEvents(now: data.at, range: data.range, key: member)
+                    where event.date >= scope.start && (event.date < scope.end || event.date == data.at && scope.end == data.at) {
+                    let older = provider == "claude" && data.at.timeIntervalSince(event.date) > 86400
+                    report.coverage.record(provider: provider, origin: older ? .request : .session,
+                                           event: event, through: scope.end,
+                                           bin: Bin(tokens: event.tokens.total, usd: event.reportedDollars, unpriced: event.reportedDollars == nil),
+                                           matched: true, included: true)
+                }
             }
             let ref = sampleReference(member, index: i)
             let key = Key(ref: ref, member: member)

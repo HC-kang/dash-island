@@ -117,16 +117,17 @@ extension DashboardActivity {
         let index = includeSessions ? OrcaSessionIndex.load(
             database: root.deletingLastPathComponent().appendingPathComponent("orca/ai-vault/session-search.sqlite"),
             claudeRoot: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude/projects"),
-            since: since, enabled: Set(captures.keys)) : nil
+            since: since, enabled: Set(captures.keys), includeLogs: !recentOnly) : nil
         var sessions = index.map { SessionUsage(available: $0.available, inputs: InputReview(completedOnly: !recentOnly)) }
         for activity in result.values { sessions?.unmatched(interval.map { activity.bins[$0] } ?? activity.total) }
         for (provider, members) in captures {
             let directory = root.appendingPathComponent("tracking")
             var owners = [String: (key: String, since: Date)]()
             var missing = Set<String>()
-            let notice = AccountUsageReader.scan(provider: provider, directory: directory,
+            let notice = AccountUsageReader.scanWithOwnerCheck(provider: provider, directory: directory,
                                                  start: since, now: now, includeID: includeSessions,
-                                                 includeSessions: includeSessions) { identity, event, digest in
+                                                 includeSessions: includeSessions,
+                                                 newestFirst: provider == "claude" && includeSessions && !recentOnly) { identity, event, digest, uniqueOwner in
                 guard !missing.contains(identity) else { return }
                 if owners[identity] == nil {
                     let matches = members.filter { match($0.account, identity) == $0.digest }
@@ -139,13 +140,18 @@ extension DashboardActivity {
                 guard let owner = owners[identity], event.date >= owner.since else { return }
                 guard let item = result[owner.key]?.record(event, catalog: catalog, now: now, range: range),
                       let index, interval == nil || item.index == interval else { return }
-                let ref = index.resolve(provider, event: event.id, digest: digest, allowLogs: !recentOnly)
+                var match = index.match(provider, event: event.id, digest: digest, allowLogs: !recentOnly,
+                                        legacyRange: min(reviewStart, event.date)...event.date)
+                if match.origin == .request, match.ref != nil, !uniqueOwner() {
+                    match = (nil, .conflict)
+                }
                 if recentOnly {
-                    sessions?.recordRecent(ref, member: owner.key, event: event, cost: item.cost, now: now)
+                    sessions?.recordRecent(match.ref, member: owner.key, event: event, cost: item.cost, now: now)
                 } else {
                     let start = max(reviewStart, owner.since)
-                    sessions?.record(ref, member: owner.key, event: event, cost: item.cost, index: item.index,
-                                     review: start < reviewEnd ? DateInterval(start: start, end: reviewEnd) : nil)
+                    sessions?.record(match.ref, member: owner.key, event: event, cost: item.cost, index: item.index,
+                                     review: start < reviewEnd ? DateInterval(start: start, end: reviewEnd) : nil,
+                                     tracking: (provider, match.origin, reviewEnd))
                 }
             }
             if let notice {

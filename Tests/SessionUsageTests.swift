@@ -5,6 +5,17 @@ import SQLite3
 enum SessionUsageSuite {
     static func run() -> Int {
         var failures = 0
+        failures += check("token coverage reserves zero and full percentages for exact endpoints") {
+            func share(_ linked: Int64, _ unlinked: Int64) -> String? {
+                SessionCoverage.tokenShare(linked: linked, unlinked: unlinked, locale: Locale(identifier: "en_US"))
+            }
+            try assertEqual(share(0, 0), nil)
+            try assertEqual(share(0, 1), "0%")
+            try assertEqual(share(1, 9999), "<0.1%")
+            try assertEqual(share(1, 2), "33.3%")
+            try assertEqual(share(9999, 1), ">99.9%")
+            try assertEqual(share(1, 0), "100%")
+        }
         failures += check("local Orca index joins only scoped, unambiguous ids in permitted files") {
             let fm = FileManager.default
             let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
@@ -120,6 +131,102 @@ enum SessionUsageSuite {
             try assertEqual(entry.spike(money: false, missing: report.missing["a"] ?? []), nil)
             try assertEqual(entry.spike(money: false, missing: [0]), nil)
             try assertEqual(entry.spike(money: false, missing: [3]), 1)
+        }
+        failures += check("legacy matching spends the candidate budget on the selected period, retaining direct matches") {
+            let fm = FileManager.default
+            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+            try fm.createDirectory(at: base, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: base) }
+            let file = base.appendingPathComponent("index.sqlite")
+            let old = UUID(), current = UUID()
+            var db: OpaquePointer?
+            try assertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            func sql(_ text: String) throws { try assertEqual(sqlite3_exec(db, text, nil, nil, nil), SQLITE_OK) }
+            try sql("CREATE TABLE sessions(agent,session_id,cwd,file_path,created_at,updated_at); BEGIN")
+            func insert(_ id: UUID, _ start: Int, _ end: Int) throws {
+                let path = base.appendingPathComponent(id.uuidString + ".jsonl")
+                try sql("INSERT INTO sessions VALUES('claude','\(id)','/demo','\(path.path)', datetime(\(start),'unixepoch'), datetime(\(end),'unixepoch'))")
+            }
+            try insert(old, 500, 1500)
+            try insert(current, 4000, 4200)
+            for _ in 0..<500 { try insert(UUID(), 3000, 3500) }
+            try sql("COMMIT")
+            let log = base.appendingPathComponent(old.uuidString + ".jsonl")
+            try "{\"type\":\"assistant\",\"requestId\":\"old-request\",\"sessionId\":\"\(old)\"}\n"
+                .write(to: log, atomically:true, encoding:.utf8)
+            let range = Date(timeIntervalSince1970:1000)...Date(timeIntervalSince1970:1400)
+            let index = OrcaSessionIndex.load(database:file, claudeRoot:base, since:.init(timeIntervalSince1970:0), enabled:["claude"])
+            func lookup(_ request: String, _ digest: Data?, _ allow: Bool = true) -> (SessionUsage.Reference?, SessionCoverage.Origin) {
+                index.match("claude",event:request,digest:digest,allowLogs:allow,legacyRange:range)
+            }
+            try assertEqual(lookup("old-request",nil,false).0,nil)
+            try assertEqual(lookup("old-request",Data()).1,.conflict)
+            try assertEqual(lookup("old-request",OrcaSessionIndex.sessionDigest(current)).0?.providerSession,current)
+            try assertTrue(!index.checkedLogs)
+            try assertEqual(lookup("old-request",nil).0?.providerSession,old)
+            try assertTrue(index.checkedLogs)
+            try assertEqual(lookup("mismatch",nil).0,nil)
+            try assertEqual(lookup("old-request",Data(repeating:7,count:32)).0,nil)
+        }
+        failures += check("legacy owner guard checks hidden logins across time and reads the newest missing key first") {
+            let fm = FileManager.default
+            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
+            try fm.createDirectory(at: base, withIntermediateDirectories: true)
+            defer { try? fm.removeItem(at: base) }
+            var db: OpaquePointer?
+            try assertEqual(sqlite3_open(base.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
+            defer { sqlite3_close(db) }
+            let sql = """
+            CREATE TABLE usage_events(provider, identity, event_id, timestamp, model, input, output, cache_write, cache_read, dollars,
+                                      PRIMARY KEY(provider,identity,event_id));
+            INSERT INTO usage_events VALUES('claude','a','same',90,'m',0,1,0,0,NULL);
+            INSERT INTO usage_events VALUES('claude','a','only',95,'m',0,1,0,0,NULL);
+            INSERT INTO usage_events VALUES('claude','hidden','same',10,'m',0,1,0,0,NULL);
+            INSERT INTO usage_events VALUES('codex','a','only',20,'m',0,1,0,0,NULL);
+            """
+            try assertEqual(sqlite3_exec(db,sql,nil,nil,nil),SQLITE_OK)
+            var keys = [String]()
+            var matches = [Bool]()
+            let error = AccountUsageReader.scanWithOwnerCheck(provider:"claude",directory:base,
+                start:.init(timeIntervalSince1970:80),now:.init(timeIntervalSince1970:100),
+                includeID:true,includeSessions:true,newestFirst:true) { _,event,_,unique in
+                keys.append(event.id)
+                matches.append(unique())
+            }
+            try assertTrue(error == nil)
+            try assertEqual(keys,["only","same"])
+            try assertEqual(matches,[true,false])
+        }
+        failures += check("project coverage counts output calls separately from token assignment, including the last hour boundary") {
+            let end = Date(timeIntervalSince1970: 1800000000)
+            let project = SessionUsage.Reference(session: 1, directory: 1, project: "example")
+            var report = SessionUsage(available: true)
+            func add(_ origin: SessionCoverage.Origin, _ age: Double, match: Bool, output: Int64 = 1) {
+                let event = LocalUsageEvent(id:"",date:end.addingTimeInterval(-age),model:"x",
+                                            tokens:.init(input:10,output:output))
+                report.record(match ? project : nil, member:"a",event:event,cost:1,index:0,
+                              tracking:("claude",origin,end))
+            }
+            add(.session, 0, match:true)
+            add(.session, 3600, match:false)
+            add(.request, 3601, match:true)
+            add(.request, 8700, match:false)
+            add(.conflict, 8900, match:false)
+            add(.missing, 10, match:false, output:0)
+            report.unmatched(.init(tokens:90,usd:nil,unpriced:true))
+            let detail = report.coverage
+            let calls = detail.services["claude"]!
+            try assertEqual([calls.direct,calls.total,calls.lastHourDirect,calls.lastHour],[2,5,2,2])
+            try assertEqual(detail.recovered.tokens,11)
+            try assertEqual(detail.excluded[.noRequestMatch]?.tokens,11)
+            try assertEqual(detail.excluded[.noFolder]?.tokens,11)
+            try assertEqual(detail.excluded[.conflict]?.tokens,11)
+            try assertEqual(detail.excluded[.missing]?.tokens,10)
+            try assertEqual(detail.excluded[.unsupported]?.tokens,90)
+            try assertEqual(detail.excluded.values.map(\.tokens).reduce(0,+),report.unlinked.tokens)
+            try assertEqual(detail.excluded.values.compactMap(\.usd).reduce(0,+),report.unlinked.usd)
+            try assertEqual(report.linked.tokens,22)
         }
         return failures
     }

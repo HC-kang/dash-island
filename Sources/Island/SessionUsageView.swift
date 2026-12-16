@@ -9,6 +9,7 @@ struct SessionUsageView: View {
     let example: Bool
     let interval: Int?
     let reload: () -> Void
+    @State private var showCoverage = false
     @State private var saveFailed = false
     @Environment(\.islandTheme) private var theme
     @State private var open: Int?
@@ -39,8 +40,8 @@ struct SessionUsageView: View {
             if saveFailed { Text("Unable to save project usage.").foregroundStyle(IslandColor.warning) }
             HStack {
                 Label("Linked to Orca", systemImage: "link").foregroundStyle(theme.accent.ink)
-                if total > 0 {
-                    Text(ratio, format: .percent.precision(.fractionLength(0...1))).monospacedDigit()
+                if let share = SessionCoverage.tokenShare(linked: report.linked.tokens, unlinked: report.unlinked.tokens) {
+                    Text(verbatim: share).monospacedDigit()
                 }
                 Spacer()
                 amounts(report.linked)
@@ -49,12 +50,22 @@ struct SessionUsageView: View {
                 Capsule().fill(DeskColor.rule)
                 Capsule().fill(theme.accent.ink).frame(width: geo.size.width * min(1, max(0, ratio)))
             }.frame(height: 4).accessibilityHidden(true)
-            if report.unlinked.hasData {
-                HStack {
-                    Text("Unlinked usage")
-                    Spacer()
-                    amounts(report.unlinked)
-                }.foregroundStyle(DeskColor.muted)
+            if report.unlinked.hasData || !report.coverage.services.isEmpty {
+                DisclosureGroup(isExpanded: $showCoverage) {
+                    if showCoverage {
+                        SessionCoverageView(coverage: report.coverage, compareHour: interval == nil && data.range != .hour,
+                                            partial: data.partial, money: money).padding(.top, 10)
+                    }
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("Session matching details")
+                        Spacer(minLength: 0)
+                        if report.unlinked.hasData {
+                            Text("Unlinked").font(.caption)
+                            amounts(report.unlinked)
+                        }
+                    }.foregroundStyle(DeskColor.muted)
+                }
             }
             if !report.available {
                 Text("Orca index unavailable").foregroundStyle(IslandColor.warning)

@@ -154,6 +154,10 @@ struct DashboardActivity: Sendable {
     }
 
     static func example(now: Date, range: ChartRange, key: String = "") -> Self {
+        Self(events: exampleEvents(now: now, range: range, key: key), catalog: nil, now: now, range: range, since: .distantPast)
+    }
+
+    static func exampleEvents(now: Date, range: ChartRange, key: String) -> [LocalUsageEvent] {
         let seed = key.utf8.reduce(0) { ($0 * 31 + Int($1)) % 127 }
         var events = (0..<range.bins).map { i -> LocalUsageEvent in
             let at = now.addingTimeInterval(-range.seconds * (Double(i) + 0.5) / Double(range.bins))
@@ -168,7 +172,7 @@ struct DashboardActivity: Sendable {
             events.removeAll { now.timeIntervalSince($0.date) <= 1800 }
             events += RecentWork.sampleCalls(now: now, key: key)
         }
-        return Self(events: events, catalog: nil, now: now, range: range, since: .distantPast)
+        return events
     }
 }
 

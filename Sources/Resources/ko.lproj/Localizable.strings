@@ -712,7 +712,7 @@
 "Unlinked usage" = "연결하지 못한 사용량";
 "Orca index unavailable" = "Orca 세션 목록을 읽을 수 없습니다.";
 "No sessions matched" = "선택한 기간에 일치하는 세션이 없습니다.";
-"Session coverage note" = "Codex와 Claude의 세션을 작업 폴더별로 묶었습니다. Claude 세션 정보가 없으면 최근 기록 일부만 대조합니다. 금액은 API 환산 추정치입니다.";
+"Session coverage note" = "Codex와 Claude의 세션을 작업 폴더별로 묶었습니다. 금액은 API 환산 추정치입니다.";
 "More sessions" = "세션 더 보기";
 "More projects" = "프로젝트 더 보기";
 "%@ tokens" = "토큰 %@개";
@@ -844,3 +844,21 @@
 "Reported avoided" = "내 답변, 중단 예방";
 "Reported stopped" = "내 답변, 작업 중단";
 "Did work stop?" = "작업이 끊겼나요?";
+
+"Session matching details" = "세션 연결 내역";
+"Calls with a session ID" = "세션 ID가 있는 호출";
+"Last hour of range" = "마지막 1시간";
+"Selected period" = "선택한 기간";
+"Session source note" = "출력 토큰이 기록된 호출 중 세션 ID가 있는 건수입니다. 프로젝트를 찾으려면 Orca 기록과 일치해야 합니다. 과거 Claude 호출은 요청 ID로도 대조합니다.";
+"Partial session figures" = "일부 계정의 사용 기록이 누락됐습니다.";
+"Linked by request ID" = "요청 ID로 연결한 사용량";
+"Why tokens are unlinked" = "프로젝트에 연결하지 못한 이유";
+"No output calls" = "출력 기록 없음";
+"Claude request ID unmatched" = "확인한 범위에서 Claude 요청을 찾지 못함";
+"No unique Orca project" = "Orca 프로젝트를 하나로 특정할 수 없음";
+"Conflicting or invalid session data" = "계정이나 세션을 하나로 특정할 수 없음";
+"No usable session ID" = "사용할 수 있는 세션 ID 없음";
+"Session list limit reached" = "세션 목록 상한 도달";
+"Grok and Antigravity usage" = "프로젝트 연결 미지원 (Grok, Antigravity)";
+"Unlinked" = "미연결";
+"Session interval tip" = "차트에서 원하는 구간을 선택하면 그 시간대의 기록에 한해 다시 대조할 수 있습니다.";

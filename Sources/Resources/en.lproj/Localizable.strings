@@ -442,7 +442,8 @@
 "For parallel work: %@" = "For parallel work: %@";
 "For a second task" = "For a second task";
 "20 min backup" = "20 min backup";
-"Session coverage note" = "Codex and Claude sessions are grouped by working folder. Only recent records are checked for Claude calls missing a session ID. Amounts are API estimates.";
+"Linked to Orca" = "Tokens linked to Orca";
+"Session coverage note" = "Codex and Claude sessions are grouped by working folder. Amounts are API estimates.";
 "Orca index unavailable" = "Could not read the Orca session index.";
 "No sessions matched" = "No sessions matched this period.";
 "API estimate doubled from %@" = "API estimate at %@ was at least twice the previous interval.";
@@ -466,3 +467,8 @@
 "Payment scope" = "Only these two payments are compared, independent of group filters. Taxes and discounts can change the total. This does not establish savings caused by Dash Island.";
 "Continuation evidence note" = "For Claude and Codex, we compare calls with recorded output tokens in the same session from 3 minutes before the warning through up to 10 minutes after observing 100%. Only your feedback identifies an interruption.";
 "Could not identify one billing email." = "The email must be on the Bill to line or directly below it.";
+
+"Session source note" = "Counts include calls with recorded output. A session ID alone does not identify a project. Older Claude calls may match by request ID.";
+"Session interval tip" = "Select an interval in the chart to narrow the search to that period.";
+"Claude request ID unmatched" = "Claude request not found in checked records";
+"Conflicting or invalid session data" = "Could not verify a unique login or session";

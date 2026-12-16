@@ -234,6 +234,18 @@ enum AccountUsageReader {
 
     static func scan(provider: String, directory: URL, start: Date, now: Date, includeID: Bool,
                      includeSessions: Bool, visit: (String, LocalUsageEvent, Data?) -> Void) -> String? {
+        scanWithOwnerCheck(provider: provider, directory: directory, start: start, now: now,
+                           includeID: includeID, includeSessions: includeSessions, newestFirst: false) { key, event, digest, _ in
+            visit(key, event, digest)
+        }
+    }
+
+    /// Request IDs predate direct session links. Only verify IDs that matched
+    /// a project. Check every stored login, including those outside the group
+    /// and the chart interval, against the same read-only SQLite snapshot.
+    static func scanWithOwnerCheck(provider: String, directory: URL, start: Date, now: Date, includeID: Bool,
+                                   includeSessions: Bool, newestFirst: Bool,
+                                   visit: (String, LocalUsageEvent, Data?, () -> Bool) -> Void) -> String? {
         let file = directory.appendingPathComponent("account-usage.sqlite")
         guard FileManager.default.fileExists(atPath: file.path) else {
             return String(localized: "Account tracking is not connected yet.")
@@ -257,6 +269,7 @@ enum AccountUsageReader {
         let sql = """
         SELECT event_id,timestamp,model,input,output,cache_write,cache_read,dollars,identity\(column)
         FROM usage_events AS e WHERE provider=? AND timestamp>=? AND timestamp<=?
+        \(newestFirst ? "ORDER BY timestamp DESC" : "")
         """
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             return String(localized: "Account history format could not be read.")
@@ -266,6 +279,23 @@ enum AccountUsageReader {
         sqlite3_bind_text(statement, 1, provider, -1, transient)
         sqlite3_bind_double(statement, 2, start.timeIntervalSince1970)
         sqlite3_bind_double(statement, 3, now.timeIntervalSince1970)
+        var ownerCheck: OpaquePointer?
+        var prepared = false
+        defer { if let ownerCheck { sqlite3_finalize(ownerCheck) } }
+        func uniqueOwner() -> Bool {
+            guard provider == "claude", sqlite3_column_type(statement, 0) == SQLITE_TEXT,
+                  let event = sqlite3_column_text(statement, 0),
+                  sqlite3_column_bytes(statement, 0) == strlen(event) else { return false }
+            if !prepared {
+                prepared = true
+                ownerCheck = prepareOwnerCheck(db)
+            }
+            guard let ownerCheck else { return false }
+            sqlite3_reset(ownerCheck)
+            guard sqlite3_bind_text(ownerCheck, 1, event, -1, transient) == SQLITE_OK,
+                  sqlite3_step(ownerCheck) == SQLITE_ROW else { return false }
+            return sqlite3_column_int(ownerCheck, 0) == 1
+        }
         while !Task.isCancelled {
             let status = sqlite3_step(statement)
             if status == SQLITE_DONE { return nil }
@@ -287,8 +317,40 @@ enum AccountUsageReader {
             }
             visit(String(cString: identity), LocalUsageEvent(id: includeID ? String(cString: id) : "", date: Date(timeIntervalSince1970: sqlite3_column_double(statement, 1)),
                 model: String(cString: model), tokens: tokens,
-                reportedDollars: sqlite3_column_type(statement, 7) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 7)), digest)
+                reportedDollars: sqlite3_column_type(statement, 7) == SQLITE_NULL ? nil : sqlite3_column_double(statement, 7)), digest, uniqueOwner)
         }
         return String(localized: "Some account records could not be read.")
+    }
+
+    // Bind the distinct owners once so each check can use the existing
+    // (provider, identity, event_id) primary key instead of a history scan.
+    private static func prepareOwnerCheck(_ db: OpaquePointer) -> OpaquePointer? {
+        var cursor: OpaquePointer?
+        let identities = "SELECT DISTINCT identity FROM usage_events WHERE provider='claude' LIMIT 129"
+        guard sqlite3_prepare_v2(db, identities, -1, &cursor, nil) == SQLITE_OK, let cursor else { return nil }
+        defer { sqlite3_finalize(cursor) }
+        var owners = [String]()
+        while !Task.isCancelled {
+            let rc = sqlite3_step(cursor)
+            if rc == SQLITE_DONE { break }
+            guard rc == SQLITE_ROW, owners.count < 128, sqlite3_column_type(cursor, 0) == SQLITE_TEXT,
+                  (1...512).contains(sqlite3_column_bytes(cursor, 0)), let bytes = sqlite3_column_text(cursor, 0),
+                  let identity = String(validatingCString: UnsafeRawPointer(bytes).assumingMemoryBound(to: CChar.self)),
+                  identity.utf8.count == sqlite3_column_bytes(cursor, 0) else { return nil }
+            owners.append(identity)
+        }
+        guard !Task.isCancelled, !owners.isEmpty else { return nil }
+        let slots = (2...(owners.count + 1)).map { "?\($0)" }.joined(separator: ",")
+        let query = "SELECT count(*) FROM usage_events WHERE provider='claude' AND identity IN (\(slots)) AND event_id=?1"
+        var check: OpaquePointer?
+        guard sqlite3_prepare_v2(db, query, -1, &check, nil) == SQLITE_OK, let check else { return nil }
+        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        for (i, owner) in owners.enumerated() {
+            guard sqlite3_bind_text(check, Int32(i + 2), owner, -1, transient) == SQLITE_OK else {
+                sqlite3_finalize(check)
+                return nil
+            }
+        }
+        return check
     }
 }

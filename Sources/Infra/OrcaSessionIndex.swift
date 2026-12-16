@@ -7,7 +7,13 @@ final class OrcaSessionIndex {
     typealias Reference = SessionUsage.Reference
     private var conversations = [UUID: Reference]()
     private var claudeSessions = [Data: Reference]()
-    private var pendingLogs = [(UUID, String, Reference)]()
+    private struct LogCandidate {
+        let id: UUID
+        let path: String
+        let ref: Reference
+        let created, updated: Date?
+    }
+    private var pendingLogs = [LogCandidate]()
     private(set) var checkedLogs = false
 
     static func sessionDigest(_ id: UUID) -> Data {
@@ -40,13 +46,20 @@ final class OrcaSessionIndex {
     }
 
     func resolve(_ provider: String, event: String, digest: Data? = nil, allowLogs: Bool = true) -> Reference? {
+        match(provider, event: event, digest: digest, allowLogs: allowLogs).ref
+    }
+
+    func match(_ provider: String, event: String, digest: Data?, allowLogs: Bool,
+               legacyRange: ClosedRange<Date>? = nil) -> (ref: Reference?, origin: SessionCoverage.Origin) {
         switch Self.directSession(provider, event: event, digest: digest) {
-        case .codex(let id): return conversations[id]
-        case .claude(let key): return claudeSessions[key]
+        case .codex(let id): return (conversations[id], .session)
+        case .claude(let key): return (claudeSessions[key], .session)
         case nil:
-            guard provider == "claude", digest == nil, allowLogs else { return nil }
-            if !checkedLogs { readLegacyLogs() }
-            return ambiguous.contains(event) ? nil : requests[event]
+            if digest != nil { return (nil, .conflict) }
+            guard provider == "claude", !event.isEmpty else { return (nil, .missing) }
+            guard allowLogs else { return (nil, .request) }
+            if !checkedLogs { readLegacyLogs(range: legacyRange) }
+            return ambiguous.contains(event) ? (nil, .conflict) : (requests[event], .request)
         }
     }
 
@@ -57,7 +70,7 @@ final class OrcaSessionIndex {
             (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
     }
 
-    static func load(database: URL, claudeRoot: URL, since: Date, enabled: Set<String>) -> Self {
+    static func load(database: URL, claudeRoot: URL, since: Date, enabled: Set<String>, includeLogs: Bool = true) -> Self {
         guard !enabled.isEmpty, regular(database) else { return Self() }
         var pointer: OpaquePointer?
         guard sqlite3_open_v2(database.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
@@ -68,8 +81,10 @@ final class OrcaSessionIndex {
         defer { sqlite3_close(db) }
         sqlite3_busy_timeout(db, 150)
         guard sqlite3_exec(db, "PRAGMA trusted_schema=OFF", nil, nil, nil) == SQLITE_OK else { return Self() }
+        let hasCreated = includeLogs && sqlite3_table_column_metadata(db, "main", "sessions", "created_at", nil, nil, nil, nil, nil) == SQLITE_OK
         let sql = """
-            SELECT agent, session_id, cwd, CASE WHEN agent='claude' THEN file_path END
+            SELECT agent, session_id, cwd, CASE WHEN agent='claude' THEN file_path END,
+                   strftime('%s', \(hasCreated ? "created_at" : "NULL")), strftime('%s', updated_at)
             FROM sessions WHERE agent IN ('claude','codex') AND datetime(updated_at)>=datetime(?,'unixepoch')
             AND length(cwd) BETWEEN 2 AND 2048 AND length(session_id)=36 AND length(file_path)<=4096
             ORDER BY updated_at DESC LIMIT 5000
@@ -81,7 +96,7 @@ final class OrcaSessionIndex {
         var directories = [String: Int]()
         var refs = [Key: Reference]()
         var conflicts = Set<Key>()
-        var logs = [(Key, String)]()
+        var logs = [(Key, String, Date?, Date?)]()
         while !Task.isCancelled {
             let status = sqlite3_step(stmt)
             if status == SQLITE_DONE { break }
@@ -104,7 +119,12 @@ final class OrcaSessionIndex {
                 let name = String((cwd as NSString).lastPathComponent.prefix(90))
                 refs[key] = Reference(session: refs.count, directory: directory, project: name, providerSession: id)
             }
-            if agent == "claude" { logs.append((key, field(3))) }
+            if includeLogs && agent == "claude" {
+                func date(_ i: Int32) -> Date? {
+                    sqlite3_column_type(stmt, i) == SQLITE_NULL ? nil : Date(timeIntervalSince1970: sqlite3_column_double(stmt, i))
+                }
+                logs.append((key, field(3), date(4), date(5)))
+            }
         }
         let index = Self()
         guard !Task.isCancelled else { return index }
@@ -113,21 +133,32 @@ final class OrcaSessionIndex {
             if key.provider == "codex" { index.conversations[key.id] = ref }
             else { index.claudeSessions[sessionDigest(key.id)] = ref }
         }
-        for (key, path) in logs.prefix(500) {
+        for (key, path, created, updated) in logs {
             guard !conflicts.contains(key), let ref = refs[key], path.hasPrefix(claudeRoot.path + "/") else { continue }
-            index.pendingLogs.append((key.id, path, ref))
+            index.pendingLogs.append(LogCandidate(id: key.id, path: path, ref: ref, created: created, updated: updated))
         }
         return index
     }
 
     // Delay all transcript I/O until a verified Claude call needs the
     // legacy path. Do this at most once per snapshot, even for mixed data.
-    private func readLegacyLogs() {
+    private func readLegacyLogs(range: ClosedRange<Date>?) {
         checkedLogs = true
         defer { pendingLogs.removeAll() }
         var remaining = 64 << 20
         var visited = Set<String>()
-        for (id, path, ref) in pendingLogs {
+        // The first request-only call is the newest one in the selected
+        // interval. Do not spend the byte budget on later, directly linked
+        // sessions. Timestamps never establish ownership or a match.
+        var candidates = 0
+        for log in pendingLogs {
+            if let range {
+                if let start = log.created, start.timeIntervalSince(range.upperBound) > 300 { continue }
+                if let end = log.updated, range.lowerBound.timeIntervalSince(end) > 300 { continue }
+            }
+            if candidates == 500 { break }
+            candidates += 1
+            let (id, path, ref) = (log.id, log.path, log.ref)
             if Task.isCancelled || remaining <= 0 || requests.count >= 60_000 { break }
             guard visited.insert(path).inserted else { continue }
             let file = URL(fileURLWithPath: path, isDirectory: false)
