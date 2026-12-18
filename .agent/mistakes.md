@@ -253,3 +253,7 @@ Fixes:
 - `IslandDialogController` reused one panel for a dialog opened while another was up: the inner one swapped the outer content, then hid the panel while the outer modal kept running → invisible modal, clicks ignored, the watchdog cannot see it (run loop alive). Now each nested dialog gets its own panel, `present()` returns its own outcome, and the outer panel becomes key again.
 - `AlertCenter` sign-in alert used `health == .error`, which outages and parse errors also set; use `needsReauth`.
 - macOS VSZ ≈ 415 GB for every process (Dock, Finder too). Judge leaks by Activity Monitor "Memory" / `footprint`, never virtual size.
+
+## 2026-12-18. 배포 빌드의 Swift 타입 검사
+
+- GitHub Actions의 macos-15 기본 환경에서 DashboardActivity.exampleEvents의 map 식을 타입 검사하지 못했다. 로컬 Swift 6.4.4에서는 통과했다. 각 항목의 토큰과 금액을 분리해 계산한다. 네 기간의 532개 입력에서 수정 전후 예시 이벤트 16,685개가 일치했다.

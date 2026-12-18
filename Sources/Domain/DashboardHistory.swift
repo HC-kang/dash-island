@@ -159,14 +159,19 @@ struct DashboardActivity: Sendable {
 
     static func exampleEvents(now: Date, range: ChartRange, key: String) -> [LocalUsageEvent] {
         let seed = key.utf8.reduce(0) { ($0 * 31 + Int($1)) % 127 }
-        var events = (0..<range.bins).map { i -> LocalUsageEvent in
+        let scale = 3000 + seed * 120
+        let price = Double(1 + seed % 5)
+        var events = [LocalUsageEvent]()
+        for i in 0..<range.bins {
             let at = now.addingTimeInterval(-range.seconds * (Double(i) + 0.5) / Double(range.bins))
             let phase = (i * 19 + 7 + seed) % 31
-            let count = Int64(phase * ((i + seed) % 5 + 1) * (3000 + seed * 120))
+            let count = Int64(phase * ((i + seed) % 5 + 1) * scale)
+            let input = count / 4
+            let output = count / 8
+            let tokens = UsageTokens(input: input, output: output, cacheRead: count - input - output)
             let label = i.isMultiple(of: 3) ? "Sample Pro" : "Sample Fast"
-            return .init(id: String(i), date: at, model: label,
-                         tokens: .init(input: count / 4, output: count / 8, cacheRead: count - count / 4 - count / 8),
-                         reportedDollars: Double(count) * Double(1 + seed % 5) / 1_000_000)
+            events.append(LocalUsageEvent(id: String(i), date: at, model: label, tokens: tokens,
+                                         reportedDollars: Double(count) * price / 1_000_000))
         }
         if key.hasPrefix("claude/") || key.hasPrefix("codex/") {
             events.removeAll { now.timeIntervalSince($0.date) <= 1800 }
