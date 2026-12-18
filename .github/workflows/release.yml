@@ -9,14 +9,20 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: 태그와 VERSION을 비교한다
         run: test "v$(cat VERSION)" = "$GITHUB_REF_NAME"
+      - name: 빌드 도구 버전을 기록한다
+        run: |
+          xcodebuild -version
+          swiftc --version
+          cargo --version
+          python3 --version
       - name: 앱과 수집기를 검사하고 빌드한다
         run: |
           scripts/run-tests.sh

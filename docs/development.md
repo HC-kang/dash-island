@@ -6,6 +6,8 @@
 
 Apple Silicon Mac에 Xcode Command Line Tools, Rust, Cargo, Python 3.11 이상을 설치한다. `swiftc`가 없으면 `xcode-select --install`을 실행한다. Orca 연동 검사는 Node.js를 사용한다.
 
+GitHub의 검사와 배포 작업은 모두 `macos-26` 환경에서 실행한다. 빌드 도구 버전은 각 작업 로그에 기록한다. 앱과 수집기의 최소 실행 버전은 macOS 13이다.
+
 일반 빌드는 Rust 수집기와 Python 실행 스크립트를 포함한다. Cargo 없이 개발하려면 `DASHISLAND_PYTHON_ONLY=1 ./build.sh`를 사용한다. 이 빌드는 릴리즈에 사용할 수 없다.
 
 ## 앱과 수집기 검사
