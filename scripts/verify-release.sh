@@ -56,9 +56,13 @@ for app in "$stage/zip/DashIsland.app" "$mount/DashIsland.app" "$installed"; do
   for binary in MacOS/DashIsland Helpers/dash-island-collector; do
     file="$app/Contents/$binary"
     [[ -x "$file" && "$(lipo -archs "$file")" == arm64 ]]
+    if LC_ALL=C grep -aFq "$HOME/" "$file"; then
+      echo "Build machine home directory embedded in $binary" >&2
+      exit 1
+    fi
     codesign --verify --strict "$file"
   done
-  for file in AppIcon.icns LICENSE THIRD_PARTY_NOTICES.md usage-prices.json \
+  for file in AppIcon.icns LICENSE THIRD_PARTY_NOTICES.md Collector-Licenses.txt usage-prices.json \
     {ko,en}.lproj/Localizable.strings VendorLogos/{claude,openai,grok,agy}.png \
     account-cli.py connect-usage.py usage-collector.py collector-runtime.py; do
     [[ -s "$app/Contents/Resources/$file" ]] || { echo "Missing $file" >&2; exit 1; }

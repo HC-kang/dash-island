@@ -83,7 +83,15 @@ if [[ "$APP_NAME" == DashIsland ]]; then
   cp scripts/usage-collector.py scripts/connect-usage.py scripts/account-cli.py scripts/collector-runtime.py "$RES_DIR/"
   if [[ "${DASHISLAND_PYTHON_ONLY:-0}" != 1 ]]; then
     mkdir -p "$CONTENTS/Helpers"
+    if [[ "${1:-}" == "--release" ]]; then
+      # Cargo embeds absolute crate paths in panic messages, even after stripping.
+      export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"$'\x1f'"--remap-path-prefix=$PWD=."
+    fi
     MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" cargo build --locked --release --manifest-path collector/Cargo.toml --target-dir collector/target
+    if [[ "${1:-}" == "--release" ]]; then
+      cargo metadata --locked --offline --format-version 1 --filter-platform aarch64-apple-darwin \
+        --manifest-path collector/Cargo.toml | python3 scripts/collector-notices.py > "$RES_DIR/Collector-Licenses.txt"
+    fi
     cp collector/target/release/dash-island-collector "$CONTENTS/Helpers/"
     codesign --force --sign - --timestamp=none "$CONTENTS/Helpers/dash-island-collector"
   fi

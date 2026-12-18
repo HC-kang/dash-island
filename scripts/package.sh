@@ -24,7 +24,7 @@ tiffutil -cathidpicheck "$stage/background.png" "$stage/background@2x.png" -out 
 python3 -m venv "$stage/tools"
 "$stage/tools/bin/python" -m pip install --disable-pip-version-check --quiet \
   --only-binary=:all: --require-hashes -r scripts/dmg/requirements.txt
-ditto -c -k --keepParent "$app" "$stage/$name.zip"
+ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$stage/$name.zip"
 "$stage/tools/bin/dmgbuild" -s scripts/dmg/settings.py -D app="$app" \
   -D background="$stage/background.tiff" "Dash Island" "$stage/$name.dmg"
 (cd "$stage" && shasum -a 256 "$name.zip" "$name.dmg" > SHA256SUMS)
