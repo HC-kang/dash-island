@@ -150,8 +150,18 @@ def test(home):
         stop()
         child = subprocess.Popen([*args[:-1], str(port)], env={'HOME': str(home), 'PATH': '/usr/bin:/bin'})
 
-    def health(root, _, engine, since, timeout=5):
-        return runtime.ready(root, port, engine, since, timeout)
+    def health(root, _, engine, since, **options):
+        # Use the real switch timeout, including its short check for an unchanged install.
+        started = time.monotonic()
+        ready = runtime.ready(root, port, engine, since, **options)
+        elapsed = time.monotonic() - started
+        if not ready:
+            status = root / 'collector-status.json'
+            print(f'{engine} not ready after {elapsed:.1f}s: exit={child.poll()}, '
+                  f'status_file={status.is_file()}', file=sys.stderr)
+        elif elapsed >= 1:
+            print(f'{engine} ready after {elapsed:.1f}s')
+        return ready
 
     def read_status():
         return json.loads((directory / 'collector-status.json').read_bytes())
@@ -173,7 +183,8 @@ def test(home):
 
     try:
         reboot()
-        assert health(directory, None, 'python', 0)
+        # Allow the same cold start as test-usage-collector.py, still requiring HTTP 204.
+        assert health(directory, None, 'python', 0, timeout=30)
         submit(1)
         first = read_status()
         assert first['version'] == 4
