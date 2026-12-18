@@ -20,7 +20,7 @@ import uuid
 
 # Bump on every behavior change: connect-usage.py replaces an installed copy with a lower
 # VERSION, and collector-status.json reports which copy is running.
-VERSION = 4
+VERSION = 5
 MAX_BODY = 4 * 1024 * 1024
 RETENTION_DAYS = 400  # The app reads at most 30 days; keep a year for comparisons.
 LOG_LIMIT = 1024 * 1024  # launchd appends stderr to collector-errors.log forever otherwise.
@@ -264,6 +264,7 @@ def launch_native(directory, port):
 
 def serve(directory, port):
     from http.server import BaseHTTPRequestHandler, HTTPServer
+    from socketserver import TCPServer
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     token = (directory / "collector-token").read_text().strip()
     db = sqlite3.connect(directory / "account-usage.sqlite")
@@ -339,6 +340,12 @@ def serve(directory, port):
 
     class CollectorServer(HTTPServer):
         maintained = 0
+
+        def server_bind(self):
+            # HTTPServer resolves the host before listening. On macOS that can block
+            # even on 127.0.0.1. This receiver only needs its numeric loopback address.
+            TCPServer.server_bind(self)
+            self.server_name, self.server_port = self.server_address[:2]
 
         def service_actions(self):
             # serve_forever calls this between requests (about every 0.5 s); hourly is enough.

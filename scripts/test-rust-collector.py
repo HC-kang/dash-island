@@ -187,9 +187,9 @@ def test(home):
         assert health(directory, None, 'python', 0, timeout=30)
         submit(1)
         first = read_status()
-        assert first['version'] == 4
+        assert first['version'] == runtime.version(original)
         runtime.switch(home, 'rust', native, reboot, health)
-        assert read_status()['version'] == 4
+        assert read_status()['version'] == first['version']
         assert child.poll() is None and read_status()['lastBatchAt'] == first['lastBatchAt']
         assert not (directory / '.native-starting').exists()
         submit(None)
