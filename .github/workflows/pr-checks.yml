@@ -14,24 +14,23 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      # build.sh deletes build/, which holds the test binary: run these in order.
+        with:
+          persist-credentials: false
       - name: Swift tests
         run: scripts/run-tests.sh
-      - name: Collector tests
-        run: python3 scripts/test-usage-collector.py
+      - name: Collector and isolated Orca tests
+        run: |
+          python3 -B scripts/test-usage-collector.py
+          python3 -B scripts/test-orca-brief.py
+          node scripts/check-orca-guard.mjs
       - name: Build
-        run: ./build.sh
+        run: ./build.sh --release
       - name: Exercise the native collector and Python fallback in temporary homes
         run: python3 -B scripts/test-rust-collector.py
-      - name: Launch smoke (isolated empty home, 3 s)
-        run: |
-          home="$(mktemp -d)"
-          CFFIXED_USER_HOME="$home" build/DashIsland.app/Contents/MacOS/DashIsland &
-          pid=$!
-          sleep 3
-          kill -0 "$pid"  # still running
-          kill "$pid"
-          grep -q '\[app\] launch' "$home/Library/Application Support/DashIsland/logs/dashisland.log"
+      - name: Verify DMG and ZIP signatures and launch the installed app in an empty home
+        run: scripts/package.sh
+      - name: Check dashboard navigation in an empty home
+        run: bash scripts/check-dashboard-navigation.sh
       - name: Check preview policy, response ordering and native views
         run: bash scripts/check-preview.sh
       - name: Build isolated preview and verify bundle integrity

@@ -1,14 +1,25 @@
 # Changelog
 
-All notable user-facing changes. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions follow `VERSION`; a `vX.Y.Z` tag publishes a release zip with a SHA-256 checksum.
+버전은 [VERSION](VERSION)에 기록한다. `vX.Y.Z` 태그를 올리면 GitHub Actions가 DMG, ZIP, SHA256SUMS를 게시한다.
 
 ## [Unreleased]
 
-### Added
-- Detail panel: the 7-day chart shows every own window of the account in one Grafana-style chart (Claude: session and weekly), with a color per series, a legend with current values, and a crosshair tooltip that lists every series.
+## [0.2.0] - 2026-12-18
 
-### Fixed
-- Mission Control hides the island, so it no longer covers the desktop list at the top of the screen.
+노치에서 여러 계정의 한도를 보고 대시보드에서 작업 시간을 고르면 남은 한도를 비교할 수 있다. 이번 버전부터 DMG와 ZIP으로 같은 앱을 배포한다.
+
+### 대시보드
+
+- 펼친 노치에서 격자 아이콘을 누르면 대시보드가 열린다. 아이콘을 우클릭하면 그룹을 바꿀 수 있다.
+- 계정 상세의 7일 그래프에서 한도별 추이와 시점별 사용률을 함께 볼 수 있다.
+- 「작업 배치」에서 20분, 90분, 180분 중 하나를 고르면 최근 사용 속도와 과거 최대 사용량을 따로 비교할 수 있다. 앱은 계정을 자동으로 바꾸지 않는다.
+- 「그룹 사용량」에서 시간대를 선택하면 계정별, 모델별 사용량과 연결된 Orca 프로젝트를 볼 수 있다. CSV에는 API 요금 기준 환산액이 들어간다. 실제 청구액과 다를 수 있다.
+
+### 알림과 수집기
+
+- 사용 중인 Claude, Codex 계정에서 사용률이 계속 오르면 예상 소진 시각보다 최대 45분 일찍 경고할 수 있다. 소진까지 20분 이내로 남으면 대체 계정을 점검한다.
+- 로컬 호출 수집기에 Rust 실행 파일을 포함했다. 실행에 실패하면 Python 수집기를 사용할 수 있다. 이미 추적을 연결했다면 앱이 이전 수집기를 갱신한다. 처음 연결할 때는 사용자가 「추적 연결」을 눌러야 한다.
+- Mission Control을 열면 노치가 가상 데스크톱 목록을 가리지 않도록 앱이 노치를 숨긴다.
 
 ## [0.1.0] - 2026-09-28
 

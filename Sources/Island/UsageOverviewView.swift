@@ -849,4 +849,3 @@ private struct AccountOverview: View {
         return date.formatted(.dateTime.month(.abbreviated).day().locale(.ui)) + " " + time
     }
 }
-

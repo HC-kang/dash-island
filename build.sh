@@ -16,9 +16,17 @@ if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 fi
 
 BUILD_DIR="./build"
+DEPLOYMENT_TARGET="13.0"
 SWIFT_FLAGS="-O"
 EXTRA=()
-if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
+if [[ "${1:-}" == "--release" ]]; then
+  # Keep a locally running build/DashIsland.app intact while packaging.
+  BUILD_DIR="./build-release"
+  if [[ "${DASHISLAND_PYTHON_ONLY:-0}" == 1 ]]; then
+    echo "Release builds require the native collector." >&2
+    exit 1
+  fi
+elif [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
   BUILD_DIR="./experiments/resident/out/${1#--}"
   if ps -x -o comm= | grep -F "$PWD/${BUILD_DIR#./}/DashIsland.app/Contents/" >/dev/null; then
     echo "Stop the staged build before rebuilding it." >&2
@@ -69,20 +77,19 @@ for lproj in Sources/Resources/*.lproj; do
 done
 # App icon (regenerate with: swift scripts/make-icon.swift).
 cp Sources/Resources/AppIcon.icns "$RES_DIR/"
+cp LICENSE "$RES_DIR/"
 cp THIRD_PARTY_NOTICES.md "$RES_DIR/"
 if [[ "$APP_NAME" == DashIsland ]]; then
   cp scripts/usage-collector.py scripts/connect-usage.py scripts/account-cli.py scripts/collector-runtime.py "$RES_DIR/"
   if [[ "${DASHISLAND_PYTHON_ONLY:-0}" != 1 ]]; then
     mkdir -p "$CONTENTS/Helpers"
-    cargo build --locked --release --manifest-path collector/Cargo.toml --target-dir collector/target
+    MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" cargo build --locked --release --manifest-path collector/Cargo.toml --target-dir collector/target
     cp collector/target/release/dash-island-collector "$CONTENTS/Helpers/"
     codesign --force --sign - --timestamp=none "$CONTENTS/Helpers/dash-island-collector"
   fi
 fi
 
 SWIFT_SOURCES=$(find Sources -name '*.swift' | sort)
-
-DEPLOYMENT_TARGET="13.0"
 
 if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
   MACOSX_DEPLOYMENT_TARGET=13.0 "${SESSION_RUSTC:-${RUSTC:-rustc}}" --edition 2021 --crate-type staticlib -O -C panic=abort \
