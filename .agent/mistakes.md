@@ -257,3 +257,4 @@ Fixes:
 ## 2026-12-18. 배포 빌드의 Swift 타입 검사
 
 - GitHub Actions의 macos-15 기본 환경에서 DashboardActivity.exampleEvents의 map 식을 타입 검사하지 못했다. 로컬 Swift 6.4.4에서는 통과했다. 각 항목의 토큰과 금액을 분리해 계산한다. 네 기간의 532개 입력에서 수정 전후 예시 이벤트 16,685개가 일치했다.
+- macos-26의 Swift 6.3.3도 DashboardActivity.read의 중첩 클로저에서 event의 타입을 추론하지 못했다. 계정별 이벤트를 읽는 부분은 매개변수의 타입을 명시한 지역 함수로 분리했다. 로컬과 GitHub의 macOS 버전이 같아도 Swift 버전은 다를 수 있다.

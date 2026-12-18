@@ -124,13 +124,10 @@ extension DashboardActivity {
             let directory = root.appendingPathComponent("tracking")
             var owners = [String: (key: String, since: Date)]()
             var missing = Set<String>()
-            let notice = AccountUsageReader.scanWithOwnerCheck(provider: provider, directory: directory,
-                                                 start: since, now: now, includeID: includeSessions,
-                                                 includeSessions: includeSessions,
-                                                 newestFirst: provider == "claude" && includeSessions && !recentOnly) { identity, event, digest, uniqueOwner in
+            func visit(_ identity: String, _ event: LocalUsageEvent, _ digest: Data?, _ uniqueOwner: () -> Bool) {
                 guard !missing.contains(identity) else { return }
                 if owners[identity] == nil {
-                    let matches = members.filter { match($0.account, identity) == $0.digest }
+                    let matches = members.filter { Self.match($0.account, identity) == $0.digest }
                     guard let first = matches.first else { missing.insert(identity); return }
                     owners[identity] = (first.key, start(first.account))
                     for duplicate in matches.dropFirst() {
@@ -140,20 +137,25 @@ extension DashboardActivity {
                 guard let owner = owners[identity], event.date >= owner.since else { return }
                 guard let item = result[owner.key]?.record(event, catalog: catalog, now: now, range: range),
                       let index, interval == nil || item.index == interval else { return }
-                var match = index.match(provider, event: event.id, digest: digest, allowLogs: !recentOnly,
-                                        legacyRange: min(reviewStart, event.date)...event.date)
-                if match.origin == .request, match.ref != nil, !uniqueOwner() {
-                    match = (nil, .conflict)
+                let legacyRange = min(reviewStart, event.date)...event.date
+                var sessionMatch = index.match(provider, event: event.id, digest: digest,
+                                               allowLogs: !recentOnly, legacyRange: legacyRange)
+                if sessionMatch.origin == .request, sessionMatch.ref != nil, !uniqueOwner() {
+                    sessionMatch = (nil, .conflict)
                 }
                 if recentOnly {
-                    sessions?.recordRecent(match.ref, member: owner.key, event: event, cost: item.cost, now: now)
+                    sessions?.recordRecent(sessionMatch.ref, member: owner.key, event: event, cost: item.cost, now: now)
                 } else {
                     let start = max(reviewStart, owner.since)
-                    sessions?.record(match.ref, member: owner.key, event: event, cost: item.cost, index: item.index,
+                    sessions?.record(sessionMatch.ref, member: owner.key, event: event, cost: item.cost, index: item.index,
                                      review: start < reviewEnd ? DateInterval(start: start, end: reviewEnd) : nil,
-                                     tracking: (provider, match.origin, reviewEnd))
+                                     tracking: (provider, sessionMatch.origin, reviewEnd))
                 }
             }
+            let notice = AccountUsageReader.scanWithOwnerCheck(
+                provider: provider, directory: directory, start: since, now: now,
+                includeID: includeSessions, includeSessions: includeSessions,
+                newestFirst: provider == "claude" && includeSessions && !recentOnly, visit: visit)
             if let notice {
                 for member in members { result[member.key]?.notice = notice }
             }
