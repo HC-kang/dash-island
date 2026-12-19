@@ -5,7 +5,7 @@ import SwiftUI
 
 @MainActor
 final class IslandWindowController {
-    let window: NSWindow
+    let window: BorderlessFloatingWindow
     let model: IslandModel
     #if ISLAND_COMPACT
     private let compactHost: CompactIslandHost
@@ -31,6 +31,7 @@ final class IslandWindowController {
     private var workspaceFocusObserver: NSObjectProtocol?
     /// While true, the full window receives mouse events so drags aren't killed.
     private var dragActive = false
+    private var groupScroll = IslandGroupScroll()
     private var pointerInside = false
     /// Follow-cursor hysteresis: candidate screen + pending switch task.
     private var followCandidateStableID: String?
@@ -89,6 +90,7 @@ final class IslandWindowController {
         window.contentView = host
         window.contentView?.wantsLayer = true
         window.contentView?.layer?.masksToBounds = false
+        window.onScrollWheel = { [weak self] event in self?.handleScrollWheel(event) ?? false }
 
         // Window frame follows notch/canvas only — never compact↔expanded `size`.
         // (Resizing NSWindow on hover is what made the notch walk sideways.)
@@ -513,6 +515,33 @@ final class IslandWindowController {
     private func handleMouseMoved() {
         updateMouseEventPassthrough()
         noteMouseMovedForFollowCursor()
+    }
+
+    private func handleScrollWheel(_ event: NSEvent) -> Bool {
+        // Exclude the transparent drag canvas and the hover strip below the gauges.
+        let width = model.hitSize.width
+        let body = NSRect(x: (window.frame.width - width) / 2, y: window.frame.height - model.blackHeight,
+                          width: width, height: model.blackHeight)
+        let dashboard = DashboardStore.shared
+        let enabled = !window.ignoresMouseEvents && window.alphaValue > 0.05 && !isFollowTransitioning
+            && !model.windowHidden && !dragActive && NSEvent.pressedMouseButtons == 0
+            && !dashboard.readError && dashboard.book.folders.count >= 2 && !dashboard.book.profiles.isEmpty
+            && event.modifierFlags.intersection([.shift, .command, .control, .option]).isEmpty
+            && IslandGeometry.pointer(event.locationInWindow, isOn: body)
+        let result = groupScroll.handle(x: event.scrollingDeltaX, y: event.scrollingDeltaY,
+            precise: event.hasPreciseScrollingDeltas, phase: event.phase, momentum: event.momentumPhase,
+            time: event.timestamp, enabled: enabled)
+        switch result {
+        case .forward: return false
+        case .consume: return true
+        case .move(let direction):
+            if let id = dashboard.book.islandGroup(
+                from: dashboard.focus, direction: direction, widgets: UsageOrchestrator.shared.widgets
+            ) {
+                dashboard.focus = id
+            }
+            return true
+        }
     }
 
     private func updateMouseEventPassthrough() {

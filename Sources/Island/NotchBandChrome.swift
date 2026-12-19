@@ -39,7 +39,7 @@ struct NotchBandChrome: View {
         .buttonStyle(BandButtonStyle())
         .accessibilityLabel("Dashboard")
         .accessibilityValue(Text(name))
-        .help("Dashboard. Right-click to switch groups.")
+        .help("Open dashboard. Scroll up or down on the island to switch groups. Right-click for all groups.")
         .contextMenu {
             if !dashboard.book.folders.isEmpty {
                 groupChoice(nil)

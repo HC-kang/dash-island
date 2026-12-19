@@ -134,3 +134,9 @@ Entry point. Read this first, then open the topic file you need.
 
 - 기본 앱이 build/에서 실행 중일 수 있다. 배포판은 ./build.sh --release로 build-release/에 만든다. scripts/package.sh는 같은 커밋의 DMG와 ZIP을 검증한다. 배포 후에는 릴리즈에 게시한 CDHash로 scripts/verify-release.sh를 실행한다. Rust는 strip 후에도 Cargo 레지스트리 절대 경로를 남겨서 배포 빌드에서 경로를 치환한다.
 - v0.2.0에서 설치와 사용 안내를 분리했다. README에는 scripts/check-preview.sh의 가상 계정 이미지만 쓴다. 이전 사용자 시험과 실제 경고 후속 검증은 별도 과제로 남는다.
+
+## 아일랜드 그룹 전환 (2026-12-19)
+
+- 사용자는 아일랜드에서 개인과 회사를 바로 전환하되 좌우로 계정을 넘길 때 그룹이 바뀌지 않기를 원한다. 그룹 선택에는 대시보드와 같은 focus를 쓴다. 전체 그룹은 우클릭 메뉴에서 선택한다.
+- scripts/NavigationCheck.swift에서 가로 스크롤을 검사할 때는 종료 신호를 보내기 전에 화면 갱신을 기다린다. 한 번에 모든 이벤트를 보내면 AppKit이 이동량을 반영하기 전에 동작이 끝났다. 그룹을 바꾸면 가로 위치를 초기화해서 첫 계정이 잘리지 않게 한다.
+- scripts/check-widget-render.sh에서 계정 순서를 바꾼 뒤 0.35초에 비교하면 이전 버전도 색상 차이로 실패했다. 사용량 애니메이션이 0.6초 걸리므로 0.8초 뒤에 비교한다. 키보드 포커스는 가져오지 않는다.

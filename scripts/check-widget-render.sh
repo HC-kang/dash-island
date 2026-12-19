@@ -57,15 +57,17 @@ struct Probe: View {
     @MainActor static func main() {
         setbuf(stdout, nil)
         _ = NSApplication.shared
-        NSApp.setActivationPolicy(.accessory)
+        NSApp.setActivationPolicy(.prohibited)
         let samples = Samples()
         let host = NSHostingView(rootView: Probe(samples: samples))
         let window = BorderlessFloatingWindow(contentRect: NSRect(x: 40, y: 200, width: 324, height: 240),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        // Keep synthetic drags in this process, without taking keyboard focus.
+        window.alphaValue = 0.01
+        window.ignoresMouseEvents = true
+        window.orderFrontRegardless()
         func settle(_ seconds: Double) {
             let end = Date().addingTimeInterval(seconds)
             while Date() < end {
@@ -80,7 +82,7 @@ struct Probe: View {
         settle(0.025)
         // Reorder and receive fresh usage during the initial 80ms reveal delay.
         samples.widgets = samples.expected
-        settle(0.35)
+        settle(0.8) // Compare after AccountWidget's 0.6s usage animation.
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("No bitmap") }
         host.cacheDisplay(in: host.bounds, to: bitmap)
         let scale = Double(bitmap.pixelsWide) / 324

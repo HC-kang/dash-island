@@ -9,6 +9,7 @@ struct TestMain {
         failures += BurnMotionSuite.run()
         failures += MotionPolicySuite.run()
         failures += IslandClusterLayoutSuite.run()
+        failures += IslandGroupScrollSuite.run()
         failures += IslandGeometrySuite.run()
         failures += IslandGlanceSuite.run()
         failures += AlertEngineSuite.run()

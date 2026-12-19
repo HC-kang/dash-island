@@ -10,6 +10,14 @@ The rings show quota per window. The needle compares recent usage with an even p
 
 **A spent reset cannot be undone.** Claude and Codex show available resets in hover cards and account details. Choosing **Use** and confirming spends one reset. After an ambiguous timeout the app can reuse its request ID for a retry during the same run. Quitting loses that ID. Check the remaining count before retrying.
 
+## Switch groups on the island
+
+Assign accounts to at least two groups. With the default groups, scroll up on the island for Personal or down for Work. With a mouse wheel, turn it three consecutive clicks in the same direction.
+
+If you add more groups, each gesture moves one step in the saved order and skips empty groups. Right-click the grid icon and choose **All groups** to see every account.
+
+Scroll horizontally to see more accounts in the current group. Changing the displayed group leaves your sign-ins and terminal sessions unchanged.
+
 ## Login
 
 Use browser OAuth (`claude auth login --claudeai`) for Claude. The usage endpoint requires `user:profile`. A model-only token from `claude setup-token` lacks that scope. When macOS stores the login in the Keychain, the app copies credentials from the scoped item into the account’s own folder and reads that file on subsequent polls.

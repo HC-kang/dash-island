@@ -196,6 +196,98 @@ enum NavigationCheck {
         precondition(window.contentViewController === controller && board.windowShouldClose(window))
         window.close()
         precondition(nav.settings == nil && window.contentViewController == nil)
+        try islandScroll()
         print("PASS: notch dashboard and settings, excluded account detail, one window, six pages, protected draft, detail click, exact account, missing account, close")
+    }
+
+    /// Exercise the real island in the disposable home, without posting system events.
+    static func islandScroll() throws {
+        precondition(!FileManager.default.fileExists(atPath: AccountsPersistence.live.fileURL.path))
+        let now = Date()
+        let accounts = (0..<10).map { i in
+            Account(id: UUID(), vendorID: "codex", label: "Sample \(i)", credentialRef: UUID().uuidString,
+                    sortIndex: i, createdAt: now)
+        }
+        let report = StatusExport(generatedAt: now, accounts: accounts.map {
+            .init(id: $0.id.short, label: $0.label, vendor: $0.vendorID, health: "ok", windows: [],
+                  lastSuccessAt: nil, stale: false)
+        })
+        let groups = DashboardStore.shared
+        let personal = groups.book.folders[0].id, work = groups.book.folders[1].id
+        var book = groups.book
+        for (index, row) in report.accounts.enumerated() {
+            book.profiles[row.dashboardID] = .init(folder: index < 6 ? personal : work)
+        }
+        try groups.save(book, replacing: groups.book)
+        groups.focus = nil
+        try AccountsPersistence.live.save(accounts)
+        try UsageOrchestrator.shared.restoreForComparison(report)
+
+        let island = IslandWindowController()
+        let window = island.window
+        window.alphaValue = 0.01
+        window.orderFrontRegardless()
+        defer { window.orderOut(nil) }
+        island.model.setState(.expanded)
+        settle()
+        func scroll(_ phase: CGScrollPhase?, _ x: Int32, _ y: Int32, outside: Bool = false, shift: Bool = false) {
+            let raw = CGEvent(scrollWheelEvent2Source: nil, units: phase == nil ? .line : .pixel, wheelCount: 2,
+                              wheel1: y, wheel2: x, wheel3: 0)!
+            if let phase { raw.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue)) }
+            let depth = outside ? island.model.blackHeight + 10 : island.model.blackHeight / 2
+            raw.location = CGPoint(x: window.frame.width / 2,
+                                   y: NSScreen.screens[0].frame.height - window.frame.height + depth)
+            raw.flags = shift ? [.maskShift] : []
+            let event = NSEvent(cgEvent: raw)!
+            window.alphaValue = 0.1
+            window.ignoresMouseEvents = false
+            window.sendEvent(event)
+            window.ignoresMouseEvents = true
+            window.alphaValue = 0.01
+        }
+        func scroller(_ view: NSView) -> NSScrollView? {
+            if let scroll = view as? NSScrollView { return scroll }
+            return view.subviews.lazy.compactMap(scroller).first
+        }
+        precondition(island.model.expandedItemCount == 10)
+        scroll(.began, 0, 120, outside: true)
+        scroll(.changed, 0, 100)
+        scroll(.ended, 0, 0)
+        scroll(.began, 0, -100, shift: true)
+        scroll(.ended, 0, 0)
+        precondition(groups.focus == nil)
+        guard let row = scroller(window.contentView!) else { fatalError("Missing horizontal scroll view") }
+        let before = row.contentView.bounds.minX
+        scroll(.began, -20, 2)
+        scroll(.changed, -65, 5)
+        // AppKit applies the accumulated movement on the next display frame.
+        settle()
+        scroll(.changed, 0, -120)
+        scroll(.ended, 0, 0)
+        settle()
+        precondition(row.contentView.bounds.minX > before && groups.focus == nil, "Horizontal scroll must move accounts only")
+        scroll(.began, 1, 40)
+        scroll(.changed, 1, 32)
+        scroll(.changed, 0, -140)
+        scroll(.ended, 0, 0)
+        settle()
+        precondition(groups.focus == personal && island.model.expandedItemCount == 6)
+        precondition(scroller(window.contentView!)?.contentView.bounds.minX == 0, "Show the first account after changing groups")
+        scroll(.began, 0, -80)
+        scroll(.ended, 0, 0)
+        settle()
+        precondition(groups.focus == work && island.model.expandedItemCount == 4)
+        scroll(nil, 0, 4)
+        scroll(nil, 0, 1)
+        precondition(groups.focus == work)
+        scroll(nil, 0, 1)
+        precondition(groups.focus == personal)
+        island.model.setState(.compact)
+        settle()
+        scroll(.began, 0, -72)
+        scroll(.ended, 0, 0)
+        precondition(groups.focus == work)
+        precondition(groups.book == book && AccountStore.shared.accounts.map(\.id) == accounts.map(\.id))
+        print("PASS: account scroll, expanded and compact group changes, wheel ticks, bounds and Shift")
     }
 }

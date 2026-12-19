@@ -151,7 +151,7 @@ final class CompactIslandHost: NSView {
         let store = DashboardStore.shared
         let demo = DemoWidgets.isForced && AccountStore.shared.accounts.isEmpty
         let widgets = demo ? DemoWidgets.make() : usage.widgets.filter { w in
-            store.focus == nil || store.book.profiles[w.vendorID + "/" + w.id.short]?.folder == store.focus
+            store.focus == nil || store.book.folderID(for: w) == store.focus
         }
         if widgets.count != model.expandedItemCount { model.setExpandedItemCount(widgets.count) }
         glance = IslandGlance.make(accounts: widgets.map(\.glanceAccount), now: Date(),

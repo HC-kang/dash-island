@@ -342,6 +342,8 @@ struct IslandRootView: View {
                     }
                 }
             )
+            // A new group starts at its first account, even if both rows scroll.
+            .id(dashboard.focus)
             .padding(.leading, 14)
             .padding(.trailing, showAdd ? 4 : 14)
             .padding(.top, 2)
@@ -494,9 +496,7 @@ struct IslandRootView: View {
     private var widgets: [WidgetViewModel] {
         if useDemoWidgets { return DemoWidgets.make() }
         guard let id = dashboard.focus else { return orchestrator.widgets }
-        return orchestrator.widgets.filter {
-            dashboard.book.profiles[$0.vendorID + "/" + $0.id.short]?.folder == id
-        }
+        return orchestrator.widgets.filter { dashboard.book.folderID(for: $0) == id }
     }
 
     private var showEmptyAdd: Bool {

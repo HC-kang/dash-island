@@ -23,7 +23,8 @@ Dash Island uses an ad hoc signature. It has no Apple Developer ID signature or 
 
 1. Hover over the top center of the screen, including on displays without a notch.
 2. Choose **Try example** to explore without signing in. For live readings, choose **Add an account** and sign in with the CLI for your service.
-3. Select an account for details. Click the grid icon to open the dashboard or right-click it to switch groups.
+3. Select an account for details. Click the grid icon to open the dashboard.
+4. With accounts in both default groups, scroll up on the island for Personal or down for Work. To see every account, right-click the grid icon and select **All groups**.
 
 | Service | CLI |
 | --- | --- |
