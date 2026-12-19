@@ -3,7 +3,7 @@
 Mac 화면 상단에서 Claude, Codex, Grok, Antigravity의 계정별 사용량과 한도 초기화 시각을 확인한다. 작업 시간을 고르면 대시보드에서 어느 계정에 여유가 있는지 비교할 수 있다.
 
 <a id="english"></a>
-[DMG 받기](https://github.com/HC-kang/dash-island/releases/download/v0.2.0/DashIsland-0.2.0.dmg) | [최신 릴리즈](https://github.com/HC-kang/dash-island/releases/latest) | [사용 안내](docs/guide.md) | [English](README.en.md)
+[DMG 받기](https://github.com/HC-kang/dash-island/releases/download/v0.2.1/DashIsland-0.2.1.dmg) | [최신 릴리즈](https://github.com/HC-kang/dash-island/releases/latest) | [사용 안내](docs/guide.md) | [English](README.en.md)
 
 ![노치에 표시된 가상 계정 다섯 개의 사용률과 초기화 시각](docs/images/notch-ko.png)
 
