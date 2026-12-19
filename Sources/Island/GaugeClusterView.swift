@@ -11,6 +11,7 @@ struct GaugeClusterView: View {
     var showAdd: Bool = false
     var allowsEditing: Bool = true
     var showsHoverTips: Bool = true
+    var hoverTipGap: CGFloat = AccountWidget.tipGap
     var panelBlackHeight: CGFloat = 160
 
     /// Grows island black body when the add rail is revealed.
@@ -391,7 +392,7 @@ struct GaugeClusterView: View {
             let tipTop = CGFloat(
                 IslandClusterLayout.hangTipTopY(
                     cellHeight: Double(Self.cellH),
-                    tipGap: Double(AccountWidget.tipGap)
+                    tipGap: Double(hoverTipGap)
                 )
             )
             Group {

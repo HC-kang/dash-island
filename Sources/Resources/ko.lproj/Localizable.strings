@@ -374,6 +374,8 @@
 "Group" = "그룹";
 "Groups" = "그룹";
 "All groups" = "전체 그룹";
+"Scroll up for %@" = "위로 스크롤하면 %@ 그룹으로 이동합니다.";
+"Scroll down for %@" = "아래로 스크롤하면 %@ 그룹으로 이동합니다.";
 "Unassigned" = "미분류";
 "Add group" = "그룹 추가";
 "Group name" = "그룹 이름";

@@ -67,6 +67,16 @@ enum IslandGeometrySuite {
             try assertEqual(G.expandedWidth(notchWidth: notch, itemCount: 5, grouped: true),
                             G.expandedWidth(notchWidth: notch, itemCount: 5))
         }
+        f += check("both group hint slots fit inside the black body and keep the same hover pad") {
+            let height = G.contentHeight(groupHints: true)
+            try assertEqual(height, G.accountHeight + 2 * G.groupHintHeight)
+            try assertEqual(G.contentHeight(groupHints: false), G.expandedContentHeight)
+            let hit = G.hitSize(expanded: true, compactHidden: false, compact: .zero,
+                                bodyWidth: 420, notchHeight: 32, groupHints: true)
+            try assertEqual(hit.height, 32 + height + G.expandedHitPad)
+            let body = G.expandedSize(bodyWidth: 420, notchHeight: 32, groupHints: true)
+            try assertEqual(body.height, 32 + height + G.dragBleed)
+        }
         f += check("canvas holds every expanded footprint, and is exactly the widest one") {
             let canvas = G.canvasSize(notchWidth: 185, notchHeight: 32)
             for n in 0...20 {
@@ -80,7 +90,7 @@ enum IslandGeometrySuite {
                 }
             }
             let widest = G.expandedWidth(notchWidth: 185, itemCount: G.maxVisibleSlots, canAdd: true, addRailOpen: true)
-            try assertEqual(canvas, G.expandedSize(bodyWidth: widest, notchHeight: 32))
+            try assertEqual(canvas, G.expandedSize(bodyWidth: widest, notchHeight: 32, groupHints: true))
         }
         f += check("full screen: a window covering the whole display, in CG coordinates") {
             let primary = CGRect(x: 0, y: 0, width: 1920, height: 1080)

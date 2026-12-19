@@ -21,6 +21,13 @@ enum IslandGeometry {
     static let addRailWidth: CGFloat = 36
     /// Fits the gauge cell (gauge + title + caption slot) under the notch band.
     static let expandedContentHeight: CGFloat = 136
+    static let groupHintHeight: CGFloat = 18
+    static let accountHeight = cellSize + 20
+    /// Reserve both edges while groups are available. Switching from the
+    /// first to the last group must not move the accounts or the hover area.
+    static func contentHeight(groupHints: Bool) -> CGFloat {
+        groupHints ? accountHeight + 2 * groupHintHeight : expandedContentHeight
+    }
     /// A selected group needs room beside the notch for the two buttons,
     /// a 45pt name, spacing and the status dot, even with a single account.
     static let groupWingWidth: CGFloat = 120
@@ -80,10 +87,10 @@ enum IslandGeometry {
     }
 
     /// Drawn expanded footprint: black body plus bleed on both sides and below.
-    static func expandedSize(bodyWidth: CGFloat, notchHeight: CGFloat) -> CGSize {
+    static func expandedSize(bodyWidth: CGFloat, notchHeight: CGFloat, groupHints: Bool = false) -> CGSize {
         CGSize(
             width: bodyWidth + dragBleed * 2,
-            height: notchHeight + expandedContentHeight + dragBleed
+            height: notchHeight + contentHeight(groupHints: groupHints) + dragBleed
         )
     }
 
@@ -96,7 +103,7 @@ enum IslandGeometry {
             addRailOpen: true,
             grouped: true
         )
-        return expandedSize(bodyWidth: widest, notchHeight: notchHeight)
+        return expandedSize(bodyWidth: widest, notchHeight: notchHeight, groupHints: true)
     }
 
     /// Detail panel scroll cue: content still continues below the visible area.
@@ -122,12 +129,13 @@ enum IslandGeometry {
         compactHidden: Bool,
         compact: CGSize,
         bodyWidth: CGFloat,
-        notchHeight: CGFloat
+        notchHeight: CGFloat,
+        groupHints: Bool = false
     ) -> CGSize {
         guard expanded else { return compactHidden ? .zero : compact }
         return CGSize(
             width: bodyWidth,
-            height: notchHeight + expandedContentHeight + expandedHitPad
+            height: notchHeight + contentHeight(groupHints: groupHints) + expandedHitPad
         )
     }
 

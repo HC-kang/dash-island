@@ -277,6 +277,10 @@ enum NavigationCheck {
             precondition(island.model.groupSlide == nil, "Outgoing row was not removed")
         }
         precondition(island.model.expandedItemCount == 10)
+        let canvas = window.frame
+        let heightWithHints = island.model.blackHeight
+        precondition(island.model.showsGroupHints)
+        precondition(heightWithHints == island.model.notch.height + AccountWidget.cellHeight + 2 * IslandGeometry.groupHintHeight)
         scroll(.began, 0, 120, outside: true)
         scroll(.changed, 0, 100)
         scroll(.ended, 0, 0)
@@ -315,6 +319,7 @@ enum NavigationCheck {
         scroll(.ended, 0, 0)
         finishSlide()
         precondition(groups.focus == work && island.model.expandedItemCount == 4)
+        precondition(island.model.blackHeight == heightWithHints && window.frame == canvas)
         scroll(nil, 0, 4)
         scroll(nil, 0, 1)
         precondition(groups.focus == work)
@@ -336,7 +341,23 @@ enum NavigationCheck {
         settle()
         precondition(island.model.expandedItemCount == 6)
         precondition(groups.book == book && AccountStore.shared.accounts.map(\.id) == accounts.map(\.id))
+        // Removing only the other group's accounts leaves the current row
+        // unchanged. The hints and the hover area must still update.
+        var single = book
+        single.profiles = single.profiles.filter { $0.value.folder == personal }
+        try groups.save(single, replacing: book)
+        settle()
+        precondition(!island.model.showsGroupHints && island.model.expandedItemCount == 6)
+        precondition(island.model.blackHeight == island.model.notch.height + IslandGeometry.expandedContentHeight)
+        precondition(island.model.hitSize.height == island.model.blackHeight + IslandGeometry.expandedHitPad)
+        scroll(.began, 0, -80)
+        scroll(.ended, 0, 0)
+        precondition(groups.focus == personal)
+        try groups.save(book, replacing: single)
+        settle()
+        precondition(island.model.showsGroupHints && island.model.blackHeight == heightWithHints && window.frame == canvas)
         print("PASS: account scroll, expanded and compact group changes, wheel ticks, bounds and Shift")
         print("PASS: vertical slides, reversal, compact feedback, hover reveal and low power")
+        print("PASS: group hints follow account assignments without shifting the window")
     }
 }

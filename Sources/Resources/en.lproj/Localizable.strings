@@ -112,6 +112,8 @@
 "Group" = "Group";
 "Groups" = "Groups";
 "All groups" = "All groups";
+"Scroll up for %@" = "Scroll up for %@";
+"Scroll down for %@" = "Scroll down for %@";
 "Unassigned" = "Unassigned";
 "Add group" = "Add group";
 "Group name" = "Group name";

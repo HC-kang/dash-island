@@ -149,6 +149,7 @@ struct IslandRootView: View {
         .onChange(of: accountStore.accounts.count) { _ in syncExpandedItemCount() }
         .onChange(of: widgets.map(\.id)) { _ in syncExpandedItemCount() }
         .onChange(of: dashboard.focus) { _ in syncExpandedItemCount() }
+        .onChange(of: groupNeighbors(dashboard.focus).isEmpty) { _ in syncExpandedItemCount() }
         .task(id: showExpandedShell) {
             openingSweepFinished = false
             guard showExpandedShell else { return }
@@ -216,7 +217,13 @@ struct IslandRootView: View {
     }
 
     private func syncExpandedItemCount() {
-        model.setExpandedItemCount(showEmptyAdd ? 0 : widgets.count, grouped: dashboard.focus != nil)
+        model.setExpandedItemCount(showEmptyAdd ? 0 : widgets.count, grouped: dashboard.focus != nil,
+                                   groupHints: !groupNeighbors(dashboard.focus).isEmpty)
+    }
+
+    private func groupNeighbors(_ id: UUID?) -> IslandGroupNeighbors {
+        guard !useDemoWidgets, !dashboard.readError else { return .init() }
+        return dashboard.book.islandNeighbors(from: id, widgets: orchestrator.widgets)
     }
 
     // MARK: - Compact notch base (always on)
@@ -256,11 +263,11 @@ struct IslandRootView: View {
             expandOpen()
         }
         .accessibilityLabel("Dash Island")
-        .accessibilityHint("Hover or click to show usage")
+        .accessibilityHint(compactHint)
         .accessibilityValue(compactLabel)
     }
 
-    // MARK: - Expanded (slim: gauges only + notch-ear chrome)
+    // MARK: - Expanded
 
     /// Tight hover/hit rect — matches `model.hitSize` (black body, not canvas bleed).
     private var hoverWidth: CGFloat { model.hitSize.width }
@@ -332,6 +339,8 @@ struct IslandRootView: View {
 
     private var expandedContent: some View {
         let contentW = model.expandedContentWidth
+        let hints = groupNeighbors(dashboard.focus)
+        let rowHeight = model.showsGroupHints ? AccountWidget.cellHeight : IslandGeometry.expandedContentHeight
         return VStack(spacing: 0) {
             NotchBandChrome(
                 notchWidth: model.notch.width,
@@ -344,11 +353,13 @@ struct IslandRootView: View {
                 openPrefs()
             }
 
-            IslandGroupPages(focus: dashboard.focus, slide: slide, height: IslandGeometry.expandedContentHeight) {
+            if model.showsGroupHints { groupHint(.up, folder: hints.above) }
+            IslandGroupPages(focus: dashboard.focus, slide: slide, height: rowHeight) {
                 groupRow($0)
             }
             .frame(width: contentW)
-            .clipShape(GroupViewport(sliding: slide != nil, radius: expandedRadius))
+            .clipShape(GroupViewport(sliding: slide != nil, radius: model.showsGroupHints ? 0 : expandedRadius))
+            if model.showsGroupHints { groupHint(.down, folder: hints.below) }
         }
         // Tall enough for hang-below tips; black silhouette is only the top band.
         .frame(
@@ -362,6 +373,20 @@ struct IslandRootView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
+    private func groupHint(_ direction: IslandGroupScroll.Direction, folder: DashboardBook.Folder?) -> some View {
+        let target = slide == nil && !dragActive ? folder : nil
+        return ZStack {
+            if let target {
+                IslandGroupHint(direction: direction, folder: target, accent: dashboard.book.accent(target.id))
+                    .id(target.id)
+                    .transition(.opacity)
+            }
+        }
+        .frame(height: IslandGeometry.groupHintHeight)
+        .animation(motion.allowsMotion ? .easeOut(duration: 0.13) : nil, value: target?.id)
+        .allowsHitTesting(false)
+    }
+
     private func groupRow(_ id: UUID?) -> some View {
         let items = widgets(in: id)
         let add = id == nil && !useDemoWidgets && !showEmptyAdd && accountStore.accounts.count < IslandModel.maxItems
@@ -370,7 +395,9 @@ struct IslandRootView: View {
         let width = model.expandedWidth(for: items.count, grouped: id != nil)
         return GaugeClusterView(
             widgets: items, accountCount: accountStore.accounts.count, showEmptyAdd: showEmptyAdd,
-            showAdd: add, allowsEditing: id == nil, showsHoverTips: slide == nil, panelBlackHeight: model.blackHeight,
+            showAdd: add, allowsEditing: id == nil, showsHoverTips: slide == nil,
+            hoverTipGap: model.showsGroupHints ? IslandGeometry.groupHintHeight + 2 : AccountWidget.tipGap,
+            panelBlackHeight: model.blackHeight,
             onAddRailExpandedChange: { open in
                 guard dashboard.focus == id else { return }
                 withAnimation(Self.railSpring) { model.setAddRailOpen(open) }
@@ -378,8 +405,8 @@ struct IslandRootView: View {
         )
         .padding(.leading, 14)
         .padding(.trailing, add ? 4 : 14)
-        .padding(.top, 2)
-        .padding(.bottom, 12)
+        .padding(.top, model.showsGroupHints ? 0 : 2)
+        .padding(.bottom, model.showsGroupHints ? 0 : 12)
         .frame(width: width, alignment: .top)
         .animation(Self.railSpring, value: model.addRailOpen)
     }
@@ -418,6 +445,14 @@ struct IslandRootView: View {
         return glance.accessibility
     }
 
+    private var compactHint: String {
+        let hints = groupNeighbors(dashboard.focus)
+        var parts = [String(localized: "Hover or click to show usage")]
+        if let above = hints.above { parts.append(IslandGroupHint.description(.up, above.name)) }
+        if let below = hints.below { parts.append(IslandGroupHint.description(.down, below.name)) }
+        return parts.joined(separator: " ")
+    }
+
     /// A physical notch can hide both compact labels. Roll the group name
     /// just below it without changing the hover area or taking pointer input.
     private var compactGroupFeedback: some View {
@@ -425,12 +460,28 @@ struct IslandRootView: View {
         let fade = visible ? Animation.easeOut(duration: 0.08) : .easeOut(duration: 0.16).delay(0.4)
         return IslandGroupPages(focus: dashboard.focus, slide: slide, height: 22) { id in
             let name = dashboard.book.folders.first { $0.id == id }?.name ?? String(localized: "All groups")
-            Label(name, systemImage: dashboard.book.icon(id))
+            let hints = groupNeighbors(id)
+            HStack(spacing: 6) {
+                HStack(spacing: 4) {
+                    Image(systemName: dashboard.book.icon(id)).fixedSize()
+                    Text(verbatim: name)
+                }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(dashboard.book.accent(id))
-                .lineLimit(1)
+                if !hints.isEmpty {
+                    Color.white.opacity(0.23).frame(width: 1, height: 10)
+                }
+                if let above = hints.above {
+                    IslandGroupHint(direction: .up, folder: above, accent: dashboard.book.accent(above.id), compact: true)
+                }
+                if let below = hints.below {
+                    IslandGroupHint(direction: .down, folder: below, accent: dashboard.book.accent(below.id), compact: true)
+                }
+            }
+            .padding(.horizontal, 6)
+            .lineLimit(1)
         }
-        .frame(width: max(84, min(144, model.notch.width - 24)))
+        .frame(width: max(144, min(178, model.notch.width - 8)))
         .background(.black)
         .clipShape(IslandShape(bottomRadius: 11))
         .offset(y: model.notch.height - 1)

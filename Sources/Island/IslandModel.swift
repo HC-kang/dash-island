@@ -19,6 +19,7 @@ final class IslandModel: ObservableObject {
     @Published private(set) var size: CGSize
     @Published private(set) var expandedItemCount: Int = 0
     private var grouped = false
+    private(set) var showsGroupHints = false
     @Published private(set) var groupSlide: IslandGroupSlide?
     @Published private(set) var showingGroupName = false
     private var finishSlide: Task<Void, Never>?
@@ -46,7 +47,7 @@ final class IslandModel: ObservableObject {
     var blackHeight: CGFloat {
         switch state {
         case .compact: return notch.height
-        case .expanded: return notch.height + IslandGeometry.expandedContentHeight
+        case .expanded: return notch.height + IslandGeometry.contentHeight(groupHints: showsGroupHints)
         }
     }
 
@@ -80,7 +81,8 @@ final class IslandModel: ObservableObject {
             compactHidden: compactHidden,
             compact: Self.compactSize(for: notch),
             bodyWidth: expandedContentWidth,
-            notchHeight: notch.height
+            notchHeight: notch.height,
+            groupHints: showsGroupHints
         )
     }
 
@@ -126,10 +128,11 @@ final class IslandModel: ObservableObject {
         recomputeSize()
     }
 
-    func setExpandedItemCount(_ count: Int, grouped: Bool) {
+    func setExpandedItemCount(_ count: Int, grouped: Bool, groupHints: Bool) {
         let c = min(Self.maxItems, max(0, count))
-        guard c != expandedItemCount || self.grouped != grouped else { return }
+        guard c != expandedItemCount || self.grouped != grouped || showsGroupHints != groupHints else { return }
         self.grouped = grouped
+        showsGroupHints = groupHints
         expandedItemCount = c
         if c >= Self.maxItems { addRailOpen = false }
         recomputeSize()
@@ -158,7 +161,8 @@ final class IslandModel: ObservableObject {
         if state == .compact {
             size = Self.compactSize(for: notch)
         } else {
-            size = IslandGeometry.expandedSize(bodyWidth: expandedContentWidth, notchHeight: notch.height)
+            size = IslandGeometry.expandedSize(bodyWidth: expandedContentWidth, notchHeight: notch.height,
+                                               groupHints: showsGroupHints)
         }
     }
 

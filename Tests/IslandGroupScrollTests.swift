@@ -129,6 +129,31 @@ enum IslandGroupScrollSuite {
         func slide(_ from: UUID?, _ to: UUID?, _ motion: MotionPolicy.Conditions = .init()) -> IslandGroupSlide? {
             IslandGroupSlide(from: from, to: to, book: book, widgets: [b, a], motion: motion)
         }
+        failures += check("hints name only reachable destinations, with no wrap at either end") {
+            let first = book.folders[1], last = book.folders[2]
+            for (current, expected) in [(nil, IslandGroupNeighbors(above: first, below: last)),
+                                        (personal, .init(below: last)), (work, .init(above: first))] {
+                let hints = book.islandNeighbors(from: current, widgets: [b, a])
+                try assertEqual(hints, expected)
+                for direction in [IslandGroupScroll.Direction.up, .down] {
+                    try assertEqual(hints[direction]?.id, book.islandGroup(from: current, direction: direction, widgets: [b, a]))
+                }
+            }
+        }
+        failures += check("middle hints follow renamed groups and skip empty or hidden groups") {
+            var custom = book
+            let c = widget()
+            let third = DashboardBook.Folder(name: "Third")
+            custom.folders += [.init(name: "Empty"), third]
+            custom.folders[1].name = "Home"
+            custom.profiles["codex/" + c.id.short] = .init(folder: third.id)
+            let hints = custom.islandNeighbors(from: work, widgets: [c, a, b])
+            try assertEqual(hints.above?.name, "Home")
+            try assertEqual(hints.below, third)
+            try assertEqual(custom.islandNeighbors(from: work, widgets: [a, b]).below, nil)
+            try assertTrue(custom.islandNeighbors(from: work, widgets: [b]).isEmpty)
+            try assertTrue(custom.islandNeighbors(from: nil, widgets: []).isEmpty)
+        }
         failures += check("from all groups the first occupied page enters from above and the second from below") {
             try assertEqual(slide(nil, personal)?.entryOffset(height: 22), -22)
             try assertEqual(slide(nil, work)?.entryOffset(height: 22), 22)
@@ -136,7 +161,7 @@ enum IslandGroupScrollSuite {
             try assertEqual(slide(book.folders[0].id, personal)?.direction, .up)
         }
         failures += check("a row travels one viewport in the saved order, including after a reorder") {
-            let height = IslandGeometry.expandedContentHeight
+            let height = IslandGeometry.accountHeight
             try assertEqual(slide(personal, work)?.entryOffset(height: height), height)
             try assertEqual(slide(work, personal)?.entryOffset(height: height), -height)
             book.folders.swapAt(1, 2)

@@ -21,7 +21,7 @@ struct AccountWidget: View {
     /// Outer cell width (gauge sits inside with padding).
     static let cellSize: CGFloat = IslandModel.cellSize
     /// Fixed cell height — room for gauge + title + caption slot without vertical reflow.
-    static let cellHeight: CGFloat = IslandModel.cellSize + 20
+    static let cellHeight: CGFloat = IslandGeometry.accountHeight
     private static let gaugeSize: CGFloat = 80
     /// Always reserved so error captions never push the gauge/title up.
     private static let captionSlotHeight: CGFloat = 15

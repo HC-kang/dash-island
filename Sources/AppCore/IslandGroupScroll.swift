@@ -69,27 +69,42 @@ struct IslandGroupScroll {
     }
 }
 
+/// The two visible hints and the scroll handler share the same destinations.
+struct IslandGroupNeighbors: Equatable {
+    var above: DashboardBook.Folder?
+    var below: DashboardBook.Folder?
+
+    var isEmpty: Bool { above == nil && below == nil }
+    subscript(_ direction: IslandGroupScroll.Direction) -> DashboardBook.Folder? {
+        direction == .up ? above : below
+    }
+}
+
 extension DashboardBook {
     func folderID(for widget: WidgetViewModel) -> UUID? {
         profiles[widget.vendorID + "/" + widget.id.short]?.folder
     }
 
-    fileprivate func occupiedGroups(_ widgets: [WidgetViewModel]) -> [UUID] {
+    fileprivate func occupiedGroups(_ widgets: [WidgetViewModel]) -> [Folder] {
         let occupied = Set(widgets.compactMap { folderID(for: $0) })
-        return folders.map(\.id).filter(occupied.contains)
+        return folders.filter { occupied.contains($0.id) }
     }
 
     /// Follow the saved order, including renamed groups. "All groups" remains
     /// an explicit menu choice so scrolling cannot reveal unrelated accounts.
     func islandGroup(from focus: UUID?, direction: IslandGroupScroll.Direction,
                      widgets: [WidgetViewModel]) -> UUID? {
-        let ids = occupiedGroups(widgets)
-        guard ids.count >= 2 else { return nil }
-        guard let focus, let index = ids.firstIndex(of: focus) else {
-            return direction == .up ? ids[0] : ids[1]
+        islandNeighbors(from: focus, widgets: widgets)[direction]?.id
+    }
+
+    func islandNeighbors(from focus: UUID?, widgets: [WidgetViewModel]) -> IslandGroupNeighbors {
+        let groups = occupiedGroups(widgets)
+        guard groups.count >= 2 else { return .init() }
+        guard let index = groups.firstIndex(where: { $0.id == focus }) else {
+            return .init(above: groups[0], below: groups[1])
         }
-        let target = index + (direction == .up ? -1 : 1)
-        return ids.indices.contains(target) ? ids[target] : nil
+        return .init(above: index > 0 ? groups[index - 1] : nil,
+                     below: index + 1 < groups.count ? groups[index + 1] : nil)
     }
 }
 
@@ -105,7 +120,7 @@ struct IslandGroupSlide: Equatable {
         guard from != to, motion.allowsMotion else { return nil }
         self.from = from
         self.to = to
-        let order = book.occupiedGroups(widgets)
+        let order = book.occupiedGroups(widgets).map(\.id)
         if let from, let to, let old = order.firstIndex(of: from), let new = order.firstIndex(of: to) {
             direction = new < old ? .up : .down
         } else {

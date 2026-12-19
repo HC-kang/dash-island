@@ -4,6 +4,35 @@ extension IslandGroupSlide {
     static let animation = Animation.timingCurve(0.25, 0.1, 0.22, 1, duration: duration)
 }
 
+/// A destination, never a wrap-around indicator. Keep the current group
+/// visually distinct from the quieter names above and below the gauges.
+struct IslandGroupHint: View {
+    let direction: IslandGroupScroll.Direction
+    let folder: DashboardBook.Folder
+    let accent: Color
+    var compact = false
+
+    static func description(_ direction: IslandGroupScroll.Direction, _ name: String) -> String {
+        direction == .up ? String(localized: "Scroll up for \(name)") : String(localized: "Scroll down for \(name)")
+    }
+
+    var body: some View {
+        HStack(spacing: compact ? 3 : 4) {
+            Image(systemName: direction == .up ? "chevron.up" : "chevron.down")
+                .font(.system(size: compact ? 8 : 9, weight: .bold))
+                .foregroundStyle(accent)
+                .fixedSize()
+            Text(verbatim: folder.name)
+                .font(.system(size: compact ? 9 : 10, weight: .medium))
+                .foregroundStyle(.white.opacity(0.74))
+                .lineLimit(1)
+        }
+        .frame(maxWidth: compact ? nil : 178)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(Self.description(direction, folder.name))
+    }
+}
+
 /// Keep each row's own scroll position as it leaves. Both rows travel exactly
 /// one viewport, so the outgoing labels never cross the incoming dials.
 struct IslandGroupPages<Content: View>: View {
