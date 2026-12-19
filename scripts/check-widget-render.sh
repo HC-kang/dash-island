@@ -67,6 +67,16 @@ struct Probe: View {
         // Keep synthetic drags in this process, without taking keyboard focus.
         window.alphaValue = 0.01
         window.ignoresMouseEvents = true
+        // SwiftUI can still highlight the card under the physical pointer.
+        // Move only this disposable window so both rows render at rest.
+        func avoidPointer() {
+            guard let screen = NSScreen.screens.first?.visibleFrame else { return }
+            let p = NSEvent.mouseLocation
+            window.setFrameOrigin(NSPoint(
+                x: p.x < screen.midX ? screen.maxX - window.frame.width - 16 : screen.minX + 16,
+                y: p.y < screen.midY ? screen.maxY - window.frame.height - 16 : screen.minY + 16))
+        }
+        avoidPointer()
         window.orderFrontRegardless()
         func settle(_ seconds: Double) {
             let end = Date().addingTimeInterval(seconds)
@@ -79,12 +89,19 @@ struct Probe: View {
             host.layoutSubtreeIfNeeded()
             host.displayIfNeeded()
         }
+        func capture(_ bitmap: NSBitmapImageRep) {
+            if window.frame.contains(NSEvent.mouseLocation) {
+                avoidPointer()
+                settle(0.2) // AccountWidget's hover highlight fades over 0.12s.
+            }
+            host.cacheDisplay(in: host.bounds, to: bitmap)
+        }
         settle(0.025)
         // Reorder and receive fresh usage during the initial 80ms reveal delay.
         samples.widgets = samples.expected
         settle(0.8) // Compare after AccountWidget's 0.6s usage animation.
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("No bitmap") }
-        host.cacheDisplay(in: host.bounds, to: bitmap)
+        capture(bitmap)
         let scale = Double(bitmap.pixelsWide) / 324
         var difference = 0.0, samplesRead = 0, bright = 0
         for y in Int(6 * scale)..<Int(86 * scale) {
@@ -140,8 +157,12 @@ struct Probe: View {
         mouse(.leftMouseUp, x: 162)
         guard !dragging else { print("FAIL: drop retained mouse capture"); exit(1) }
         samples.expected = [samples.widgets[1], samples.widgets[0]] + samples.widgets.dropFirst(2)
+        guard samples.committed == samples.expected.map(\.id) else {
+            print("FAIL: committed order lost concurrent changes")
+            exit(1)
+        }
         settle(0.35)
-        host.cacheDisplay(in: host.bounds, to: bitmap)
+        capture(bitmap)
         var rowDifference = 0.0
         for y in 0..<Int(120 * scale) {
             for x in 0..<bitmap.pixelsWide {
