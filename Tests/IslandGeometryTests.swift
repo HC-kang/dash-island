@@ -57,6 +57,16 @@ enum IslandGeometrySuite {
             let drawn = G.expandedSize(bodyWidth: body, notchHeight: 32)
             try assertTrue(hit.width < drawn.width && hit.height < drawn.height)
         }
+        f += check("a small group leaves room for its name and buttons without widening all accounts") {
+            let notch: CGFloat = 185
+            try assertEqual(G.expandedWidth(notchWidth: notch, itemCount: 2), 321)
+            for count in 1...3 {
+                let width = G.expandedWidth(notchWidth: notch, itemCount: count, grouped: true)
+                try assertTrue((width - notch) / 2 >= 10 + 2 * 26 + 45 + 5 + 6)
+            }
+            try assertEqual(G.expandedWidth(notchWidth: notch, itemCount: 5, grouped: true),
+                            G.expandedWidth(notchWidth: notch, itemCount: 5))
+        }
         f += check("canvas holds every expanded footprint, and is exactly the widest one") {
             let canvas = G.canvasSize(notchWidth: 185, notchHeight: 32)
             for n in 0...20 {

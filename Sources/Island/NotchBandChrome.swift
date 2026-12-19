@@ -1,6 +1,16 @@
 import AppKit
 import SwiftUI
 
+extension IslandGlance {
+    func color(normal: Color = IslandColor.liveTeal) -> Color {
+        switch level {
+        case .normal: return normal
+        case .warning: return Color(red: 1.0, green: 0.72, blue: 0.20)
+        case .critical: return Color(red: 1.0, green: 0.32, blue: 0.30)
+        }
+    }
+}
+
 /// Controls that live in the expanded ears beside the physical notch —
 /// not a codex-style bottom footer.
 struct NotchBandChrome: View {
@@ -8,7 +18,9 @@ struct NotchBandChrome: View {
     let notchHeight: CGFloat
     /// Worst account (or total) and reset, shown in the free space beside the notch.
     var glance: IslandGlance? = nil
-    var glanceDot: Color = .clear
+    var slide: IslandGroupSlide? = nil
+    var previousGlance: IslandGlance? = nil
+    var previousWidth: CGFloat? = nil
     var onOpenPrefs: () -> Void
 
     #if ISLAND_PREVIEW
@@ -73,49 +85,54 @@ struct NotchBandChrome: View {
         }.frame(height: notchHeight)
     }
 
+    private static let leadingInset: CGFloat = 10
+
     private var leadingControls: some View {
-        HStack(spacing: 0) {
+        // A growing wing must not reveal a longer version of the outgoing text.
+        let oldWidth = previousWidth.map {
+            max(0, ($0 - notchWidth) / 2 - Self.leadingInset - 2 * BandButtonStyle.width)
+        }
+        return HStack(spacing: 0) {
             Button(action: onOpenPrefs) {
                 Image(systemName: "slider.horizontal.3")
             }
             .buttonStyle(BandButtonStyle())
             .accessibilityLabel("Preferences")
             .help("Preferences")
-            .padding(.leading, 10)
+            .padding(.leading, Self.leadingInset)
 
             dashboardButton
 
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 5) {
-                    groupName
-                    if let leading = glance?.leading {
-                        glanceIndicator
-                        bandText(leading).fixedSize()
-                    }
-                }.padding(.leading, 4)
-                HStack(spacing: 5) {
-                    groupName
-                    glanceIndicator
-                }
-                glanceIndicator
+            IslandGroupPages(focus: dashboard.focus, slide: slide, height: 18) { id in
+                leadingSummary(id, info: id == dashboard.focus ? glance : previousGlance)
+                    .frame(width: id == dashboard.focus ? nil : oldWidth, alignment: .leading)
+                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             }
+            .clipped()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(glance?.accessibility ?? "")
         }
     }
 
-    @ViewBuilder private var groupName: some View {
-        if let folder {
+    private func leadingSummary(_ id: UUID?, info: IslandGlance?) -> some View {
+        let name = dashboard.book.folders.first(where: { $0.id == id }).map { folder in
             Text(folder.name).font(.system(size: 10, weight: .medium))
                 .foregroundStyle(dashboard.book.accent(folder.id))
                 .lineLimit(1).frame(maxWidth: 45).fixedSize(horizontal: true, vertical: false)
                 .help(folder.name)
         }
-    }
-
-    @ViewBuilder private var glanceIndicator: some View {
-        if glance?.leading != nil {
-            Circle().fill(glanceDot).frame(width: Typography.glanceDot, height: Typography.glanceDot)
+        let dot = info.flatMap { $0.leading == nil ? nil : $0.color() }.map { color in
+            Circle().fill(color).frame(width: Typography.glanceDot, height: Typography.glanceDot)
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) {
+                name
+                dot
+                if let leading = info?.leading { bandText(leading).fixedSize() }
+            }
+            .padding(.leading, 4)
+            HStack(spacing: 5) { name; dot }
+            dot
         }
     }
 
@@ -161,11 +178,16 @@ struct NotchBandChrome: View {
                             .frame(width: 23, height: 22).contentShape(Rectangle())
                     }.buttonStyle(.plain).help(summary.tooltip).accessibilityLabel(summary.tooltip)
                 }
-                if let trailing = glance?.trailing {
-                    ViewThatFits(in: .horizontal) {
-                        bandText(trailing).padding(.trailing, 2)
-                        Color.clear.frame(width: 0)
-                    }.layoutPriority(-1)
+                if glance?.trailing != nil || previousGlance?.trailing != nil {
+                    IslandGroupPages(focus: dashboard.focus, slide: slide, height: 18) { id in
+                        if let trailing = (id == dashboard.focus ? glance : previousGlance)?.trailing {
+                            ViewThatFits(in: .horizontal) {
+                                bandText(trailing).padding(.trailing, 2)
+                                Color.clear.frame(width: 0)
+                            }
+                        }
+                    }
+                    .clipped().layoutPriority(-1)
                 }
             }
 
@@ -285,13 +307,14 @@ struct NotchBandChrome: View {
 }
 
 private struct BandButtonStyle: ButtonStyle {
+    static let width: CGFloat = 26
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 11, weight: .medium))
             .foregroundStyle(.white.opacity(hovering || configuration.isPressed ? 1 : 0.68))
-            .frame(width: 26, height: 22)
+            .frame(width: Self.width, height: 22)
             .background(.white.opacity(configuration.isPressed ? 0.17 : hovering ? 0.10 : 0),
                         in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             .contentShape(Rectangle())

@@ -88,12 +88,12 @@ enum IslandGroupScrollSuite {
             try assertEqual(wheel(5.4, 1), .move(.up))
         }
 
+        func widget() -> WidgetViewModel {
+            WidgetViewModel(id: UUID(), title: "Same", vendorID: "codex", tint: .codex,
+                primaryFraction: 0, secondaryFraction: nil, usedPrimaryFraction: 0, centerPercent: 0,
+                burnRatio: 0, hoverWindows: [], errorCaption: nil, isAwaitingFirstSample: false)
+        }
         failures += check("group scrolling uses current widgets, saved order and IDs, never a hidden account") {
-            func widget() -> WidgetViewModel {
-                WidgetViewModel(id: UUID(), title: "Same", vendorID: "codex", tint: .codex,
-                    primaryFraction: 0, secondaryFraction: nil, usedPrimaryFraction: 0, centerPercent: 0,
-                    burnRatio: 0, hoverWindows: [], errorCaption: nil, isAwaitingFirstSample: false)
-            }
             var book = DashboardBook()
             book.folders[0].name = "Renamed"
             let first = book.folders[0].id, second = book.folders[1].id
@@ -118,6 +118,35 @@ enum IslandGroupScrollSuite {
             book.profiles["codex/" + c.id.short] = .init(folder: third.id)
             try assertEqual(book.islandGroup(from: second, direction: .down, widgets: widgets), third.id)
             try assertEqual(book.islandGroup(from: third.id, direction: .up, widgets: widgets), second)
+        }
+
+        var book = DashboardBook()
+        let a = widget(), b = widget()
+        let personal = book.folders[0].id, work = book.folders[1].id
+        book.profiles["codex/" + a.id.short] = .init(folder: personal)
+        book.profiles["codex/" + b.id.short] = .init(folder: work)
+        book.folders.insert(.init(name: "Empty"), at: 0)
+        func slide(_ from: UUID?, _ to: UUID?, _ motion: MotionPolicy.Conditions = .init()) -> IslandGroupSlide? {
+            IslandGroupSlide(from: from, to: to, book: book, widgets: [b, a], motion: motion)
+        }
+        failures += check("from all groups the first occupied page enters from above and the second from below") {
+            try assertEqual(slide(nil, personal)?.entryOffset(height: 22), -22)
+            try assertEqual(slide(nil, work)?.entryOffset(height: 22), 22)
+            try assertEqual(slide(work, nil)?.direction, .up)
+            try assertEqual(slide(book.folders[0].id, personal)?.direction, .up)
+        }
+        failures += check("a row travels one viewport in the saved order, including after a reorder") {
+            let height = IslandGeometry.expandedContentHeight
+            try assertEqual(slide(personal, work)?.entryOffset(height: height), height)
+            try assertEqual(slide(work, personal)?.entryOffset(height: height), -height)
+            book.folders.swapAt(1, 2)
+            try assertEqual(slide(personal, work)?.entryOffset(height: height), -height)
+        }
+        failures += check("no slide on a repeated selection, Reduce Motion, low power or a hidden window") {
+            try assertEqual(slide(personal, personal), nil)
+            try assertEqual(slide(personal, work, .init(reduceMotion: true)), nil)
+            try assertEqual(slide(personal, work, .init(lowPower: true)), nil)
+            try assertEqual(slide(personal, work, .init(hidden: true)), nil)
         }
         return failures
     }

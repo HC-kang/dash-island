@@ -13,6 +13,7 @@ final class IslandWindowController {
     private var screenChangeObserver: NSObjectProtocol?
     private var spaceChangeObserver: NSObjectProtocol?
     private var sizeCancellable: AnyCancellable?
+    private var groupCancellable: AnyCancellable?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var spaceRevealTask: Task<Void, Never>?
@@ -91,6 +92,14 @@ final class IslandWindowController {
         window.contentView?.wantsLayer = true
         window.contentView?.layer?.masksToBounds = false
         window.onScrollWheel = { [weak self] event in self?.handleScrollWheel(event) ?? false }
+
+        // @Published sends before assignment. Menu choices and scroll gestures
+        // both have the previous group available here.
+        let dashboard = DashboardStore.shared
+        groupCancellable = dashboard.$focus.removeDuplicates().dropFirst().sink { [weak self] next in
+            self?.model.changeGroup(from: dashboard.focus, to: next, book: dashboard.book,
+                                    widgets: UsageOrchestrator.shared.widgets)
+        }
 
         // Window frame follows notch/canvas only — never compact↔expanded `size`.
         // (Resizing NSWindow on hover is what made the notch walk sideways.)

@@ -74,17 +74,47 @@ extension DashboardBook {
         profiles[widget.vendorID + "/" + widget.id.short]?.folder
     }
 
+    fileprivate func occupiedGroups(_ widgets: [WidgetViewModel]) -> [UUID] {
+        let occupied = Set(widgets.compactMap { folderID(for: $0) })
+        return folders.map(\.id).filter(occupied.contains)
+    }
+
     /// Follow the saved order, including renamed groups. "All groups" remains
     /// an explicit menu choice so scrolling cannot reveal unrelated accounts.
     func islandGroup(from focus: UUID?, direction: IslandGroupScroll.Direction,
                      widgets: [WidgetViewModel]) -> UUID? {
-        let occupied = Set(widgets.compactMap { folderID(for: $0) })
-        let ids = folders.map(\.id).filter(occupied.contains)
+        let ids = occupiedGroups(widgets)
         guard ids.count >= 2 else { return nil }
         guard let focus, let index = ids.firstIndex(of: focus) else {
             return direction == .up ? ids[0] : ids[1]
         }
         let target = index + (direction == .up ? -1 : 1)
         return ids.indices.contains(target) ? ids[target] : nil
+    }
+}
+
+/// Nil identifies the unfiltered row. It can enter and leave like a folder.
+struct IslandGroupSlide: Equatable {
+    static let duration: TimeInterval = 0.30
+    let from: UUID?
+    let to: UUID?
+    let direction: IslandGroupScroll.Direction
+
+    init?(from: UUID?, to: UUID?, book: DashboardBook, widgets: [WidgetViewModel],
+          motion: MotionPolicy.Conditions) {
+        guard from != to, motion.allowsMotion else { return nil }
+        self.from = from
+        self.to = to
+        let order = book.occupiedGroups(widgets)
+        if let from, let to, let old = order.firstIndex(of: from), let new = order.firstIndex(of: to) {
+            direction = new < old ? .up : .down
+        } else {
+            // All and an empty selection both navigate from the first occupied group.
+            direction = to == nil || to == order.first ? .up : .down
+        }
+    }
+
+    func entryOffset(height: CGFloat) -> CGFloat {
+        direction == .up ? -height : height
     }
 }

@@ -7,7 +7,18 @@ enum NavigationCheck {
         RunLoop.main.run(until: Date().addingTimeInterval(0.35))
     }
 
+    // Synthetic events stay in this app, but AppKit's pressed-button state
+    // is system-wide. A real click or drag blocks group gestures by design.
+    static func waitForMouseUp() {
+        let deadline = Date().addingTimeInterval(5)
+        while NSEvent.pressedMouseButtons != 0 && deadline.timeIntervalSinceNow > 0 {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+        precondition(NSEvent.pressedMouseButtons == 0, "Physical mouse button is still pressed")
+    }
+
     static func click(_ window: NSWindow, at point: NSPoint) {
+        waitForMouseUp()
         // Native switches wait synchronously for mouse-up. SwiftUI buttons
         // return immediately. Keep both events inside the disposable app.
         for type in [NSEvent.EventType.leftMouseUp, .leftMouseDown] {
@@ -231,6 +242,7 @@ enum NavigationCheck {
         island.model.setState(.expanded)
         settle()
         func scroll(_ phase: CGScrollPhase?, _ x: Int32, _ y: Int32, outside: Bool = false, shift: Bool = false) {
+            waitForMouseUp()
             let raw = CGEvent(scrollWheelEvent2Source: nil, units: phase == nil ? .line : .pixel, wheelCount: 2,
                               wheel1: y, wheel2: x, wheel3: 0)!
             if let phase { raw.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue)) }
@@ -249,6 +261,21 @@ enum NavigationCheck {
             if let scroll = view as? NSScrollView { return scroll }
             return view.subviews.lazy.compactMap(scroller).first
         }
+        func expectSlide(_ from: UUID?, _ to: UUID?, _ direction: IslandGroupScroll.Direction) {
+            let model = island.model
+            precondition(groups.focus == to, "Group gesture was rejected")
+            if NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || model.lowPower || model.windowHidden {
+                precondition(model.groupSlide == nil)
+                return
+            }
+            guard let slide = model.groupSlide else { fatalError("Group changed without a slide") }
+            precondition(slide.from == from && slide.to == to && slide.direction == direction)
+        }
+        func finishSlide() {
+            let deadline = Date().addingTimeInterval(2)
+            repeat { settle() } while island.model.groupSlide != nil && deadline.timeIntervalSinceNow > 0
+            precondition(island.model.groupSlide == nil, "Outgoing row was not removed")
+        }
         precondition(island.model.expandedItemCount == 10)
         scroll(.began, 0, 120, outside: true)
         scroll(.changed, 0, 100)
@@ -266,16 +293,27 @@ enum NavigationCheck {
         scroll(.ended, 0, 0)
         settle()
         precondition(row.contentView.bounds.minX > before && groups.focus == nil, "Horizontal scroll must move accounts only")
+        precondition(island.model.groupSlide == nil)
         scroll(.began, 1, 40)
         scroll(.changed, 1, 32)
+        expectSlide(nil, personal, .up)
         scroll(.changed, 0, -140)
         scroll(.ended, 0, 0)
-        settle()
+        finishSlide()
         precondition(groups.focus == personal && island.model.expandedItemCount == 6)
         precondition(scroller(window.contentView!)?.contentView.bounds.minX == 0, "Show the first account after changing groups")
         scroll(.began, 0, -80)
         scroll(.ended, 0, 0)
-        settle()
+        expectSlide(personal, work, .down)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.10))
+        scroll(.began, 0, 80)
+        scroll(.ended, 0, 0)
+        expectSlide(work, personal, .up)
+        finishSlide()
+        precondition(groups.focus == personal && island.model.expandedItemCount == 6)
+        scroll(.began, 0, -80)
+        scroll(.ended, 0, 0)
+        finishSlide()
         precondition(groups.focus == work && island.model.expandedItemCount == 4)
         scroll(nil, 0, 4)
         scroll(nil, 0, 1)
@@ -287,7 +325,18 @@ enum NavigationCheck {
         scroll(.began, 0, -72)
         scroll(.ended, 0, 0)
         precondition(groups.focus == work)
+        expectSlide(personal, work, .down)
+        precondition(island.model.showingGroupName == !island.model.windowHidden)
+        island.model.setState(.expanded)
+        precondition(island.model.groupSlide == nil && !island.model.showingGroupName)
+        island.model.setLowPower(true)
+        scroll(.began, 0, 80)
+        scroll(.ended, 0, 0)
+        precondition(groups.focus == personal && island.model.groupSlide == nil)
+        settle()
+        precondition(island.model.expandedItemCount == 6)
         precondition(groups.book == book && AccountStore.shared.accounts.map(\.id) == accounts.map(\.id))
         print("PASS: account scroll, expanded and compact group changes, wheel ticks, bounds and Shift")
+        print("PASS: vertical slides, reversal, compact feedback, hover reveal and low power")
     }
 }

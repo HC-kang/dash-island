@@ -10,6 +10,7 @@ struct GaugeClusterView: View {
     var showEmptyAdd: Bool = false
     var showAdd: Bool = false
     var allowsEditing: Bool = true
+    var showsHoverTips: Bool = true
     var panelBlackHeight: CGFloat = 160
 
     /// Grows island black body when the add rail is revealed.
@@ -216,6 +217,8 @@ struct GaugeClusterView: View {
             .overlay(alignment: .top) {
                 floatingHangTips
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .opacity(showsHoverTips ? 1 : 0)
+                    .animation(nil, value: showsHoverTips)
                     .allowsHitTesting(false)
             }
 

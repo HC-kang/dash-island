@@ -85,6 +85,10 @@ struct IslandRootView: View {
                                value: showExpandedShell)
             }
 
+            if model.state == .compact && !model.compactHidden && dashboard.book.folders.count > 1 {
+                compactGroupFeedback
+            }
+
             if showExpandedShell {
                 // The black body grows out of the compact silhouette and shrinks back
                 // into it: never faded, so the desktop never shows through mid-way.
@@ -144,6 +148,7 @@ struct IslandRootView: View {
         #endif
         .onChange(of: accountStore.accounts.count) { _ in syncExpandedItemCount() }
         .onChange(of: widgets.map(\.id)) { _ in syncExpandedItemCount() }
+        .onChange(of: dashboard.focus) { _ in syncExpandedItemCount() }
         .task(id: showExpandedShell) {
             openingSweepFinished = false
             guard showExpandedShell else { return }
@@ -211,11 +216,7 @@ struct IslandRootView: View {
     }
 
     private func syncExpandedItemCount() {
-        if showEmptyAdd {
-            model.setExpandedItemCount(0)
-        } else {
-            model.setExpandedItemCount(widgets.count)
-        }
+        model.setExpandedItemCount(showEmptyAdd ? 0 : widgets.count, grouped: dashboard.focus != nil)
     }
 
     // MARK: - Compact notch base (always on)
@@ -267,6 +268,15 @@ struct IslandRootView: View {
 
     private static let railSpring = Animation.spring(response: 0.38, dampingFraction: 0.86)
 
+    private var slide: IslandGroupSlide? {
+        guard motion.allowsMotion, model.groupSlide?.to == dashboard.focus else { return nil }
+        return model.groupSlide
+    }
+
+    private var groupAnimation: Animation? {
+        slide == nil ? nil : IslandGroupSlide.animation
+    }
+
     private var expandedRadius: CGFloat { min(26, cornerRadius(forHeight: model.notch.height) + 8) }
 
     private var expandedChrome: some View {
@@ -274,6 +284,7 @@ struct IslandRootView: View {
             .fill(Color.black)
             .frame(width: model.expandedContentWidth, height: model.blackHeight, alignment: .top)
             .animation(Self.railSpring, value: model.addRailOpen)
+            .animation(groupAnimation, value: model.expandedContentWidth)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
     }
@@ -292,6 +303,7 @@ struct IslandRootView: View {
             .shadow(color: .black.opacity(0.35), radius: 14, y: 5)
             .frame(width: model.expandedContentWidth, height: model.blackHeight, alignment: .top)
             .animation(Self.railSpring, value: model.addRailOpen)
+            .animation(groupAnimation, value: model.expandedContentWidth)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             .allowsHitTesting(false)
     }
@@ -313,6 +325,7 @@ struct IslandRootView: View {
         // Black body only; parent hover frame is the same width.
         .frame(width: contentW, height: model.blackHeight, alignment: .top)
         .animation(Self.railSpring, value: model.addRailOpen)
+        .animation(groupAnimation, value: contentW)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(false)
     }
@@ -324,31 +337,18 @@ struct IslandRootView: View {
                 notchWidth: model.notch.width,
                 notchHeight: model.notch.height,
                 glance: accountStore.accounts.isEmpty ? nil : glance,
-                glanceDot: glanceDotColor
+                slide: slide,
+                previousGlance: slide.map { glance(in: $0.from) },
+                previousWidth: slide.map { model.expandedWidth(for: widgets(in: $0.from).count, grouped: $0.from != nil) }
             ) {
                 openPrefs()
             }
 
-            GaugeClusterView(
-                widgets: widgets,
-                accountCount: accountStore.accounts.count,
-                showEmptyAdd: showEmptyAdd,
-                showAdd: showAdd,
-                allowsEditing: dashboard.focus == nil,
-                panelBlackHeight: model.blackHeight,
-                onAddRailExpandedChange: { open in
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                        model.setAddRailOpen(open)
-                    }
-                }
-            )
-            // A new group starts at its first account, even if both rows scroll.
-            .id(dashboard.focus)
-            .padding(.leading, 14)
-            .padding(.trailing, showAdd ? 4 : 14)
-            .padding(.top, 2)
-            .padding(.bottom, 12)
-            .animation(.spring(response: 0.38, dampingFraction: 0.86), value: model.addRailOpen)
+            IslandGroupPages(focus: dashboard.focus, slide: slide, height: IslandGeometry.expandedContentHeight) {
+                groupRow($0)
+            }
+            .frame(width: contentW)
+            .clipShape(GroupViewport(sliding: slide != nil, radius: expandedRadius))
         }
         // Tall enough for hang-below tips; black silhouette is only the top band.
         .frame(
@@ -358,9 +358,41 @@ struct IslandRootView: View {
         )
         // The root drops size animations; the rail opens with its own spring.
         .animation(Self.railSpring, value: model.addRailOpen)
-        // GaugeClusterView clips its slot row before drawing hover overlays.
-        // A second mask here clips the tips where they overlap the body's edge.
+        .animation(groupAnimation, value: contentW)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func groupRow(_ id: UUID?) -> some View {
+        let items = widgets(in: id)
+        let add = id == nil && !useDemoWidgets && !showEmptyAdd && accountStore.accounts.count < IslandModel.maxItems
+        // Keep the layout of each page fixed while the black backdrop changes
+        // width. A 4-account page must not turn into a ScrollView mid-slide.
+        let width = model.expandedWidth(for: items.count, grouped: id != nil)
+        return GaugeClusterView(
+            widgets: items, accountCount: accountStore.accounts.count, showEmptyAdd: showEmptyAdd,
+            showAdd: add, allowsEditing: id == nil, showsHoverTips: slide == nil, panelBlackHeight: model.blackHeight,
+            onAddRailExpandedChange: { open in
+                guard dashboard.focus == id else { return }
+                withAnimation(Self.railSpring) { model.setAddRailOpen(open) }
+            }
+        )
+        .padding(.leading, 14)
+        .padding(.trailing, add ? 4 : 14)
+        .padding(.top, 2)
+        .padding(.bottom, 12)
+        .frame(width: width, alignment: .top)
+        .animation(Self.railSpring, value: model.addRailOpen)
+    }
+
+    private struct GroupViewport: Shape {
+        let sliding: Bool
+        let radius: CGFloat
+
+        func path(in rect: CGRect) -> Path {
+            // Let hover tips and lifted widgets extend past the body at rest.
+            guard sliding else { return Path(rect.insetBy(dx: -IslandGeometry.dragBleed, dy: -IslandGeometry.dragBleed)) }
+            return IslandShape(bottomRadius: radius).path(in: rect)
+        }
     }
 
     private var motion: MotionPolicy.Conditions {
@@ -380,36 +412,48 @@ struct IslandRootView: View {
     private var compactLabel: String {
         if useDemoWidgets { return "Demo" }
         if accountStore.accounts.isEmpty { return "Dash Island" }
+        if let folder = dashboard.book.folders.first(where: { $0.id == dashboard.focus }) {
+            return folder.name + ", " + glance.accessibility
+        }
         return glance.accessibility
+    }
+
+    /// A physical notch can hide both compact labels. Roll the group name
+    /// just below it without changing the hover area or taking pointer input.
+    private var compactGroupFeedback: some View {
+        let visible = model.showingGroupName
+        let fade = visible ? Animation.easeOut(duration: 0.08) : .easeOut(duration: 0.16).delay(0.4)
+        return IslandGroupPages(focus: dashboard.focus, slide: slide, height: 22) { id in
+            let name = dashboard.book.folders.first { $0.id == id }?.name ?? String(localized: "All groups")
+            Label(name, systemImage: dashboard.book.icon(id))
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(dashboard.book.accent(id))
+                .lineLimit(1)
+        }
+        .frame(width: max(84, min(144, model.notch.width - 24)))
+        .background(.black)
+        .clipShape(IslandShape(bottomRadius: 11))
+        .offset(y: model.notch.height - 1)
+        .opacity(visible ? 1 : 0)
+        .animation(motion.allowsMotion ? fade : nil, value: visible)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     // MARK: - At a glance (compact rim + ears)
 
-    private var glance: IslandGlance {
-        IslandGlance.make(accounts: widgets.map(\.glanceAccount), now: Date(),
+    private var glance: IslandGlance { glance(in: dashboard.focus) }
+
+    private func glance(in group: UUID?) -> IslandGlance {
+        IslandGlance.make(accounts: widgets(in: group).map(\.glanceAccount), now: Date(),
                           totalVendors: Set(preferences.glanceTotalVendors))
     }
 
     /// User accent while healthy; amber / red when an account nears its limit or needs sign-in.
     private var compactRimColor: Color {
         guard preferences.glanceRim else { return preferences.rimAccent.color }
-        switch glance.level {
-        case .normal: return preferences.rimAccent.color
-        case .warning: return Self.warningColor
-        case .critical: return Self.criticalColor
-        }
+        return glance.color(normal: preferences.rimAccent.color)
     }
-
-    private var glanceDotColor: Color {
-        switch glance.level {
-        case .normal: return IslandColor.liveTeal
-        case .warning: return Self.warningColor
-        case .critical: return Self.criticalColor
-        }
-    }
-
-    private static let warningColor = Color(red: 1.0, green: 0.72, blue: 0.20)
-    private static let criticalColor = Color(red: 1.0, green: 0.32, blue: 0.30)
 
     private var earsVisible: Bool {
         preferences.glanceEarsMode.shows(hasNotch: model.notch.hasNotch)
@@ -433,7 +477,7 @@ struct IslandRootView: View {
         let bodyW = notch.width + bodyOutset * 2
         let bodyH = notch.height + bodyOutset
         let radius = cornerRadius(forHeight: bodyH)
-        let dot = glanceDotColor
+        let dot = g.color()
         let sizing = ZStack {
             earLabel(g.leading ?? "", dot: dot)
             earLabel(g.trailing ?? "", dot: nil)
@@ -493,20 +537,16 @@ struct IslandRootView: View {
         DemoWidgets.isForced && accountStore.accounts.isEmpty
     }
 
-    private var widgets: [WidgetViewModel] {
+    private var widgets: [WidgetViewModel] { widgets(in: dashboard.focus) }
+
+    private func widgets(in id: UUID?) -> [WidgetViewModel] {
         if useDemoWidgets { return DemoWidgets.make() }
-        guard let id = dashboard.focus else { return orchestrator.widgets }
+        guard let id else { return orchestrator.widgets }
         return orchestrator.widgets.filter { dashboard.book.folderID(for: $0) == id }
     }
 
     private var showEmptyAdd: Bool {
         !useDemoWidgets && accountStore.accounts.isEmpty
-    }
-
-    /// Chevron + add rail whenever under the account cap (`AccountStore.maxAccounts`; demo empty-state only hides it).
-    private var showAdd: Bool {
-        dashboard.focus == nil && !useDemoWidgets && !showEmptyAdd
-            && accountStore.accounts.count < AccountStore.maxAccounts
     }
 
     /// Hover expands after a short dwell and never activates the app: the

@@ -18,6 +18,10 @@ final class IslandModel: ObservableObject {
     /// Drawn island footprint (compact pill or expanded panel + bleed).
     @Published private(set) var size: CGSize
     @Published private(set) var expandedItemCount: Int = 0
+    private var grouped = false
+    @Published private(set) var groupSlide: IslandGroupSlide?
+    @Published private(set) var showingGroupName = false
+    private var finishSlide: Task<Void, Never>?
     /// Trailing add rail revealed by chevron hover (grows black body to the right).
     @Published private(set) var addRailOpen: Bool = false
     /// Window occluded or displays asleep, and Low Power Mode — both pause decoration.
@@ -48,11 +52,16 @@ final class IslandModel: ObservableObject {
 
     /// Black silhouette width (no bleed), including chevron + open add rail.
     var expandedContentWidth: CGFloat {
+        expandedWidth(for: expandedItemCount, grouped: grouped)
+    }
+
+    func expandedWidth(for count: Int, grouped: Bool) -> CGFloat {
         IslandGeometry.expandedWidth(
             notchWidth: notch.width,
-            itemCount: expandedItemCount,
-            canAdd: expandedItemCount < Self.maxItems,
-            addRailOpen: addRailOpen
+            itemCount: count,
+            canAdd: count < Self.maxItems,
+            addRailOpen: addRailOpen,
+            grouped: grouped
         )
     }
 
@@ -78,8 +87,34 @@ final class IslandModel: ObservableObject {
     /// Drawing space only. Tooltips must not enlarge the mouse retention area.
     static let tooltipHitPad: CGFloat = 200
 
+    func changeGroup(from old: UUID?, to new: UUID?, book: DashboardBook, widgets: [WidgetViewModel]) {
+        guard old != new else { return }
+        finishSlide?.cancel()
+        setAddRailOpen(false)
+        let conditions = MotionPolicy.Conditions(
+            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+            lowPower: lowPower, hidden: windowHidden)
+        groupSlide = IslandGroupSlide(from: old, to: new, book: book, widgets: widgets, motion: conditions)
+        // With Reduce Motion the compact island still needs a readable confirmation.
+        showingGroupName = state == .compact && !compactHidden && !windowHidden
+        guard groupSlide != nil || showingGroupName else { return }
+        let duration = groupSlide == nil ? 0.85 : IslandGroupSlide.duration
+        finishSlide = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(duration)) } catch { return }
+            self?.groupSlide = nil
+            self?.showingGroupName = false
+        }
+    }
+
     func setState(_ new: State) {
         guard new != state else { return }
+        // Hover can open the panel while its compact group label is still moving.
+        // Mount just the selected page for the normal reveal animation.
+        if groupSlide != nil || showingGroupName {
+            finishSlide?.cancel()
+            groupSlide = nil
+            showingGroupName = false
+        }
         state = new
         if new == .compact { addRailOpen = false }
         recomputeSize()
@@ -91,9 +126,10 @@ final class IslandModel: ObservableObject {
         recomputeSize()
     }
 
-    func setExpandedItemCount(_ count: Int) {
+    func setExpandedItemCount(_ count: Int, grouped: Bool) {
         let c = min(Self.maxItems, max(0, count))
-        guard c != expandedItemCount else { return }
+        guard c != expandedItemCount || self.grouped != grouped else { return }
+        self.grouped = grouped
         expandedItemCount = c
         if c >= Self.maxItems { addRailOpen = false }
         recomputeSize()

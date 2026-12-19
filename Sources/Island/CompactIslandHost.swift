@@ -153,7 +153,7 @@ final class CompactIslandHost: NSView {
         let widgets = demo ? DemoWidgets.make() : usage.widgets.filter { w in
             store.focus == nil || store.book.folderID(for: w) == store.focus
         }
-        if widgets.count != model.expandedItemCount { model.setExpandedItemCount(widgets.count) }
+        model.setExpandedItemCount(widgets.count, grouped: store.focus != nil)
         glance = IslandGlance.make(accounts: widgets.map(\.glanceAccount), now: Date(),
                                   totalVendors: Set(prefs.glanceTotalVendors))
         let notch = model.notch

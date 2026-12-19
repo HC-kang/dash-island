@@ -21,6 +21,9 @@ enum IslandGeometry {
     static let addRailWidth: CGFloat = 36
     /// Fits the gauge cell (gauge + title + caption slot) under the notch band.
     static let expandedContentHeight: CGFloat = 136
+    /// A selected group needs room beside the notch for the two buttons,
+    /// a 45pt name, spacing and the status dot, even with a single account.
+    static let groupWingWidth: CGFloat = 120
     /// Transparent buffer so lifted widgets, trash and hang-down tips draw past the body.
     static let dragBleed: CGFloat = 220
     static let compactRimPad: CGFloat = 3
@@ -54,11 +57,15 @@ enum IslandGeometry {
         notchWidth: CGFloat,
         itemCount: Int,
         canAdd: Bool = false,
-        addRailOpen: Bool = false
+        addRailOpen: Bool = false,
+        grouped: Bool = false
     ) -> CGFloat {
+        let minimum = grouped ? notchWidth + 2 * groupWingWidth : notchWidth
         let padTrailing = canAdd ? contentPadTrailingWithAdd : contentPadTrailing
         let addW = canAdd ? (addChevronWidth + (addRailOpen ? addRailWidth : 0)) : 0
-        if itemCount < 3 { return max(notchWidth + 136, itemCount == 0 ? 342 : 312) + (addRailOpen ? addRailWidth : 0) }
+        if itemCount < 3 {
+            return max(minimum, notchWidth + 136, itemCount == 0 ? 342 : 312) + (addRailOpen ? addRailWidth : 0)
+        }
         return CGFloat(IslandClusterLayout.islandBodyWidth(
             itemCount: itemCount,
             maxVisible: maxVisibleSlots,
@@ -68,7 +75,7 @@ enum IslandGeometry {
             padLeading: Double(contentPadLeading),
             padTrailing: Double(padTrailing),
             addChrome: Double(addW),
-            notchWidth: Double(notchWidth)
+            notchWidth: Double(minimum)
         ))
     }
 
@@ -86,7 +93,8 @@ enum IslandGeometry {
             notchWidth: notchWidth,
             itemCount: maxVisibleSlots,
             canAdd: true,
-            addRailOpen: true
+            addRailOpen: true,
+            grouped: true
         )
         return expandedSize(bodyWidth: widest, notchHeight: notchHeight)
     }

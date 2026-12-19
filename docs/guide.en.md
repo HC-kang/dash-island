@@ -14,6 +14,8 @@ The rings show quota per window. The needle compares recent usage with an even p
 
 Assign accounts to at least two groups. With the default groups, scroll up on the island for Personal or down for Work. With a mouse wheel, turn it three consecutive clicks in the same direction.
 
+When the island is open, Personal slides in from above and Work from below. When it is closed, the selected group name appears briefly below the notch. The switch skips the animation if Reduce Motion or Low Power Mode is on.
+
 If you add more groups, each gesture moves one step in the saved order and skips empty groups. Right-click the grid icon and choose **All groups** to see every account.
 
 Scroll horizontally to see more accounts in the current group. Changing the displayed group leaves your sign-ins and terminal sessions unchanged.

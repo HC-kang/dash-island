@@ -252,7 +252,7 @@ struct PreviewCheck {
         precondition(blues[0] < blues[1] && blues[1] < blues[2])
         let glance = IslandGlance.make(accounts: [quiet, weeklyOnly, triple, moving, cooling].map(\.glanceAccount),
                                       now: now, totalVendors: ["codex", "claude"])
-        let band = NotchBandChrome(notchWidth: 180, notchHeight: 32, glance: glance, glanceDot: .orange) {}
+        let band = NotchBandChrome(notchWidth: 180, notchHeight: 32, glance: glance) {}
         try capture(VStack(spacing: 2) {
             band
             HStack(spacing: 12) {
