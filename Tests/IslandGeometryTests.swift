@@ -59,10 +59,13 @@ enum IslandGeometrySuite {
         }
         f += check("a small group leaves room for its name and buttons without widening all accounts") {
             let notch: CGFloat = 185
+            // Leading inset (10), two buttons (26 each), name (45), gap (5) and dot (6).
+            let requiredWidth: CGFloat = 118
             try assertEqual(G.expandedWidth(notchWidth: notch, itemCount: 2), 321)
             for count in 1...3 {
                 let width = G.expandedWidth(notchWidth: notch, itemCount: count, grouped: true)
-                try assertTrue((width - notch) / 2 >= 10 + 2 * 26 + 45 + 5 + 6)
+                let wing = (width - notch) / 2
+                try assertTrue(wing >= requiredWidth)
             }
             try assertEqual(G.expandedWidth(notchWidth: notch, itemCount: 5, grouped: true),
                             G.expandedWidth(notchWidth: notch, itemCount: 5))
