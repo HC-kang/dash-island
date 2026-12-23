@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 repo=HC-kang/dash-island
-version="$(cat VERSION)"
+version="$(git show HEAD:VERSION)"
 tag="v$version"
 export SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: Heechan Kang (MVVNA3B434)}"
 export NOTARY_PROFILE="${NOTARY_PROFILE:-ciglance-notary}"
@@ -21,14 +21,7 @@ case "$#:${1:-}" in
 esac
 
 head="$(git rev-parse HEAD)"
-# build.sh compiles and copies whatever it finds, so untracked and ignored sources count too.
-check_tree() {
-  local extra
-  extra="$(git status --porcelain; git status --porcelain --ignored -- Sources collector/src)"
-  [[ -z "$extra" ]] || fail "files that are not in the commit:"$'\n'"$extra"
-  [[ "$(git rev-parse HEAD)" == "$head" ]] || fail "HEAD moved during the release"
-}
-check_tree
+[[ -z "$(git status --porcelain)" ]] || fail "uncommitted changes"
 security find-identity -v -p codesigning | grep -F "$SIGN_IDENTITY" >/dev/null || fail "no $SIGN_IDENTITY in the keychain"
 if ! $dry; then
   [[ -n "${GH_TOKEN:-}" ]] || fail "set GH_TOKEN for the account that owns $repo"
@@ -39,8 +32,16 @@ if ! $dry; then
   [[ "$checks" == success ]] || fail "PR checks have not passed on $head (${checks:-no run})"
 fi
 
+# build.sh compiles and copies whatever it finds, so build from a fresh clone of the commit.
+# Nothing else in this directory, tracked or not, can reach the release.
+out="$PWD/dist"
+work="$(mktemp -d)"
+trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
+git clone -q --no-hardlinks --no-checkout . "$work/repo"
+cd "$work/repo"
+git checkout -q --detach "$head"
+
 # These share no output directory (build/tests, build-release), so run them together.
-trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
 scripts/run-tests.sh & tests=$!
 python3 -B scripts/test-usage-collector.py & collector=$!
 ./build.sh --release & build=$!
@@ -49,7 +50,8 @@ wait "$collector"
 wait "$build"
 python3 -B scripts/test-rust-collector.py
 scripts/package.sh
-check_tree
+mkdir -p "$out"
+cp dist/* "$out/"
 if $dry; then echo "Dry run: dist/ is ready, nothing published."; exit 0; fi
 
 name="DashIsland-$version"
