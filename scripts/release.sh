@@ -28,9 +28,14 @@ if ! $dry; then
   [[ "$checks" == success ]] || fail "PR checks have not passed on $head (${checks:-no run})"
 fi
 
-scripts/run-tests.sh
-python3 -B scripts/test-usage-collector.py
-./build.sh --release
+# These share no output directory (build/tests, build-release), so run them together.
+trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+scripts/run-tests.sh & tests=$!
+python3 -B scripts/test-usage-collector.py & collector=$!
+./build.sh --release & build=$!
+wait "$tests"
+wait "$collector"
+wait "$build"
 python3 -B scripts/test-rust-collector.py
 scripts/package.sh
 if $dry; then echo "Dry run: dist/ is ready, nothing published."; exit 0; fi
