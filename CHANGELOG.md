@@ -1,8 +1,13 @@
 # Changelog
 
-버전은 [VERSION](VERSION)에 기록한다. `vX.Y.Z` 태그를 올리면 GitHub Actions가 DMG, ZIP, SHA256SUMS를 게시한다.
+버전은 [VERSION](VERSION)에 기록한다. 관리자의 Mac에서 `scripts/release.sh`를 실행하면 서명과 공증을 거친 DMG, ZIP, SHA256SUMS를 게시한다.
 
 ## [Unreleased]
+
+앱과 DMG를 Developer ID로 서명하고 Apple의 공증을 받는다. 처음 열 때 macOS가 실행을 차단하지 않는다.
+
+- 받은 앱의 개발자를 `spctl`과 `codesign`으로 확인할 수 있다. 확인 방법은 README의 「파일과 서명 검증」에 있다.
+- 계정, 설정과 사용 기록은 그대로 유지된다. 이미 연결한 수집기도 다시 연결하지 않아도 된다.
 
 ## [0.2.1] - 2026-12-19
 

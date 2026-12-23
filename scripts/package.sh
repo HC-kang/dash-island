@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Package the regular app built by ./build.sh --release. Never reuse stale assets.
+# With SIGN_IDENTITY and NOTARY_PROFILE (scripts/release.sh), accept only our Developer ID
+# signature, then notarize and staple the app and the DMG. Without them (PR checks), stay ad hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -19,6 +21,31 @@ hash="$(codesign -dvvv "$app" 2>&1 | sed -n 's/^CDHash=//p')"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
+
+signing=adhoc
+if [[ -n "${NOTARY_PROFILE:-}" ]]; then
+  : "${SIGN_IDENTITY:?NOTARY_PROFILE needs SIGN_IDENTITY}"
+  signing=developer-id
+fi
+notarize() {
+  local report="$stage/notary.json" id
+  xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait --timeout 30m \
+    --output-format json > "$report" || { cat "$report" >&2; echo "Could not notarize $1" >&2; exit 1; }
+  if [[ "$(plutil -extract status raw "$report")" != Accepted ]]; then
+    id="$(plutil -extract id raw "$report")"
+    xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+    echo "Apple rejected $1" >&2
+    exit 1
+  fi
+}
+if [[ $signing == developer-id ]]; then
+  # A stapled ticket lets the first launch pass offline. Stapling keeps the CDHash.
+  ditto -c -k --keepParent "$app" "$stage/notarize.zip"
+  notarize "$stage/notarize.zip"
+  rm "$stage/notarize.zip"
+  xcrun stapler staple -q "$app"
+fi
+
 swift scripts/dmg/background.swift "$stage"
 tiffutil -cathidpicheck "$stage/background.png" "$stage/background@2x.png" -out "$stage/background.tiff"
 python3 -m venv "$stage/tools"
@@ -27,8 +54,13 @@ python3 -m venv "$stage/tools"
 ditto -c -k --norsrc --noextattr --noacl --keepParent "$app" "$stage/$name.zip"
 "$stage/tools/bin/dmgbuild" -s scripts/dmg/settings.py -D app="$app" \
   -D background="$stage/background.tiff" "Dash Island" "$stage/$name.dmg"
+if [[ $signing == developer-id ]]; then
+  codesign --sign "$SIGN_IDENTITY" --timestamp "$stage/$name.dmg"
+  notarize "$stage/$name.dmg"
+  xcrun stapler staple -q "$stage/$name.dmg"
+fi
 (cd "$stage" && shasum -a 256 "$name.zip" "$name.dmg" > SHA256SUMS)
-scripts/verify-release.sh "$stage" "$hash"
+scripts/verify-release.sh "$stage" "$hash" "$signing"
 
 # Match the exact heading, independent of dots in the version and any release date.
 awk -v heading="[$version]" '$1 == "##" {emit = ($2 == heading); next} emit {print}' \
@@ -39,4 +71,4 @@ sed -e "s|@VERSION@|$version|g" -e "s|@CDHASH@|$hash|g" \
   .github/release-install.md >> "$stage/notes.md"
 mkdir -p dist
 mv "$stage/$name.zip" "$stage/$name.dmg" "$stage/SHA256SUMS" "$stage/notes.md" dist/
-echo "Verified $name.zip and $name.dmg at $commit (CDHash=$hash)"
+echo "Verified $name.zip and $name.dmg at $commit (CDHash=$hash, $signing)"

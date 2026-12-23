@@ -15,6 +15,17 @@ if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   exit 1
 fi
 
+# scripts/release.sh sets SIGN_IDENTITY. Notarization needs the hardened runtime and a
+# secure timestamp. Without it (local and PR builds) the signature stays ad hoc.
+# Sign nested code first: the app seals the signatures inside it.
+sign() {
+  if [[ -n "${SIGN_IDENTITY:-}" ]]; then
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$@"
+  else
+    codesign --force --sign - --timestamp=none "$@"
+  fi
+}
+
 BUILD_DIR="./build"
 DEPLOYMENT_TARGET="13.0"
 SWIFT_FLAGS="-O"
@@ -93,7 +104,7 @@ if [[ "$APP_NAME" == DashIsland ]]; then
         --manifest-path collector/Cargo.toml | python3 scripts/collector-notices.py > "$RES_DIR/Collector-Licenses.txt"
     fi
     cp collector/target/release/dash-island-collector "$CONTENTS/Helpers/"
-    codesign --force --sign - --timestamp=none "$CONTENTS/Helpers/dash-island-collector"
+    sign --identifier dev.dashisland.usage-collector "$CONTENTS/Helpers/dash-island-collector"
   fi
 fi
 
@@ -152,9 +163,9 @@ if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
   plutil -replace CFBundleIdentifier -string dev.dashisland.View "$VIEW/Contents/Info.plist"
   plutil -replace CFBundleExecutable -string IslandView "$VIEW/Contents/Info.plist"
   plutil -replace CFBundleName -string IslandView "$VIEW/Contents/Info.plist"
-  codesign --force --sign - --timestamp=none "$VIEW"
+  sign "$VIEW"
 fi
 
-codesign --force --sign - --timestamp=none "$APP_DIR"
+sign "$APP_DIR"
 
 echo "✓ built $APP_DIR ($VERSION, $COMMIT)"

@@ -125,7 +125,7 @@ python3 -B scripts/test-rust-collector.py
 scripts/package.sh
 ```
 
-Release builds use `build-release/` to preserve the regular app. Build from a clean commit with Rust, Cargo and Python 3.11 or later. The Orca test uses Node.js. The packaging script validates the ZIP and DMG against the app’s signature and launches a copy in a disposable home after ejecting the image. The version in [VERSION](../VERSION) must match the changelog and release tag.
+Release builds use `build-release/` to preserve the regular app. Build from a clean commit with Rust, Cargo and Python 3.11 or later. The Orca test uses Node.js. Local and PR builds use an ad hoc signature. `scripts/release.sh` signs with a Developer ID and notarizes on the maintainer’s Mac. The packaging script validates the ZIP and DMG against the app’s signature and launches a copy in a disposable home after ejecting the image. The version in [VERSION](../VERSION) must match the changelog and release tag.
 
 Standard builds include the Rust helper. To build without Cargo, run `DASHISLAND_PYTHON_ONLY=1 ./build.sh`. Source-only setup can run Python until the native helper is installed. To switch an existing connection without editing CLI settings, run these commands at the repository root.
 
