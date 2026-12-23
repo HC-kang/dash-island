@@ -262,3 +262,11 @@ Fixes:
 ## 2026-12-18. 수집기 첫 실행
 
 - macos-26에서 Python 수집기가 상태 파일을 만든 뒤에도 30초 넘게 응답하지 않았다. HTTPServer는 요청을 받기 전에 로컬 주소의 호스트 이름을 조회한다. [GitHub 실행 환경의 재현 결과](https://github.com/actions/runner-images/issues/14409#issuecomment-5034633535)도 참고한다. 수집기 버전 5부터 숫자 주소를 그대로 쓴다. 테스트에서는 호스트 조회를 금지하고 실제 응답을 검사한다. 수집기 버전을 올릴 때는 두 구현의 상태 버전을 맞추고 기존 이벤트 키를 유지한다.
+
+## Release scripts on macOS bash 3.2 (2026-12-23)
+
+- `/bin/bash` is 3.2 on macOS. A failed `[[ ]]` statement does not trip `set -e` there, so bare checks in `verify-release.sh` never stopped it. Releases now run on the maintainer's Mac, so every check ends with `|| fail`. `verify-preview.sh` and `smoke-preview.sh` still have bare checks.
+- `${VAR:?}` with an EXIT trap also exits 0 in 3.2. Use `[[ -n "${VAR:-}" ]] || fail`.
+- `git status --untracked-files=no` misses new files, but `build.sh` compiles everything `find Sources` returns. `release.sh` also refuses untracked and ignored sources.
+- `spctl --assess --verbose=2` omits `origin=`; `spctl -a -vv` prints it. Run a documented command before writing down its expected output.
+- `smoke-preview.sh` fails when another window covers the preview: the dashboard loads data only while its window is visible.
