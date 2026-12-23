@@ -76,7 +76,7 @@ Python 수집기로 돌아가려면 `python3 scripts/collector-runtime.py python
 
 1. [VERSION](../VERSION)에 `X.Y.Z`를 기록한다. [CHANGELOG.md](../CHANGELOG.md)에 같은 버전의 제목과 변경 내용을 쓴다. 두 README의 DMG 링크도 새 버전으로 바꾼다.
 2. 변경 내용을 `main`에 올리고 [빌드와 설치 검사](../.github/workflows/pr-checks.yml)가 통과했는지 확인한다.
-3. 관리자의 Mac에서 작업 트리를 `origin/main`에 맞추고 `GH_TOKEN="$(gh auth token --user HC-kang)" scripts/release.sh`를 실행한다. 스크립트가 검사, 빌드, 서명, 공증, 패키지 검증을 하고 태그와 릴리즈를 만든다. `--dry-run`을 붙이면 아무것도 공개하지 않고 `dist/`까지만 만든다.
+3. 관리자의 Mac에서 작업 트리를 `origin/main`에 맞추고 `GH_TOKEN="$(gh auth token --user HC-kang)" scripts/release.sh`를 실행한다. 스크립트가 검사, 빌드, 서명, 공증, 패키지 검증을 하고 태그와 릴리즈를 만든다. 커밋하지 않은 파일이 있으면 중단한다. `--dry-run`을 붙이면 아무것도 공개하지 않고 `dist/`까지만 만든다.
 4. [GitHub Releases](https://github.com/HC-kang/dash-island/releases)에서 같은 버전의 DMG, ZIP, `SHA256SUMS`를 다시 받는다. 태그가 가리키는 커밋에서 `scripts/verify-release.sh 다운로드폴더 CDHash값`을 실행한다. 두 번째 인수에는 릴리즈 본문의 `CDHash=` 뒤에 있는 값만 넣는다. 이 명령은 Developer ID 서명과 공증도 검사한다.
 
 서명 키와 공증 자격 증명은 관리자의 Mac 키체인에만 둔다. CI, 파일, 로그에 남기면 안 된다. 태그를 직접 올려도 릴리즈는 생기지 않는다.

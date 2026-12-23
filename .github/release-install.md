@@ -15,7 +15,7 @@ Apple Silicon Mac에서 macOS 13 이상을 사용해야 한다. 앱과 DMG는 De
 다운로드한 파일의 SHA-256을 [SHA256SUMS](https://github.com/@REPO@/releases/download/v@VERSION@/SHA256SUMS)에서 같은 이름 옆의 값과 비교한다. 다음 명령으로 설치한 앱의 공증, 서명과 CDHash(서명한 코드의 해시)를 검사한다.
 
 ```bash
-spctl --assess --verbose=2 /Applications/DashIsland.app
+spctl -a -vv /Applications/DashIsland.app
 codesign --verify --deep --strict /Applications/DashIsland.app &&
   codesign -dvvv /Applications/DashIsland.app 2>&1 | grep -E '^(CDHash|TeamIdentifier)='
 ```

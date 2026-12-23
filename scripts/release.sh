@@ -12,16 +12,27 @@ version="$(cat VERSION)"
 tag="v$version"
 export SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: Heechan Kang (MVVNA3B434)}"
 export NOTARY_PROFILE="${NOTARY_PROFILE:-ciglance-notary}"
-dry=false
-[[ "${1:-}" != --dry-run ]] || dry=true
 fail() { echo "error: $*" >&2; exit 1; }
+# Anything unknown must not fall through to a real release.
+case "$#:${1:-}" in
+  0:) dry=false ;;
+  1:--dry-run) dry=true ;;
+  *) fail "usage: scripts/release.sh [--dry-run]" ;;
+esac
 
-[[ -z "$(git status --porcelain --untracked-files=no)" ]] || fail "uncommitted changes"
+head="$(git rev-parse HEAD)"
+# build.sh compiles and copies whatever it finds, so untracked and ignored sources count too.
+check_tree() {
+  local extra
+  extra="$(git status --porcelain; git status --porcelain --ignored -- Sources collector/src)"
+  [[ -z "$extra" ]] || fail "files that are not in the commit:"$'\n'"$extra"
+  [[ "$(git rev-parse HEAD)" == "$head" ]] || fail "HEAD moved during the release"
+}
+check_tree
 security find-identity -v -p codesigning | grep -F "$SIGN_IDENTITY" >/dev/null || fail "no $SIGN_IDENTITY in the keychain"
 if ! $dry; then
   [[ -n "${GH_TOKEN:-}" ]] || fail "set GH_TOKEN for the account that owns $repo"
   git fetch -q origin main --tags
-  head="$(git rev-parse HEAD)"
   [[ "$head" == "$(git rev-parse origin/main)" ]] || fail "HEAD is not origin/main"
   ! git rev-parse -q --verify "refs/tags/$tag" >/dev/null || fail "$tag already exists"
   checks="$(gh run list --repo "$repo" --workflow pr-checks.yml --commit "$head" --json conclusion --jq '.[0].conclusion')"
@@ -38,6 +49,7 @@ wait "$collector"
 wait "$build"
 python3 -B scripts/test-rust-collector.py
 scripts/package.sh
+check_tree
 if $dry; then echo "Dry run: dist/ is ready, nothing published."; exit 0; fi
 
 name="DashIsland-$version"

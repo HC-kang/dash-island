@@ -61,7 +61,7 @@ Put the DMG or ZIP and `SHA256SUMS` from the same release in one directory. In T
 
 ```bash
 shasum -a 256 -c --ignore-missing SHA256SUMS
-spctl --assess --verbose=2 /Applications/DashIsland.app
+spctl -a -vv /Applications/DashIsland.app
 codesign --verify --deep --strict /Applications/DashIsland.app &&
   codesign -dvvv /Applications/DashIsland.app 2>&1 | grep -E '^(CDHash|TeamIdentifier)='
 ```

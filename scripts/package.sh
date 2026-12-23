@@ -5,8 +5,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# macOS ships bash 3.2, where a failed [[ ]] does not trip set -e. Always add || fail.
+fail() { echo "error: $*" >&2; exit 1; }
+
 version="$(cat VERSION)"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION must be X.Y.Z"
 name="DashIsland-$version"
 app="build-release/DashIsland.app"
 plist="$app/Contents/Info.plist"
@@ -17,14 +20,14 @@ commit="$(git rev-parse --short HEAD)"
 }
 codesign --verify --deep --strict "$app"
 hash="$(codesign -dvvv "$app" 2>&1 | sed -n 's/^CDHash=//p')"
-[[ "$hash" =~ ^[0-9a-f]{40}$ ]]
+[[ "$hash" =~ ^[0-9a-f]{40}$ ]] || fail "no CDHash in $app"
 
 stage="$(mktemp -d)"
 trap 'rm -rf "$stage"' EXIT
 
 signing=adhoc
 if [[ -n "${NOTARY_PROFILE:-}" ]]; then
-  : "${SIGN_IDENTITY:?NOTARY_PROFILE needs SIGN_IDENTITY}"
+  [[ -n "${SIGN_IDENTITY:-}" ]] || fail "NOTARY_PROFILE needs SIGN_IDENTITY"
   signing=developer-id
 fi
 notarize() {
