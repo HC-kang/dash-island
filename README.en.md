@@ -2,7 +2,7 @@
 
 Check usage limits and reset times for Claude, Codex, Grok and Antigravity at the top of your Mac screen. Choose a task duration in the dashboard to compare accounts before you start.
 
-[Download the DMG](https://github.com/HC-kang/dash-island/releases/download/v0.2.1/DashIsland-0.2.1.dmg) | [Latest release](https://github.com/HC-kang/dash-island/releases/latest) | [User guide](docs/guide.en.md) | [한국어](README.md)
+[Download the DMG](https://github.com/HC-kang/dash-island/releases/download/v0.2.2/DashIsland-0.2.2.dmg) | [Latest release](https://github.com/HC-kang/dash-island/releases/latest) | [User guide](docs/guide.en.md) | [한국어](README.md)
 
 ![Example of five accounts in the expanded notch](docs/images/notch-en.png)
 
@@ -17,7 +17,7 @@ Dash Island requires an Apple Silicon Mac running macOS 13 or later. The app inc
 
 **First launch**
 
-Dash Island uses an ad hoc signature. It has no Apple Developer ID signature or notarization, so macOS may block it. [Verify the files](#verify-the-files) and review [Apple’s guidance](https://support.apple.com/en-us/102445). Only allow the app in System Settings → Privacy & Security if you trust the source and the checks pass.
+The app and DMG are signed with a Developer ID and notarized by Apple. If macOS asks whether to open an app downloaded from the internet, choose **Open**. If macOS says it cannot verify the developer or blocks the app, do not open it. [Verify the files](#verify-the-files) first.
 
 ## Get started
 
@@ -61,11 +61,16 @@ Put the DMG or ZIP and `SHA256SUMS` from the same release in one directory. In T
 
 ```bash
 shasum -a 256 -c --ignore-missing SHA256SUMS
+spctl -a -vv /Applications/DashIsland.app
 codesign --verify --deep --strict /Applications/DashIsland.app &&
-  codesign -dvvv /Applications/DashIsland.app 2>&1 | grep '^CDHash='
+  codesign -dvvv /Applications/DashIsland.app 2>&1 | grep -E '^(CDHash|TeamIdentifier)='
 ```
 
-Look for `OK` next to your download and compare the signed code hash (`CDHash`) with the value in the release notes. **Do not open the app if a check fails or the values differ.** The checks establish that the files match the release. They cannot establish the publisher’s identity.
+1. `shasum` must print `OK` next to your download.
+2. `spctl` must print `source=Notarized Developer ID` and `origin=Developer ID Application: Heechan Kang (MVVNA3B434)`.
+3. `codesign` must print `TeamIdentifier=MVVNA3B434`. The signed code hash (`CDHash`) must match the value in the release notes.
+
+**Do not open the app if a check fails or the values differ.** Versions up to v0.2.1 used an ad hoc signature, so steps 2 and 3 show no developer for them.
 
 ## Build from source
 

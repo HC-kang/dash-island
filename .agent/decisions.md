@@ -210,3 +210,13 @@ Implemented from feature-benchmark-inventory:
 - The widget caption button is "Sign in ›" (ko "다시 로그인 ›"). The 9pt mono cell fits about 14 characters.
 - Status wording is "Polling…" (capital P). The vendor name in UI is "Antigravity"; the vendor ID stays "agy".
 - ko terms: "아일랜드" for the island; "한도 주기" for a usage window (limit period); "창" only for a UI window; "조회 상태" for the fetch-status popover title ("Sources").
+
+## Developer ID signing (2026-12-23)
+
+- User decision: sign and notarize only, no App Store. The signing key and notary credential stay in the maintainer's keychain, never in CI. So `scripts/release.sh` publishes from that Mac, and the tag-triggered `release.yml` is gone. PR checks keep building ad hoc.
+- User decision (2026-12-24): the app has its own notary profile, `dash-island-notary`, not the one ci-glance uses. The first signed version is to be 0.2.2.
+- Shipped Mach-O files: `MacOS/DashIsland` and `Helpers/dash-island-collector` (identifier `dev.dashisland.usage-collector`). The dashboard lives in the app binary; the standalone `DashIslandDashboard.app` is a dev build and never ships.
+- No entitlements: the app spawns CLIs, `python3` and `/usr/bin/security` as separate processes and loads no third-party libraries. Checked by running a hardened build.
+- The app has no updater that checks signatures, so no bridge release is needed. If one is added, pin team `MVVNA3B434` with `anchor apple generic`.
+- Moving from ad hoc to Developer ID: accounts are files and stay. `connect-usage.py --update` replaces the installed collector only when its VERSION rises, so the old ad-hoc copy keeps running. A probe app kept its `SMAppService.mainApp` status `enabled` after the swap; an actual login was not tested. Notification permission after the swap is unverified.
+- `verify-release.sh` expects Developer ID by default. `package.sh` passes `adhoc` for PR builds.

@@ -3,7 +3,7 @@
 Mac 화면 상단에서 Claude, Codex, Grok, Antigravity의 계정별 사용량과 한도 초기화 시각을 확인한다. 작업 시간을 고르면 대시보드에서 어느 계정에 여유가 있는지 비교할 수 있다.
 
 <a id="english"></a>
-[DMG 받기](https://github.com/HC-kang/dash-island/releases/download/v0.2.1/DashIsland-0.2.1.dmg) | [최신 릴리즈](https://github.com/HC-kang/dash-island/releases/latest) | [사용 안내](docs/guide.md) | [English](README.en.md)
+[DMG 받기](https://github.com/HC-kang/dash-island/releases/download/v0.2.2/DashIsland-0.2.2.dmg) | [최신 릴리즈](https://github.com/HC-kang/dash-island/releases/latest) | [사용 안내](docs/guide.md) | [English](README.en.md)
 
 ![노치에 표시된 가상 계정 다섯 개의 사용률과 초기화 시각](docs/images/notch-ko.png)
 
@@ -19,7 +19,7 @@ Apple Silicon Mac과 macOS 13 이상이 필요하다. 설치판에는 대시보�
 
 **첫 실행 경고**
 
-앱은 Apple Developer ID 없이 임시 서명(ad hoc)했다. Apple 공증을 받지 않아 macOS가 실행을 차단할 수 있다. [파일과 서명을 검증](#파일과-서명-검증)하고 출처를 신뢰할 때만 시스템 설정의 「개인정보 보호 및 보안」에서 열기를 허용한다. [Apple의 안내](https://support.apple.com/ko-kr/102445)에서 경고별 조치를 볼 수 있다.
+앱과 DMG는 Developer ID로 서명하고 Apple의 공증을 받았다. 처음 열 때 macOS가 인터넷에서 받은 앱을 열지 물으면 「열기」를 누른다. macOS가 개발자를 확인할 수 없다고 하거나 실행을 차단하면 앱을 열지 말고 [파일과 서명을 검증](#파일과-서명-검증)한다.
 
 ## 첫 사용
 
@@ -65,11 +65,16 @@ Apple Silicon Mac과 macOS 13 이상이 필요하다. 설치판에는 대시보�
 
 ```bash
 shasum -a 256 -c --ignore-missing SHA256SUMS
+spctl -a -vv /Applications/DashIsland.app
 codesign --verify --deep --strict /Applications/DashIsland.app &&
-  codesign -dvvv /Applications/DashIsland.app 2>&1 | grep '^CDHash='
+  codesign -dvvv /Applications/DashIsland.app 2>&1 | grep -E '^(CDHash|TeamIdentifier)='
 ```
 
-첫 명령은 받은 파일 이름 옆에 `OK`를 표시해야 한다. 마지막 줄의 `CDHash`(서명한 코드의 해시)는 같은 릴리즈에 적힌 값과 같아야 한다. **검사에 실패하거나 값이 다르면 앱을 열면 안 된다.** 해시 비교만으로 개발자의 신원을 확인할 수는 없다.
+1. `shasum`은 받은 파일 이름 옆에 `OK`를 표시해야 한다.
+2. `spctl`은 `source=Notarized Developer ID`와 `origin=Developer ID Application: Heechan Kang (MVVNA3B434)`를 표시해야 한다.
+3. `codesign`은 `TeamIdentifier=MVVNA3B434`를 표시해야 한다. `CDHash`(서명한 코드의 해시)는 같은 릴리즈에 적힌 값과 같아야 한다.
+
+**검사에 실패하거나 값이 다르면 앱을 열면 안 된다.** v0.2.1까지는 임시 서명(ad hoc)했으므로 2번과 3번의 개발자 정보가 나오지 않는다.
 
 ## 소스에서 빌드
 

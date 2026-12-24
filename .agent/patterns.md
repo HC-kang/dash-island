@@ -14,7 +14,7 @@ Branch `feat/v1-implementation` — plan tasks 1–10 landed via subagent-driven
 
 ### Scaffold (Task 1)
 
-- arm64-only `build.sh` → `build/DashIsland.app`, bundle id `dev.dashisland.DashIsland`, LSUIElement, ad-hoc codesign.
+- arm64-only `build.sh` → `build/DashIsland.app`, bundle id `dev.dashisland.DashIsland`, LSUIElement, ad-hoc codesign (releases: Developer ID, see decisions.md 2026-12-23).
 - Window: borderless clear floating at top-center of notched screen (`safeAreaInsets.top > 0`); level `.popUpMenu`; activation `.accessory`.
 - Sources: `App/App.swift`, `Island/{BorderlessFloatingWindow,IslandWindowController,IslandRootView}.swift`.
 
