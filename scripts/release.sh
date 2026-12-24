@@ -8,10 +8,11 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 repo=HC-kang/dash-island
-version="$(git show HEAD:VERSION)"
+head="$(git rev-parse HEAD)"
+version="$(git show "$head:VERSION")"
 tag="v$version"
 export SIGN_IDENTITY="${SIGN_IDENTITY:-Developer ID Application: Heechan Kang (MVVNA3B434)}"
-export NOTARY_PROFILE="${NOTARY_PROFILE:-ciglance-notary}"
+export NOTARY_PROFILE="${NOTARY_PROFILE:-dash-island-notary}"
 fail() { echo "error: $*" >&2; exit 1; }
 # Anything unknown must not fall through to a real release.
 case "$#:${1:-}" in
@@ -20,9 +21,9 @@ case "$#:${1:-}" in
   *) fail "usage: scripts/release.sh [--dry-run]" ;;
 esac
 
-head="$(git rev-parse HEAD)"
 [[ -z "$(git status --porcelain)" ]] || fail "uncommitted changes"
 security find-identity -v -p codesigning | grep -F "$SIGN_IDENTITY" >/dev/null || fail "no $SIGN_IDENTITY in the keychain"
+xcrun notarytool history --keychain-profile "$NOTARY_PROFILE" >/dev/null || fail "cannot use notary profile $NOTARY_PROFILE"
 if ! $dry; then
   [[ -n "${GH_TOKEN:-}" ]] || fail "set GH_TOKEN for the account that owns $repo"
   git fetch -q origin main --tags
@@ -36,18 +37,16 @@ fi
 # Nothing else in this directory, tracked or not, can reach the release.
 out="$PWD/dist"
 work="$(mktemp -d)"
-trap 'kill $(jobs -p) 2>/dev/null || true; rm -rf "$work"' EXIT
+trap 'rm -rf "$work"' EXIT
+# Run one step at a time and let it end before the cleanup, or it recreates $work.
+trap 'exit 1' HUP INT TERM
 git clone -q --no-hardlinks --no-checkout . "$work/repo"
 cd "$work/repo"
 git checkout -q --detach "$head"
 
-# These share no output directory (build/tests, build-release), so run them together.
-scripts/run-tests.sh & tests=$!
-python3 -B scripts/test-usage-collector.py & collector=$!
-./build.sh --release & build=$!
-wait "$tests"
-wait "$collector"
-wait "$build"
+scripts/run-tests.sh
+python3 -B scripts/test-usage-collector.py
+./build.sh --release
 python3 -B scripts/test-rust-collector.py
 scripts/package.sh
 mkdir -p "$out"

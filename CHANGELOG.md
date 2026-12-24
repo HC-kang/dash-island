@@ -2,7 +2,7 @@
 
 버전은 [VERSION](VERSION)에 기록한다. 관리자의 Mac에서 `scripts/release.sh`를 실행하면 서명과 공증을 거친 DMG, ZIP, SHA256SUMS를 게시한다.
 
-## [Unreleased]
+## [0.2.2] - 2026-12-24
 
 앱과 DMG를 Developer ID로 서명하고 Apple의 공증을 받는다. 처음 열 때 macOS가 실행을 차단하지 않는다.
 

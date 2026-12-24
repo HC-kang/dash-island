@@ -2,7 +2,7 @@
 
 Check usage limits and reset times for Claude, Codex, Grok and Antigravity at the top of your Mac screen. Choose a task duration in the dashboard to compare accounts before you start.
 
-[Download the DMG](https://github.com/HC-kang/dash-island/releases/download/v0.2.1/DashIsland-0.2.1.dmg) | [Latest release](https://github.com/HC-kang/dash-island/releases/latest) | [User guide](docs/guide.en.md) | [한국어](README.md)
+[Download the DMG](https://github.com/HC-kang/dash-island/releases/download/v0.2.2/DashIsland-0.2.2.dmg) | [Latest release](https://github.com/HC-kang/dash-island/releases/latest) | [User guide](docs/guide.en.md) | [한국어](README.md)
 
 ![Example of five accounts in the expanded notch](docs/images/notch-en.png)
 
