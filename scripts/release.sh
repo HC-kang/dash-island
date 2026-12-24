@@ -37,7 +37,14 @@ fi
 # Nothing else in this directory, tracked or not, can reach the release.
 out="$PWD/dist"
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+  trap '' HUP INT TERM  # A second Ctrl-C must not stop the cleanup.
+  cd /
+  # swiftc starts compilers in their own process groups, so signals to ours miss them.
+  kill $(lsof -t -a -d cwd "$work/repo" 2>/dev/null) 2>/dev/null || true
+  rm -rf "$work"
+}
+trap cleanup EXIT
 # Run one step at a time and let it end before the cleanup, or it recreates $work.
 trap 'exit 1' HUP INT TERM
 git clone -q --no-hardlinks --no-checkout . "$work/repo"

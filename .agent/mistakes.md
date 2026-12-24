@@ -269,5 +269,6 @@ Fixes:
 - `${VAR:?}` with an EXIT trap also exits 0 in 3.2. Use `[[ -n "${VAR:-}" ]] || fail`.
 - `git status --untracked-files=no` misses new files, but `build.sh` compiles everything `find Sources` returns. Checking harder with `git status` failed review again (`status.showUntrackedFiles=no` hides them), so `release.sh` builds from a fresh clone of the commit.
 - Do not run release steps in the background. An EXIT trap kills only the background shells, so `cargo` and `swiftc` outlived `release.sh` and recreated the deleted clone. Steps run one at a time, and `trap 'exit 1' HUP INT TERM` makes bash wait for the current step before the cleanup.
+- `swiftc` starts `swift-frontend` in its own process group. A signal to the script's group misses it, and `ps`/`pgrep -g` checks do not see it either. Find leftovers by parent PID or working directory. `release.sh` kills whatever still works in the clone, and ignores further signals during the cleanup.
 - `spctl --assess --verbose=2` omits `origin=`; `spctl -a -vv` prints it. Run a documented command before writing down its expected output.
 - `smoke-preview.sh` fails when another window covers the preview: the dashboard loads data only while its window is visible.
