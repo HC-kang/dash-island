@@ -146,3 +146,10 @@ Entry point. Read this first, then open the topic file you need.
 - 사용자는 고정 순서라면 위아래에 무엇이 있는지 미리 보여 달라고 했다. v0.2.1에서는 이동할 그룹 이름과 화살표를 카드 위아래에 표시한다. 표시와 스크롤 모두 islandNeighbors를 쓰고 양 끝에서 멈춘다. 다른 그룹의 계정 배정만 바뀌어도 안내 영역의 높이를 갱신한다.
 - scripts/check-widget-render.sh에서 창이 마우스 입력을 무시해도 SwiftUI가 실제 포인터 아래 카드만 강조했다. 같은 위치에서 이전 버전 둘과 새 버전 모두 색상 차이가 0.00866이었다. 1.2초 뒤에도 차이는 그대로였다. 포인터는 건드리지 않고 검사 창만 반대쪽에 두면 차이가 0이었다. 화면을 비교하기 전에 드롭으로 저장한 전체 순서도 대조한다.
 - GitHub의 Swift 6.3.3에서 노치 옆 폭을 계산하고 숫자 리터럴 6개를 더해 비교한 식의 타입 추론이 시간 제한을 넘었다. 로컬 Swift 6.4.4에서는 통과했다. 폭 계산과 비교를 나누고 기준값에 CGFloat을 명시한다.
+
+## Developer ID 서명판 v0.2.2 (2026-12-25)
+
+- v0.2.2부터 앱과 DMG를 Developer ID로 서명하고 공증한다. 결정은 decisions.md의 「Developer ID signing」, 릴리스 스크립트에서 배운 점은 mistakes.md의 「Release scripts on macOS bash 3.2」에 있다. 공개한 파일을 다시 받아 verify-release.sh와 spctl로 확인했다.
+- 확인하지 못한 것: 다른 Mac에서 브라우저로 받아 여는 과정, 서명이 바뀐 뒤 알림 허용 유지, 실제 로그인 때의 로그인 항목 동작.
+- release.sh에 남은 작은 일: lsof를 /usr/sbin/lsof로 부르기. PATH에 /usr/sbin이 없으면 멈춘 릴리스의 컴파일러를 찾지 못한다.
+- GitHub의 macos-26 러너가 부족하면 PR 검사가 15분을 기다리다 「The job was not acquired by Runner」로 실패한다. 코드 문제가 아니므로 gh run rerun으로 다시 돌린다. 병합하면 README의 DMG 링크가 새 판을 가리키므로, main 검사가 밀리면 공개할 때까지 링크가 열리지 않는다.

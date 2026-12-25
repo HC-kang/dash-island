@@ -214,7 +214,7 @@ Implemented from feature-benchmark-inventory:
 ## Developer ID signing (2026-12-23)
 
 - User decision: sign and notarize only, no App Store. The signing key and notary credential stay in the maintainer's keychain, never in CI. So `scripts/release.sh` publishes from that Mac, and the tag-triggered `release.yml` is gone. PR checks keep building ad hoc.
-- User decision (2026-12-24): the app has its own notary profile, `dash-island-notary`, not the one ci-glance uses. The first signed version is to be 0.2.2.
+- User decision (2026-12-24): the app has its own notary profile, `dash-island-notary`, not the one ci-glance uses. The first signed version is 0.2.2, published 2026-12-25.
 - Shipped Mach-O files: `MacOS/DashIsland` and `Helpers/dash-island-collector` (identifier `dev.dashisland.usage-collector`). The dashboard lives in the app binary; the standalone `DashIslandDashboard.app` is a dev build and never ships.
 - No entitlements: the app spawns CLIs, `python3` and `/usr/bin/security` as separate processes and loads no third-party libraries. Checked by running a hardened build.
 - The app has no updater that checks signatures, so no bridge release is needed. If one is added, pin team `MVVNA3B434` with `anchor apple generic`.
