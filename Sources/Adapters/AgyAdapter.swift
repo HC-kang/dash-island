@@ -44,12 +44,16 @@ struct AgyAdapter: VendorAdapter {
         string: "https://daily-cloudcode-pa.googleapis.com/v1internal:fetchAvailableModels"
     )!
     private static let loadCodeAssistURL = URL(
+        string: "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
+    )!
+    private static let fallbackLoadCodeAssistURL = URL(
         string: "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist"
     )!
     private static let tokenURL = URL(string: "https://oauth2.googleapis.com/token")!
     private static let userAgent = "antigravity/hub/2.1.4 darwin/arm64"
     private static let credsFileName = "oauth_creds.json"
     private static let loginTimeout: TimeInterval = 180
+    private static let cliUsageTimeout: TimeInterval = 25
 
     func beginAdd() async throws -> AddAccountResult {
         let accountID = UUID()
@@ -76,8 +80,21 @@ struct AgyAdapter: VendorAdapter {
         let dir = try CredentialStore.createDirectory(for: ref)
         let prior = Self.readCredentials(home: dir)
         do {
-            // Extend the stored session first: no Terminal while its refresh token works.
-            if let prior, let refresh = prior.refreshToken, !refresh.isEmpty {
+            // Extend the stored session first: no Terminal while the stored session works.
+            var cliChecked = false
+            if Self.readCLITokenFile(home: dir) != nil,
+               let binary = Self.locateAgyBinary()
+            {
+                switch await Self.probeUsageViaCLI(binary: binary, home: dir, fetchedAt: Date()) {
+                case .snapshot(let snap):
+                    cliChecked = true
+                    if Self.usageSmokeDecision(snap) != .reject { return ref }
+                    Log.auth.info("reauth vendor=agy step=login reason=cliUsageRejected")
+                case .unsupportedCommand:
+                    break
+                }
+            }
+            if !cliChecked, let prior, let refresh = prior.refreshToken, !refresh.isEmpty {
                 switch await Self.refreshAccessToken(refresh) {
                 case .success(let access, let rotated, let expiresIn):
                     let next = Self.extended(prior, access: access, rotated: rotated, expiresIn: expiresIn)
@@ -128,6 +145,19 @@ struct AgyAdapter: VendorAdapter {
     func fetchUsage(_ ref: CredentialRef) async -> UsageSnapshot {
         let now = Date()
         let dir = CredentialStore.directoryURL(for: ref)
+        guard Self.readCredentials(home: dir) != nil else {
+            return Self.errorSnapshot(.authRequired, fetchedAt: now)
+        }
+        if Self.readCLITokenFile(home: dir) != nil,
+           let binary = Self.locateAgyBinary()
+        {
+            switch await Self.probeUsageViaCLI(binary: binary, home: dir, fetchedAt: now) {
+            case .snapshot(let snap):
+                return snap
+            case .unsupportedCommand:
+                Log.auth.info("usage vendor=agy fallback=http reason=unsupportedCLICommand")
+            }
+        }
         switch await Self.freshCredentials(home: dir) {
         case .ok(let creds):
             return await Self.probeUsage(token: creds.accessToken, home: dir, fetchedAt: now)
@@ -167,20 +197,28 @@ struct AgyAdapter: VendorAdapter {
         guard readCredentials(home: home) != nil else {
             throw AgyAdapterError.reauthFailed("No credentials written.")
         }
-        let creds: AgyCreds
-        switch await freshCredentials(home: home) {
-        case .ok(let live):
-            creds = live
-        case .needsReauth:
-            throw AgyAdapterError.reauthFailed(
-                "Google refresh token was revoked. Sign in with agy, then retry."
-            )
-        case .retryLater:
-            throw AgyAdapterError.reauthFailed(
-                "Token refresh failed. Try Sign in again in a moment."
-            )
+        let snap: UsageSnapshot
+        if readCLITokenFile(home: home) != nil,
+           let binary = locateAgyBinary(),
+           case .snapshot(let cliSnap) = await probeUsageViaCLI(binary: binary, home: home, fetchedAt: Date())
+        {
+            snap = cliSnap
+        } else {
+            let creds: AgyCreds
+            switch await freshCredentials(home: home) {
+            case .ok(let live):
+                creds = live
+            case .needsReauth:
+                throw AgyAdapterError.reauthFailed(
+                    "Google refresh token was revoked. Sign in with agy, then retry."
+                )
+            case .retryLater:
+                throw AgyAdapterError.reauthFailed(
+                    "Token refresh failed. Try Sign in again in a moment."
+                )
+            }
+            snap = await probeUsage(token: creds.accessToken, home: home, fetchedAt: Date())
         }
-        let snap = await probeUsage(token: creds.accessToken, home: home, fetchedAt: Date())
         switch usageSmokeDecision(snap) {
         case .pass:
             return
@@ -190,13 +228,13 @@ struct AgyAdapter: VendorAdapter {
             throw AgyAdapterError.reauthFailed(
                 """
                 Token rejected by Google. Use Sign in again → browser sign-in:
-                  HOME='\(home.path)' agy
+                  HOME='\(home.path)' AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy login
                 """
             )
         }
     }
 
-    /// Every file that holds this account's session: ours and the CLI's.
+    /// Every file that holds this account's session: ours and the CLI's (legacy + unified).
     static func sessionFiles(home: URL) -> [URL] {
         [
             home.appendingPathComponent(".gemini", isDirectory: true)
@@ -205,6 +243,8 @@ struct AgyAdapter: VendorAdapter {
                 .appendingPathComponent(credsFileName, isDirectory: false),
             home.appendingPathComponent(credsFileName, isDirectory: false),
             home.appendingPathComponent(cliTokenPath, isDirectory: false),
+            home.appendingPathComponent(cliUnifiedTokenPath, isDirectory: false),
+            home.appendingPathComponent(unifiedSessionFlagPath, isDirectory: false),
         ]
     }
 
@@ -276,7 +316,14 @@ struct AgyAdapter: VendorAdapter {
         pollNanos: UInt64 = 1_000_000_000
     ) async throws -> AgyCreds {
         let deadline = Date().addingTimeInterval(timeout)
+        var sawLoginPID = false
+        var exitedPollsWithoutCreds = 0
+        var latestAcceptableCreds: AgyCreds?
         while true {
+            let pid = readLoginPID(home: home)
+            if pid != nil { sawLoginPID = true }
+            let loginAlive = pid.map(isProcessAlive) ?? false
+
             if let creds = readCredentials(home: home),
                isFresh(creds),
                isAcceptableLogin(
@@ -285,9 +332,24 @@ struct AgyAdapter: VendorAdapter {
                    priorRefreshToken: priorRefreshToken
                )
             {
-                return creds
+                latestAcceptableCreds = creds
+                // When launched via `agy login`, wait for the command to finish
+                // plan selection / final writes before returning the credentials.
+                if !loginAlive {
+                    return creds
+                }
+            } else if sawLoginPID && !loginAlive {
+                exitedPollsWithoutCreds += 1
+                if exitedPollsWithoutCreds >= 2 {
+                    throw AgyAdapterError.reauthFailed(
+                        "Antigravity sign-in ended before completing. Check the Terminal window and try again."
+                    )
+                }
             }
             if Date() >= deadline {
+                if let creds = latestAcceptableCreds, isFresh(creds) {
+                    return creds
+                }
                 // Reauth turns this into its own copy (`reauthError`).
                 throw AgyAdapterError.loginTimeout(reauth: false)
             }
@@ -372,18 +434,20 @@ struct AgyAdapter: VendorAdapter {
     private static let loginScriptName = ".dash-island-agy-login.command"
     private static let loginPIDName = ".dash-island-agy-login.pid"
 
-    /// TTY login in Terminal.app. Piped `agy` never shows the sign-in UI.
+    /// TTY login in Terminal.app via `agy login` with file-only token storage.
     /// The script records its PID (`exec` keeps it) so Cancel can end `agy`.
     static func launchVisibleLogin(binary: String, home: URL) async throws {
         let script = home.appendingPathComponent(loginScriptName)
         let pidFile = home.appendingPathComponent(loginPIDName)
+        try? FileManager.default.removeItem(at: pidFile)
         let body = """
         #!/bin/zsh
         export HOME=\(shellEscape(home.path))
-        unset GEMINI_API_KEY GOOGLE_API_KEY
+        export AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1
+        unset GEMINI_API_KEY GOOGLE_API_KEY GOOGLE_APPLICATION_CREDENTIALS
         echo $$ > \(shellEscape(pidFile.path))
         echo "Dash Island — sign in to Antigravity, then close this window."
-        exec \(shellEscape(binary))
+        exec \(shellEscape(binary)) login
         """
         try body.write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes(
@@ -408,13 +472,23 @@ struct AgyAdapter: VendorAdapter {
         Log.auth.info("login vendor=agy step=terminal")
     }
 
+    private static func readLoginPID(home: URL) -> Int32? {
+        let pidFile = home.appendingPathComponent(loginPIDName)
+        guard let raw = try? String(contentsOf: pidFile, encoding: .utf8),
+              let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
+              pid > 1
+        else { return nil }
+        return pid
+    }
+
+    private static func isProcessAlive(_ pid: Int32) -> Bool {
+        if kill(pid, 0) == 0 { return true }
+        return errno == EPERM
+    }
+
     /// End the Terminal `agy` of a cancelled or failed login.
     static func stopVisibleLogin(home: URL) {
-        let pidFile = home.appendingPathComponent(loginPIDName)
-        if let raw = try? String(contentsOf: pidFile, encoding: .utf8),
-           let pid = Int32(raw.trimmingCharacters(in: .whitespacesAndNewlines)),
-           pid > 1
-        {
+        if let pid = readLoginPID(home: home) {
             kill(pid, SIGTERM)
         }
         removeLoginScript(home: home)
@@ -437,8 +511,8 @@ struct AgyAdapter: VendorAdapter {
 
     static func readCredentials(home: URL) -> AgyCreds? {
         preferFresher(
-            readOAuthCredsJSONFile(home: home),
-            readCLITokenFile(home: home)
+            readCLITokenFile(home: home),
+            readOAuthCredsJSONFile(home: home)
         )
     }
 
@@ -461,9 +535,18 @@ struct AgyAdapter: VendorAdapter {
     }
 
     private static let cliTokenPath = ".gemini/antigravity-cli/antigravity-oauth-token"
+    private static let cliUnifiedTokenPath = ".gemini/antigravity-cli/antigravity-oauth-token-unified"
+    private static let unifiedSessionFlagPath = ".gemini/antigravity-unified-session"
 
     static func readCLITokenFile(home: URL) -> AgyCreds? {
-        let path = home.appendingPathComponent(cliTokenPath, isDirectory: false)
+        preferFresher(
+            readCLITokenFile(home: home, relativePath: cliUnifiedTokenPath),
+            readCLITokenFile(home: home, relativePath: cliTokenPath)
+        )
+    }
+
+    private static func readCLITokenFile(home: URL, relativePath: String) -> AgyCreds? {
+        let path = home.appendingPathComponent(relativePath, isDirectory: false)
         guard let data = try? Data(contentsOf: path) else { return nil }
         return parseKeychainBlob(data)
     }
@@ -500,6 +583,312 @@ struct AgyAdapter: VendorAdapter {
         let data = try JSONSerialization.data(withJSONObject: blob, options: [.prettyPrinted])
         let path = dir.appendingPathComponent(credsFileName, isDirectory: false)
         try CredentialStore.writeSecret(data, to: path)
+    }
+
+    enum CLIUsageOutcome {
+        case snapshot(UsageSnapshot)
+        case unsupportedCommand
+    }
+
+    /// Run `agy --no-server usage --json` in the managed HOME with file-only
+    /// token storage so `agy` handles unified/legacy token refresh and fetches
+    /// the current grouped quota summary directly.
+    static func probeUsageViaCLI(
+        binary: String,
+        home: URL,
+        fetchedAt: Date,
+        timeout: TimeInterval = cliUsageTimeout
+    ) async -> CLIUsageOutcome {
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: binary)
+        task.arguments = ["--no-server", "usage", "--json"]
+        task.currentDirectoryURL = home
+        var env = ProcessInfo.processInfo.environment
+        env["HOME"] = home.path
+        env["AGY_CLI_FORCE_FILE_TOKEN_STORAGE"] = "1"
+        env.removeValue(forKey: "GEMINI_API_KEY")
+        env.removeValue(forKey: "GOOGLE_API_KEY")
+        env.removeValue(forKey: "GOOGLE_APPLICATION_CREDENTIALS")
+        task.environment = env
+
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        task.standardInput = FileHandle.nullDevice
+        task.standardOutput = outPipe
+        task.standardError = errPipe
+
+        do {
+            try task.run()
+        } catch {
+            return .snapshot(errorSnapshot(.unavailable("agy launch failed"), fetchedAt: fetchedAt))
+        }
+
+        let outHandle = outPipe.fileHandleForReading
+        let errHandle = errPipe.fileHandleForReading
+        let outBox = PipeDataBox()
+        let errBox = PipeDataBox()
+        let group = DispatchGroup()
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            outBox.set(outHandle.readDataToEndOfFile())
+            group.leave()
+        }
+        group.enter()
+        DispatchQueue.global(qos: .utility).async {
+            errBox.set(errHandle.readDataToEndOfFile())
+            group.leave()
+        }
+
+        let exited = await LoginProcess.waitForExit(task, timeout: timeout)
+        if !exited {
+            try? outHandle.close()
+            try? errHandle.close()
+            if Task.isCancelled {
+                return .snapshot(errorSnapshot(.unavailable("cancelled"), fetchedAt: fetchedAt))
+            }
+            return .snapshot(errorSnapshot(.network("agy usage timed out"), fetchedAt: fetchedAt))
+        }
+        await waitForGroup(group, timeoutSeconds: 2)
+        let stdout = outBox.get()
+        let stderr = errBox.get()
+
+        if task.terminationStatus == 0 {
+            let snap = parseCLIUsageResponse(data: stdout, fetchedAt: fetchedAt)
+            if snap.error == nil {
+                syncManagedCredentials(home: home)
+            }
+            return .snapshot(snap)
+        }
+        return classifyCLIUsageFailure(
+            status: task.terminationStatus,
+            stdout: stdout,
+            stderr: stderr,
+            fetchedAt: fetchedAt
+        )
+    }
+
+    private static func waitForGroup(_ group: DispatchGroup, timeoutSeconds: Double) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let resumed = OSAllocatedUnfairLock(initialState: false)
+            let finish: @Sendable () -> Void = {
+                let shouldResume = resumed.withLock { done -> Bool in
+                    if done { return false }
+                    done = true
+                    return true
+                }
+                if shouldResume { continuation.resume() }
+            }
+            group.notify(queue: .global(qos: .utility), execute: finish)
+            DispatchQueue.global(qos: .utility).asyncAfter(
+                deadline: .now() + timeoutSeconds,
+                execute: finish
+            )
+        }
+    }
+
+    private final class PipeDataBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        func set(_ value: Data) {
+            lock.lock()
+            data = value
+            lock.unlock()
+        }
+        func get() -> Data {
+            lock.lock()
+            defer { lock.unlock() }
+            return data
+        }
+    }
+
+    static func classifyCLIUsageFailure(
+        status: Int32,
+        stdout: Data,
+        stderr: Data,
+        fetchedAt: Date = Date()
+    ) -> CLIUsageOutcome {
+        let combined = [
+            String(data: stderr, encoding: .utf8) ?? "",
+            String(data: stdout, encoding: .utf8) ?? "",
+        ]
+        .joined(separator: "\n")
+        .lowercased()
+
+        if combined.contains("unknown command") || combined.contains("flag provided but not defined") {
+            return .unsupportedCommand
+        }
+        let authMarkers = [
+            "please sign in",
+            "not signed in",
+            "not logged in",
+            "invalid_grant",
+            "unauthenticated",
+            "unauthorized",
+            "re-authenticate",
+            "token expired",
+            "run 'agy login'",
+            "run `agy login`",
+        ]
+        if authMarkers.contains(where: { combined.contains($0) }) {
+            return .snapshot(errorSnapshot(.authRequired, fetchedAt: fetchedAt))
+        }
+        if combined.contains("429") || combined.contains("rate limit")
+            || combined.contains("resource_exhausted") || combined.contains("too many requests")
+        {
+            return .snapshot(errorSnapshot(.rateLimited(retryAfter: nil), fetchedAt: fetchedAt))
+        }
+        if combined.contains("deadline exceeded") || combined.contains("timed out")
+            || combined.contains("no such host") || combined.contains("connection refused")
+            || combined.contains("network is unreachable")
+        {
+            return .snapshot(errorSnapshot(.network("agy usage network error"), fetchedAt: fetchedAt))
+        }
+        Log.auth.warn("usage vendor=agy cliExit=\(status)")
+        return .snapshot(errorSnapshot(.unavailable("agy usage failed (exit \(status))"), fetchedAt: fetchedAt))
+    }
+
+    /// Parse `agy usage --json` output into rings and hover windows.
+    static func parseCLIUsageResponse(data: Data, fetchedAt: Date = Date()) -> UsageSnapshot {
+        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return errorSnapshot(.parse("invalid agy usage JSON"), fetchedAt: fetchedAt)
+        }
+        if let status = obj["status"] as? String,
+           !status.isEmpty,
+           status.uppercased() != "SUCCESS"
+        {
+            let errText = ((obj["error"] as? String) ?? (obj["response"] as? String) ?? "").lowercased()
+            if errText.contains("sign in") || errText.contains("unauthenticated") || errText.contains("invalid_grant") {
+                return errorSnapshot(.authRequired, fetchedAt: fetchedAt)
+            }
+            return errorSnapshot(.unavailable("agy usage status: \(status)"), fetchedAt: fetchedAt)
+        }
+
+        let payload: [String: Any]
+        if let command = obj["command"] as? [String: Any],
+           let commandData = command["data"] as? [String: Any]
+        {
+            payload = commandData
+        } else {
+            payload = obj
+        }
+
+        guard let groups = payload["groups"] as? [[String: Any]] else {
+            return errorSnapshot(.parse("missing usage groups"), fetchedAt: fetchedAt)
+        }
+
+        struct Candidate {
+            let order: Int
+            let groupName: String
+            let window: WindowUsage
+        }
+
+        var candidates: [Candidate] = []
+        var order = 0
+        for group in groups {
+            let groupName = (group["name"] as? String)
+                ?? (group["displayName"] as? String)
+                ?? ""
+            let buckets = (group["buckets"] as? [[String: Any]]) ?? []
+            let multiBucket = buckets.count > 1
+            for bucket in buckets {
+                guard let remaining = cliRemainingFraction(bucket), remaining.isFinite else { continue }
+                let used = min(1, max(0, 1 - remaining))
+                let kind = cliBucketKind(bucket)
+                let reset = parseResetTime(bucket["reset_time"] ?? bucket["resetTime"])
+                let bucketID = (bucket["id"] as? String) ?? (bucket["bucketId"] as? String)
+                let bucketName = (bucket["name"] as? String) ?? (bucket["displayName"] as? String)
+                let label: String
+                if !groupName.isEmpty {
+                    if multiBucket, kind != .unknown {
+                        label = "\(groupName) \(kind.shortLabel)"
+                    } else if multiBucket, let bucketName, !bucketName.isEmpty {
+                        label = "\(groupName) (\(bucketName))"
+                    } else {
+                        label = groupName
+                    }
+                } else {
+                    label = bucketName ?? bucketID ?? kind.shortLabel
+                }
+                var window = WindowUsage(usedFraction: used, resetAt: reset, kind: kind, labelOverride: label)
+                window.burnModelID = bucketID ?? "\(groupName):\(kind.rawValue)"
+                candidates.append(Candidate(order: order, groupName: groupName, window: window))
+                order += 1
+            }
+        }
+
+        func kindRank(_ kind: UsageWindowKind) -> Int {
+            switch kind {
+            case .fiveHour: return 0
+            case .weekly: return 1
+            case .monthly: return 2
+            case .unknown: return 3
+            }
+        }
+
+        candidates.sort { a, b in
+            if abs(a.window.usedFraction - b.window.usedFraction) > 0.000_001 {
+                return a.window.usedFraction > b.window.usedFraction
+            }
+            let ra = kindRank(a.window.kind)
+            let rb = kindRank(b.window.kind)
+            if ra != rb { return ra < rb }
+            return a.order < b.order
+        }
+
+        guard let first = candidates.first else {
+            var empty = WindowUsage(usedFraction: 0, kind: .unknown)
+            empty.reported = false
+            return UsageSnapshot(primary: empty, plan: "agy", fetchedAt: fetchedAt)
+        }
+
+        let remaining = Array(candidates.dropFirst())
+        let secondaryCandidate: Candidate?
+        if first.window.kind == .weekly {
+            secondaryCandidate = remaining.first(where: { $0.groupName == first.groupName && $0.window.kind == .fiveHour })
+                ?? remaining.first(where: { $0.window.kind == .fiveHour })
+        } else {
+            secondaryCandidate = remaining.first(where: { $0.groupName == first.groupName && $0.window.kind == .weekly })
+                ?? remaining.first(where: { $0.window.kind == .weekly })
+        }
+
+        let rest = remaining
+            .filter { $0.order != secondaryCandidate?.order }
+            .map(\.window)
+        let tertiary = UsageRingLayout.preferredTertiary(from: rest)
+        return UsageSnapshot(
+            primary: first.window,
+            secondary: secondaryCandidate?.window,
+            tertiary: tertiary,
+            extras: UsageRingLayout.remainingExtras(extras: rest, tertiary: tertiary),
+            plan: "agy",
+            fetchedAt: fetchedAt
+        )
+    }
+
+    private static func cliRemainingFraction(_ bucket: [String: Any]) -> Double? {
+        if let n = bucket["remaining_fraction"] as? Double { return n }
+        if let n = bucket["remaining_fraction"] as? Int { return Double(n) }
+        if let n = bucket["remainingFraction"] as? Double { return n }
+        if let n = bucket["remainingFraction"] as? Int { return Double(n) }
+        if bucket["disabled"] as? Bool == true { return nil }
+        return (bucket["reset_time"] != nil || bucket["resetTime"] != nil) ? 0 : nil
+    }
+
+    private static func cliBucketKind(_ bucket: [String: Any]) -> UsageWindowKind {
+        let source = [
+            bucket["window"] as? String,
+            bucket["id"] as? String,
+            bucket["name"] as? String,
+        ]
+        .compactMap { $0 }
+        .joined(separator: " ")
+        .lowercased()
+        if source.contains("5h") || source.contains("5-hour") || source.contains("five hour") || source.contains("five_hour") {
+            return .fiveHour
+        }
+        if source.contains("week") || source.contains("7d") { return .weekly }
+        if source.contains("month") { return .monthly }
+        return .unknown
     }
 
     /// `fetchAvailableModels` → rings. Dedupes repeated observations only within a model.
@@ -753,7 +1142,24 @@ struct AgyAdapter: VendorAdapter {
         if let home, let cached = readCachedProjectID(home: home) {
             return cached
         }
-        var req = URLRequest(url: loadCodeAssistURL)
+        var lastError: CodeAssistError = .noProject
+        for url in [loadCodeAssistURL, fallbackLoadCodeAssistURL] {
+            do {
+                let project = try await fetchProjectID(from: url, token: token)
+                if let home { writeCachedProjectID(project, home: home) }
+                return project
+            } catch let error as CodeAssistError {
+                lastError = error
+                if case .http(let status) = error, status == 401 || status == 403 {
+                    throw error
+                }
+            }
+        }
+        throw lastError
+    }
+
+    private static func fetchProjectID(from url: URL, token: String) async throws -> String {
+        var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
@@ -778,21 +1184,15 @@ struct AgyAdapter: VendorAdapter {
         guard let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw CodeAssistError.noProject
         }
-        let project: String?
         if let s = obj["cloudaicompanionProject"] as? String, !s.isEmpty {
-            project = s
-        } else if let wrapped = obj["cloudaicompanionProject"] as? [String: Any],
-                  let s = wrapped["id"] as? String, !s.isEmpty
+            return s
+        }
+        if let wrapped = obj["cloudaicompanionProject"] as? [String: Any],
+           let s = wrapped["id"] as? String, !s.isEmpty
         {
-            project = s
-        } else {
-            project = nil
+            return s
         }
-        guard let project else {
-            throw CodeAssistError.noProject
-        }
-        if let home { writeCachedProjectID(project, home: home) }
-        return project
+        throw CodeAssistError.noProject
     }
 
     private static func cachedProjectURL(home: URL) -> URL {
@@ -943,11 +1343,13 @@ struct AgyAdapter: VendorAdapter {
         return ids
     }
 
-    /// Secrets are packed back-to-back (`GOCSPX-…GOCSPX-…https://`). Stop at the
-    /// next marker or `http` so we don't swallow a URL.
-    private static func scanEmbeddedClientSecrets(_ data: Data) -> [String] {
+    /// Secrets are packed back-to-back in Go string tables without NUL terminators.
+    /// Google OAuth `GOCSPX-` secrets are 35 characters (`GOCSPX-` + 28); include
+    /// that exact length first so trailing packed symbols do not corrupt them.
+    static func scanEmbeddedClientSecrets(_ data: Data) -> [String] {
         let marker = Data("GOCSPX-".utf8)
         let http = Data("http".utf8)
+        let standardLength = 35
         var secrets: [String] = []
         var search = data.startIndex
         while search < data.endIndex, let range = data[search...].range(of: marker) {
@@ -968,9 +1370,13 @@ struct AgyAdapter: VendorAdapter {
                 end = data.index(after: end)
             }
             if let s = String(data: data[range.lowerBound..<end], encoding: .ascii),
-               s.count >= 20, s.count <= 50, !secrets.contains(s)
+               s.count >= 20, s.count <= 50
             {
-                secrets.append(s)
+                if s.count > standardLength {
+                    let trimmed = String(s.prefix(standardLength))
+                    if !secrets.contains(trimmed) { secrets.append(trimmed) }
+                }
+                if !secrets.contains(s) { secrets.append(s) }
             }
             search = range.upperBound
         }
