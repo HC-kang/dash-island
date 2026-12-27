@@ -52,23 +52,10 @@ struct AgyAdapter: VendorAdapter {
     private static let loginTimeout: TimeInterval = 180
 
     func beginAdd() async throws -> AddAccountResult {
-        let accountID = UUID()
-        let ref = accountID.uuidString
-        do {
-            let dir = try CredentialStore.createDirectory(for: ref)
-            do {
-                try await runLogin(home: dir)
-                try await Self.verifyUsageAccess(home: dir)
-                let short = String(ref.prefix(8))
-                return AddAccountResult(vendorID: id, label: "Antigravity \(short)", credentialRef: ref)
-            } catch {
-                Self.clearManagedCredentials(home: dir)
-                try? CredentialStore.removeDirectory(for: ref)
-                throw error
-            }
-        } catch {
-            try? CredentialStore.removeDirectory(for: ref)
-            throw error
+        try await addAccount(discard: Self.clearManagedCredentials) { dir, short in
+            try await runLogin(home: dir)
+            try await Self.verifyUsageAccess(home: dir)
+            return "Antigravity \(short)"
         }
     }
 
@@ -141,22 +128,6 @@ struct AgyAdapter: VendorAdapter {
         }
     }
 
-    enum UsageSmokeDecision: Equatable {
-        case pass
-        case reject
-        case softKeep
-    }
-
-    static func usageSmokeDecision(_ snapshot: UsageSnapshot) -> UsageSmokeDecision {
-        guard let err = snapshot.error else { return .pass }
-        switch err {
-        case .authRequired:
-            return .reject
-        case .rateLimited, .network, .parse, .unavailable:
-            return .softKeep
-        }
-    }
-
     static func isFresh(_ creds: AgyCreds, slack: TimeInterval = 60) -> Bool {
         guard !creds.accessToken.isEmpty else { return false }
         guard let exp = creds.expiryDate else { return true }
@@ -215,25 +186,6 @@ struct AgyAdapter: VendorAdapter {
         }
         CredentialStore.removeLastGoodUsage(inDirectory: home)
         Log.auth.info("clearCreds vendor=agy ref=\(String(home.lastPathComponent.prefix(8)))")
-    }
-
-    static func isAcceptableLogin(
-        _ creds: AgyCreds,
-        priorAccessToken: String?,
-        priorRefreshToken: String? = nil
-    ) -> Bool {
-        guard !creds.accessToken.isEmpty else { return false }
-        if let priorAccessToken, !priorAccessToken.isEmpty,
-           creds.accessToken == priorAccessToken
-        {
-            return false
-        }
-        if let priorRefreshToken, !priorRefreshToken.isEmpty,
-           let harvested = creds.refreshToken, harvested == priorRefreshToken
-        {
-            return false
-        }
-        return true
     }
 
     /// Visible `agy` sign-in in Terminal with `HOME` = the managed folder.
@@ -346,26 +298,14 @@ struct AgyAdapter: VendorAdapter {
             payload = data
         }
         if let nested = parseOAuthCredsJSON(payload) { return nested }
-        guard let obj = try? JSONSerialization.jsonObject(with: payload) as? [String: Any] else {
-            return nil
-        }
+        guard let obj = payload.jsonObject else { return nil }
         let token = (obj["token"] as? [String: Any]) ?? obj
         guard let access = token["access_token"] as? String, !access.isEmpty else { return nil }
         let refresh = token["refresh_token"] as? String
-        let expiry: Date?
-        if let s = token["expiry"] as? String {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let plain = ISO8601DateFormatter()
-            plain.formatOptions = [.withInternetDateTime]
-            expiry = iso.date(from: s) ?? plain.date(from: s)
-        } else {
-            expiry = nil
-        }
         return AgyCreds(
             accessToken: access,
             refreshToken: (refresh?.isEmpty == false) ? refresh : nil,
-            expiryDate: expiry
+            expiryDate: (token["expiry"] as? String).flatMap(JSONDate().iso)
         )
     }
 
@@ -570,7 +510,7 @@ struct AgyAdapter: VendorAdapter {
             case 401, 403:
                 return errorSnapshot(.authRequired, fetchedAt: fetchedAt)
             case 429:
-                return errorSnapshot(.rateLimited(retryAfter: retryAfterDate(from: http)), fetchedAt: fetchedAt)
+                return errorSnapshot(.rateLimited(retryAfter: http.retryAfterDate), fetchedAt: fetchedAt)
             default:
                 return errorSnapshot(.network("HTTP \(http.statusCode)"), fetchedAt: fetchedAt)
             }
@@ -695,22 +635,13 @@ struct AgyAdapter: VendorAdapter {
         clientID: String,
         clientSecret: String
     ) async -> TokenRefreshResult {
-        var req = URLRequest(url: tokenURL)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        var req = TokenHost.request(tokenURL, body: TokenHost.form([
+            "client_id": clientID,
+            "client_secret": clientSecret,
+            "refresh_token": refreshToken,
+            "grant_type": "refresh_token",
+        ]))
         req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        let form = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        func enc(_ s: String) -> String {
-            s.addingPercentEncoding(withAllowedCharacters: form) ?? s
-        }
-        let body = [
-            "client_id=\(enc(clientID))",
-            "client_secret=\(enc(clientSecret))",
-            "refresh_token=\(enc(refreshToken))",
-            "grant_type=refresh_token",
-        ].joined(separator: "&")
-        req.httpBody = body.data(using: .utf8)
-        req.timeoutInterval = 12
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -857,14 +788,7 @@ struct AgyAdapter: VendorAdapter {
     }
 
     private static func parseResetTime(_ raw: Any?) -> Date? {
-        if let s = raw as? String {
-            let iso = ISO8601DateFormatter()
-            iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            let plain = ISO8601DateFormatter()
-            plain.formatOptions = [.withInternetDateTime]
-            return iso.date(from: s) ?? plain.date(from: s)
-        }
-        return nil
+        (raw as? String).flatMap(JSONDate().iso)
     }
 
     static func shortModelLabel(_ modelId: String) -> String {
@@ -1012,21 +936,5 @@ struct AgyAdapter: VendorAdapter {
             return nil
         }
         return nil
-    }
-
-    private static func retryAfterDate(from http: HTTPURLResponse) -> Date? {
-        guard let raw = http.value(forHTTPHeaderField: "Retry-After"),
-              let seconds = TimeInterval(raw)
-        else { return nil }
-        return Date().addingTimeInterval(seconds)
-    }
-
-    private static func errorSnapshot(_ error: UsageError, fetchedAt: Date) -> UsageSnapshot {
-        UsageSnapshot(
-            primary: WindowUsage(usedFraction: 0, kind: .unknown),
-            plan: nil,
-            fetchedAt: fetchedAt,
-            error: error
-        )
     }
 }

@@ -194,7 +194,7 @@ enum AgyAdapterSuite {
                 plan: "agy",
                 fetchedAt: Date()
             )
-            try assertEqual(AgyAdapter.usageSmokeDecision(ok), AgyAdapter.UsageSmokeDecision.pass)
+            try assertEqual(AgyAdapter.usageSmokeDecision(ok), UsageSmokeDecision.pass)
             try assertEqual(
                 AgyAdapter.usageSmokeDecision(
                     UsageSnapshot(
@@ -203,7 +203,7 @@ enum AgyAdapterSuite {
                         error: .authRequired
                     )
                 ),
-                AgyAdapter.UsageSmokeDecision.reject
+                UsageSmokeDecision.reject
             )
         }
 

@@ -80,7 +80,7 @@ enum LimitResetSuite {
             try assertEqual(o?.available, 2)
             try assertEqual(o?.grantID, "g2")
             try assertEqual(o?.clears ?? [], ["five_hour", "seven_day"])
-            try assertEqual(o?.expiresAt?.timeIntervalSince1970 ?? -1, 1_792_627_200, accuracy: 0.5)
+            try assertEqual(o?.expiresAt?.timeIntervalSince1970, 1_792_627_200, accuracy: 0.5)
             try assertTrue(o?.canUse == true)
         }
 
@@ -142,14 +142,14 @@ enum LimitResetSuite {
             let empty = FileManager.default.temporaryDirectory.appendingPathComponent("no-claude-\(UUID().uuidString)")
             try assertEqual(ClaudeAdapter.resetUserAgent(versionsDir: empty),
                             "claude-cli/\(ClaudeAdapter.resetFallbackCLIVersion) (external, cli)")
-            let req = ClaudeAdapter.oauthRequest(url: ClaudeAdapter.limitResetOfferURL, token: "t")
-            try assertTrue(req.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("claude-cli/") == true)
+            let offer = ClaudeAdapter.resetRequest(url: ClaudeAdapter.limitResetOfferURL, token: "t")
+            let use = ClaudeAdapter.limitResetRequest(token: "t", organizationID: "org", grantID: "g", requestID: "r")
+            for req in [offer, use] {
+                try assertTrue(req?.value(forHTTPHeaderField: "User-Agent")?.hasPrefix("claude-cli/") == true)
+            }
         }
 
-        failures += check("organization id comes from .claude.json oauthAccount") {
-            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("reset-org-\(UUID().uuidString)")
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("organization id comes from .claude.json oauthAccount") { dir in
             try assertTrue(ClaudeAdapter.organizationID(configDir: dir) == nil)
             try Data(#"{"oauthAccount":{"organizationUuid":"org-9"}}"#.utf8)
                 .write(to: dir.appendingPathComponent(".claude.json"))
