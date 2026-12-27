@@ -64,9 +64,8 @@ enum TokenHostSuite {
             }
         }
 
-        failures += await checkAsync("Grok token host 429 is a soft quiet, not a usage 429") {
-            let home = try grokHome()
-            defer { try? FileManager.default.removeItem(at: home) }
+        failures += await checkInTempDirAsync("Grok token host 429 is a soft quiet, not a usage 429") { home in
+            try writeGrokLogin(in: home)
             let outcome = await StubHTTP.with(status: 429, body: "", headers: ["Retry-After": "60"]) {
                 await GrokAdapter.refreshManagedSession(grokHome: home)
             }
@@ -77,9 +76,8 @@ enum TokenHostSuite {
             try assertTrue(retryAt != nil, "429 carries a retry time")
         }
 
-        failures += await checkAsync("Grok 401 without invalid_grant keeps the session") {
-            let home = try grokHome()
-            defer { try? FileManager.default.removeItem(at: home) }
+        failures += await checkInTempDirAsync("Grok 401 without invalid_grant keeps the session") { home in
+            try writeGrokLogin(in: home)
             let outcome = await StubHTTP.with(status: 401, body: "<html>edge</html>") {
                 await GrokAdapter.refreshManagedSession(grokHome: home)
             }
@@ -92,9 +90,8 @@ enum TokenHostSuite {
             try assertEqual(dead, .rejected)
         }
 
-        failures += await checkAsync("Codex forced refresh on a busy token host is soft, not reconnect") {
-            let home = try codexHome()
-            defer { try? FileManager.default.removeItem(at: home) }
+        failures += await checkInTempDirAsync("Codex forced refresh on a busy token host is soft, not reconnect") { home in
+            try writeCodexLogin(in: home)
             for status in [429, 502] {
                 let outcome = await StubHTTP.with(status: status, body: "") {
                     await CodexAdapter.refreshManagedCredentials(codexHome: home, force: true)
@@ -109,19 +106,13 @@ enum TokenHostSuite {
             try assertEqual(dead, .rejected)
         }
 
-        failures += await checkAsync("rotated tokens that fail to land on disk are not a success") {
+        failures += await checkInTempDirAsync("rotated tokens that fail to land on disk are not a success") { root in
             let fresh = #"{"access_token":"at-new","refresh_token":"rt-new","expires_in":3600}"#
-            let grok = try grokHome()
-            let codex = try codexHome()
-            defer {
-                for dir in [grok, codex] {
-                    try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-                    try? FileManager.default.removeItem(at: dir)
-                }
-            }
-            for dir in [grok, codex] {
-                try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
-            }
+            let grok = root.appendingPathComponent("grok"), codex = root.appendingPathComponent("codex")
+            defer { for dir in [grok, codex] { removeTempDir(dir) } }
+            try writeGrokLogin(in: grok)
+            try writeCodexLogin(in: codex)
+            for dir in [grok, codex] { try setMode(0o500, dir) }
             let grokOutcome = await StubHTTP.with(status: 200, body: fresh) {
                 await GrokAdapter.refreshManagedSession(grokHome: grok)
             }
@@ -140,77 +131,4 @@ enum TokenHostSuite {
 
         return failures
     }
-
-    private static func tempHome(_ tag: String) throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dash-island-\(tag)-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
-    private static func grokHome() throws -> URL {
-        let home = try tempHome("grok")
-        let auth = #"{"https://auth.x.ai::client-1":{"key":"tok","refresh_token":"rt","expires_at":"2020-01-01T00:00:00Z"}}"#
-        try Data(auth.utf8).write(to: home.appendingPathComponent("auth.json"))
-        return home
-    }
-
-    private static func codexHome() throws -> URL {
-        let home = try tempHome("codex")
-        let auth = #"{"tokens":{"access_token":"at","refresh_token":"rt"}}"#
-        try Data(auth.utf8).write(to: home.appendingPathComponent("auth.json"))
-        return home
-    }
-}
-
-/// Answers every `URLSession.shared` request in-process; tests never reach a vendor.
-final class StubHTTP: URLProtocol {
-    typealias Answer = (status: Int, body: String, headers: [String: String])
-
-    nonisolated(unsafe) static var route: ((URLRequest) -> Answer)?
-    /// Requests answered since the last `with` began.
-    nonisolated(unsafe) static var requestCount = 0
-    /// Their URLs, in order.
-    nonisolated(unsafe) static var requestURLs: [URL] = []
-
-    static func with<T>(
-        status: Int,
-        body: String,
-        headers: [String: String] = [:],
-        _ run: () async -> T
-    ) async -> T {
-        await with(route: { _ in (status, body, headers) }, run)
-    }
-
-    /// One answer per request, e.g. by host or by `Authorization` header.
-    static func with<T>(route: @escaping (URLRequest) -> Answer, _ run: () async -> T) async -> T {
-        self.route = route
-        requestCount = 0
-        requestURLs = []
-        URLProtocol.registerClass(StubHTTP.self)
-        defer {
-            URLProtocol.unregisterClass(StubHTTP.self)
-            self.route = nil
-        }
-        return await run()
-    }
-
-    override class func canInit(with request: URLRequest) -> Bool { true }
-    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
-
-    override func startLoading() {
-        Self.requestCount += 1
-        if let url = request.url { Self.requestURLs.append(url) }
-        guard let stub = Self.route?(request), let url = request.url,
-              let http = HTTPURLResponse(url: url, statusCode: stub.status, httpVersion: "HTTP/1.1", headerFields: stub.headers)
-        else {
-            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
-            return
-        }
-        client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)
-        client?.urlProtocol(self, didLoad: Data(stub.body.utf8))
-        client?.urlProtocolDidFinishLoading(self)
-    }
-
-    override func stopLoading() {}
 }

@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 
 enum ImpactEvidenceSuite {
     @MainActor static func run() -> Int {
@@ -65,8 +64,7 @@ enum ImpactEvidenceSuite {
             try assertTrue((try? ReceiptReader.compare([], now: now)) == nil)
         }
         func account(_ provider: String) -> Account {
-            Account(id: UUID(), vendorID: provider, label: "Fixture", credentialRef: UUID().uuidString,
-                    sortIndex: 0, createdAt: Date(timeIntervalSince1970: 1_600_000_000), lastAuthenticatedAt: nil)
+            .fixture(vendor: provider, createdAt: Date(timeIntervalSince1970: 1_600_000_000))
         }
         func audit(_ source: Account, _ target: Account) -> ContinuityCheck {
             ContinuityCheck(source: source, target: target, issued: now.addingTimeInterval(-1200),
@@ -86,33 +84,21 @@ enum ImpactEvidenceSuite {
                 try assertTrue(evidence.evaluate(cases) == nil)
             }
         }
-        failures += check("read-only captured calls join Codex and Claude on direct session keys, rejecting duplicate identities and late logins") {
-            let fm = FileManager.default
+        failures += checkInTempDir("read-only captured calls join Codex and Claude on direct session keys, rejecting duplicate identities and late logins") { dir in
             for vendor in ["claude","codex"] {
-                let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-                let folder = root.appendingPathComponent("tracking")
-                try fm.createDirectory(at: folder, withIntermediateDirectories: true)
-                defer { try? fm.removeItem(at: root) }
+                let root = dir.appendingPathComponent(vendor)
                 let a = account(vendor), b = account(vendor)
-                func match(_ row: Account, _ identity: String) throws {
-                    let home = root.appendingPathComponent("accounts").appendingPathComponent(row.credentialRef)
-                    try fm.createDirectory(at: home, withIntermediateDirectories: true)
-                    try DashboardActivity.match(row,identity).write(to: home.appendingPathComponent("usage-match"))
-                }
+                func match(_ row: Account, _ identity: String) throws { try writeUsageMatch(row, identity: identity, root: root) }
                 try match(a,"a")
                 try match(b,"b")
                 let id = UUID()
-                var db: OpaquePointer?
-                try assertEqual(sqlite3_open(folder.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
-                defer { sqlite3_close(db) }
-                func sql(_ text: String) throws { try assertEqual(sqlite3_exec(db, text, nil, nil, nil), SQLITE_OK) }
-                try sql("CREATE TABLE usage_events(provider TEXT,identity TEXT,event_id TEXT,timestamp REAL,model TEXT,input INTEGER,output INTEGER,cache_write INTEGER,cache_read INTEGER,dollars REAL)")
-                try sql("CREATE TABLE claude_sessions(identity TEXT,event_id TEXT,digest BLOB)")
+                let db = try TestDatabase.calls(in: root.appendingPathComponent("tracking"))
+                try db.addSessions()
                 for (i,offset) in [1250,900,300].enumerated() {
                     let owner = i == 0 ? "a" : "b"
                     let key = vendor == "claude" ? "request-\(i)" : "\(id):\(i+1)"
-                    try sql("INSERT INTO usage_events VALUES('\(vendor)','\(owner)','\(key)',\(1800000000-offset),'model',5,6,0,0,NULL)")
-                    if vendor == "claude" { try sql("INSERT INTO claude_sessions VALUES('\(owner)','\(key)',x'\(String(repeating:"ab",count:32))')") }
+                    try db.run("INSERT INTO usage_events VALUES('\(vendor)','\(owner)','\(key)',\(1800000000-offset),'model',5,6,0,0,NULL)")
+                    if vendor == "claude" { try db.run("INSERT INTO claude_sessions VALUES('\(owner)','\(key)',x'\(String(repeating:"ab",count:32))')") }
                 }
                 try assertEqual(audit(a,b).read(root:root,now:now), .across)
                 try assertTrue(audit(a,b).read(root:root,now:now.addingTimeInterval(-5)) == nil)
@@ -122,14 +108,13 @@ enum ImpactEvidenceSuite {
                 try match(b,"a")
                 try assertTrue(audit(a,b).read(root:root,now:now) == nil)
                 try match(b,"b")
-                try sql("UPDATE usage_events SET output=0 WHERE timestamp=1799999700")
+                try db.run("UPDATE usage_events SET output=0 WHERE timestamp=1799999700")
                 try assertTrue(audit(a,b).read(root:root,now:now) == nil)
             }
         }
         failures += check("feedback is optional, reversible and limited to delivered alerts before a full observation") {
-            let name = "Impact-" + UUID().uuidString
-            let prefs = UserDefaults(suiteName:name)!
-            defer { prefs.removePersistentDomain(forName:name) }
+            let defaults = TestDefaults(), prefs = defaults.store
+            defer { defaults.remove() }
             let sent = Date().addingTimeInterval(-600)
             let rows = [WarningReceipt(id:"yes",sent:sent,early:false,state:.delivered,delivered:sent,full:Date()),
                         WarningReceipt(id:"unknown",sent:sent,early:true,state:.accepted,full:Date())]

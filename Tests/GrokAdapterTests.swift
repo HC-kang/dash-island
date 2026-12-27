@@ -4,6 +4,7 @@ enum GrokAdapterSuite {
     static func run() -> Int {
         print("GrokAdapterSuite")
         var failures = 0
+        func parse(_ json: String) -> UsageSnapshot { GrokAdapter.parseCreditsResponse(data: Data(json.utf8)) }
 
         failures += check("parse weekly creditUsagePercent → usedFraction") {
             let json = """
@@ -19,25 +20,18 @@ enum GrokAdapterSuite {
               }
             }
             """
-            let snap = GrokAdapter.parseCreditsResponse(
-                data: Data(json.utf8),
-                fetchedAt: Date(timeIntervalSince1970: 0)
-            )
+            let snap = parse(json)
             try assertEqual(snap.error, nil as UsageError?)
             try assertEqual(snap.plan, "SuperGrok")
             try assertEqual(snap.primary.usedFraction, 0.42, accuracy: 0.0001)
             // 2026-07-07T18:36:14Z
-            try assertEqual(
-                snap.primary.resetAt?.timeIntervalSince1970 ?? -1,
-                1_783_449_374,
-                accuracy: 1
-            )
+            try assertEqual(snap.primary.resetAt?.timeIntervalSince1970, 1_783_449_374, accuracy: 1)
             try assertTrue(snap.secondary == nil)
         }
 
         failures += check("creditUsagePercent always ÷100 even when small") {
             let json = #"{ "config": { "creditUsagePercent": 0.5 } }"#
-            let snap = GrokAdapter.parseCreditsResponse(data: Data(json.utf8))
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 0.005, accuracy: 0.00001)
         }
 
@@ -56,7 +50,7 @@ enum GrokAdapterSuite {
               }
             }
             """
-            let snap = GrokAdapter.parseCreditsResponse(data: Data(json.utf8))
+            let snap = parse(json)
             try assertEqual(snap.error, nil as UsageError?)
             try assertEqual(snap.primary.usedFraction, 0, accuracy: 0.0001)
             try assertTrue(snap.primary.resetAt != nil)
@@ -101,21 +95,17 @@ enum GrokAdapterSuite {
             try assertEqual(snap.error, nil as UsageError?)
             try assertEqual(snap.plan, "SuperGrok")
             try assertEqual(snap.primary.usedFraction, 837.0 / 150_000.0, accuracy: 0.00001)
-            try assertEqual(
-                snap.primary.resetAt?.timeIntervalSince1970 ?? -1,
-                1_785_542_400,
-                accuracy: 1
-            )
+            try assertEqual(snap.primary.resetAt?.timeIntervalSince1970, 1_785_542_400, accuracy: 1)
         }
 
         failures += check("config without weekly % is not reported") {
-            let snap = GrokAdapter.parseCreditsResponse(data: Data(#"{"config":{"subscriptionTier":"Free"}}"#.utf8))
+            let snap = parse(#"{"config":{"subscriptionTier":"Free"}}"#)
             try assertEqual(snap.error, nil as UsageError?)
             try assertTrue(!snap.primary.isReported)
         }
 
         failures += check("no config → unavailable") {
-            let snap = GrokAdapter.parseCreditsResponse(data: Data("{}".utf8))
+            let snap = parse("{}")
             try assertEqual(
                 snap.error,
                 UsageError.unavailable("Grok billing response did not include config")
@@ -123,14 +113,14 @@ enum GrokAdapterSuite {
         }
 
         failures += check("invalid JSON → parse error") {
-            let snap = GrokAdapter.parseCreditsResponse(data: Data("not-json".utf8))
+            let snap = parse("not-json")
             try assertEqual(snap.error, UsageError.parse("parse error"))
         }
 
         failures += check("huge monthly money values never trap") {
             let config: [String: Any] = ["monthlyLimit": ["val": 1e21], "used": ["val": "1e20"]]
             let window = GrokAdapter.mapMonthlyUsage(config)
-            try assertEqual(window?.usedFraction ?? -1, 0.1, accuracy: 0.0001)
+            try assertEqual(window?.usedFraction, 0.1, accuracy: 0.0001)
             try assertTrue(window?.usedTokens == nil)
             try assertTrue(GrokAdapter.numberValue("inf") == nil)
         }
@@ -151,13 +141,13 @@ enum GrokAdapterSuite {
 
         failures += check("clamp creditUsagePercent above 100") {
             let json = #"{ "config": { "creditUsagePercent": 150 } }"#
-            let snap = GrokAdapter.parseCreditsResponse(data: Data(json.utf8))
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 1.0, accuracy: 0.0001)
         }
 
         failures += check("flat (non-nested) creditUsagePercent") {
             let json = #"{ "creditUsagePercent": 10, "subscriptionTier": "Free" }"#
-            let snap = GrokAdapter.parseCreditsResponse(data: Data(json.utf8))
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 0.10, accuracy: 0.0001)
             try assertEqual(snap.plan, "Free")
         }
@@ -237,8 +227,8 @@ enum GrokAdapterSuite {
         }
 
         failures += check("monthly moneyVal string + number") {
-            try assertEqual(GrokAdapter.moneyVal(["val": "12.5"]) ?? -1, 12.5, accuracy: 0.0001)
-            try assertEqual(GrokAdapter.moneyVal(["val": 3]) ?? -1, 3.0, accuracy: 0.0001)
+            try assertEqual(GrokAdapter.moneyVal(["val": "12.5"]), 12.5, accuracy: 0.0001)
+            try assertEqual(GrokAdapter.moneyVal(["val": 3]), 3.0, accuracy: 0.0001)
             try assertTrue(GrokAdapter.moneyVal(["val": "x"]) == nil)
             try assertTrue(GrokAdapter.moneyVal("nope") == nil)
         }
@@ -249,17 +239,9 @@ enum GrokAdapterSuite {
             try assertEqual(VendorRegistry.adapter(for: "grok")?.minPollSeconds, 300)
         }
 
-        failures += check("reauth keeps auth.json aside, restored on cancel") {
-            let home = FileManager.default.temporaryDirectory
-                .appendingPathComponent("dash-island-grok-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-            defer { try? FileManager.default.removeItem(at: home) }
-            let nested = home.appendingPathComponent(".grok/auth.json")
-            try FileManager.default.createDirectory(
-                at: nested.deletingLastPathComponent(),
-                withIntermediateDirectories: true
-            )
-            try Data(#"{"https://auth.x.ai":{"key":"tok-old","refresh_token":"rt-old"}}"#.utf8).write(to: nested)
+        failures += checkInTempDir("reauth keeps auth.json aside, restored on cancel") { home in
+            // A HOME-isolated login writes the nested copy.
+            try writeGrokLogin(in: home.appendingPathComponent(".grok"))
             let prior = CredentialStore.PriorFiles.stash(GrokAdapter.authFiles(grokHome: home))
             try assertTrue(GrokAdapter.readSession(grokHome: home) == nil, "grok login starts signed out")
             prior.restore()

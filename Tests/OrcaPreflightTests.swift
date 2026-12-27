@@ -9,16 +9,7 @@ enum OrcaPreflightSuite {
         let book = DashboardBook.demo(report)
         let anchor = report.accounts[0], other = report.accounts[1]
         var history = [String: QuotaHistory]()
-        for row in report.accounts {
-            var log = QuotaHistory()
-            for w in row.windows {
-                log.samples[w.label] = [2, 1].map { offset in
-                    .init(at: now.addingTimeInterval(-300 * Double(offset)),
-                          used: Double(w.usedPercent - offset) / 100, resetAt: w.resetAt)
-                }
-            }
-            history[row.dashboardID] = log
-        }
+        for row in report.accounts { history[row.dashboardID] = .rising(row.windows, to: now, steps: [2, 1]) }
         let both: Set<String> = [anchor.dashboardID, other.dashboardID]
         func advice(_ data: StatusExport, _ settings: DashboardBook, _ keys: Set<String>,
                     _ minutes: Int = 20, _ fable: Bool = false, _ age: Double = 0) -> OrcaPreflight.Advice? {
@@ -121,8 +112,7 @@ enum OrcaPreflightSuite {
             try assertEqual(brief.until, (now.timeIntervalSince1970 + 60) * 1000)
         }
         failures += check("Orca invalidates changed logins and rechecks the newest limits") {
-            var user = Account(id: UUID(), vendorID: anchor.vendor, label: anchor.label, credentialRef: UUID().uuidString,
-                               sortIndex: 0, createdAt: now.addingTimeInterval(-5000), lastAuthenticatedAt: nil)
+            var user = Account.fixture(anchor.label, vendor: anchor.vendor, createdAt: now.addingTimeInterval(-5000))
             var source = report
             source.accounts[0].id = user.id.short
             let key = source.accounts[0].dashboardID
@@ -136,8 +126,8 @@ enum OrcaPreflightSuite {
             try assertTrue(snapshot.replacingLimits(source, accounts: [user], now: now) == nil)
         }
         failures += check("Orca matches a new live login against ISO 8601 storage without losing the service") {
-            var live = Account(id: UUID(), vendorID: anchor.vendor, label: anchor.label, credentialRef: UUID().uuidString,
-                               sortIndex: 0, createdAt: now.addingTimeInterval(-75.8), lastAuthenticatedAt: now.addingTimeInterval(-1.25))
+            var live = Account.fixture(anchor.label, vendor: anchor.vendor, createdAt: now.addingTimeInterval(-75.8),
+                                       lastAuthenticatedAt: now.addingTimeInterval(-1.25))
             let encoder = JSONEncoder(), decoder = JSONDecoder()
             encoder.dateEncodingStrategy = .iso8601
             decoder.dateDecodingStrategy = .iso8601
@@ -157,19 +147,13 @@ enum OrcaPreflightSuite {
             try assertEqual(OrcaAccountReader.counts(data)?["codex"], .init(working: 1, waiting: 0))
             try assertTrue(OrcaAccountReader.counts(Data(#"{"result":{"truncated":true,"agents":[]}}"#.utf8)) == nil)
         }
-        failures += check("Orca rejects ambiguous logins, stale digests, foreign runtimes and workspace mismatches") {
-            let fm = FileManager.default
-            let root = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-            defer { try? fm.removeItem(at: root) }
+        failures += checkInTempDir("Orca rejects ambiguous logins, stale digests, foreign runtimes and workspace mismatches") { root in
             let active = UUID().uuidString, provider = UUID().uuidString
             var entries = [String: Account]()
             func add(_ vendor: String, _ org: String = "") throws -> Account {
-                let account = Account(id: UUID(), vendorID: vendor, label: "Sample", credentialRef: UUID().uuidString,
-                                      sortIndex: 0, createdAt: .distantPast, lastAuthenticatedAt: nil)
-                let home = root.appendingPathComponent("accounts/" + account.credentialRef)
-                try fm.createDirectory(at: home, withIntermediateDirectories: true)
+                let account = Account.fixture("Sample", vendor: vendor, createdAt: .distantPast)
                 let identity = AccountUsageReader.identity(provider: vendor, account: provider, organization: org)!
-                try DashboardActivity.match(account, identity).write(to: home.appendingPathComponent("usage-match"))
+                try writeUsageMatch(account, identity: identity, root: root)
                 entries[account.id.short] = account
                 return account
             }
@@ -195,9 +179,8 @@ enum OrcaPreflightSuite {
             let org = UUID().uuidString
             let claude = try add("claude", org)
             let home = root.appendingPathComponent("orca/claude-profiles/" + active + "/home")
-            try fm.createDirectory(at: home, withIntermediateDirectories: true)
             let profile = ["accountUuid":provider, "organizationUuid":org, "emailAddress":"sample@example.invalid"]
-            try JSONSerialization.data(withJSONObject:["oauthAccount":profile]).write(to: home.appendingPathComponent(".claude.json"))
+            try writeFile(JSONSerialization.data(withJSONObject:["oauthAccount":profile]), to: home.appendingPathComponent(".claude.json"))
             var row = ["id":active,"organizationUuid":org,"home":home.path,"email":"sample@example.invalid","managedAuthRuntime":"host"]
             try assertEqual(try join("claude", row)?.selected, claude.id.short)
             row["organizationUuid"] = UUID().uuidString

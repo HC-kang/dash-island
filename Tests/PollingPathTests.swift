@@ -41,9 +41,7 @@ enum PollingPathSuite {
             try assertTrue(registry.reserve("a", until: end.addingTimeInterval(90), now: end.addingTimeInterval(1)).started)
         }
 
-        failures += check("poll waits for a running CLI ping instead of reading the folder") {
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("di-ping-\(UUID().uuidString)", isDirectory: true)
+        failures += checkInTempDir("poll waits for a running CLI ping instead of reading the folder") { dir in
             try assertTrue(ClaudeAdapter.pingPendingSnapshot(configDir: dir, now: t0) == nil)
             let end = t0.addingTimeInterval(ClaudeAdapter.cliPingBudget)
             _ = ClaudeAdapter.cliPings.reserve(dir.path, until: end, now: t0)
@@ -217,33 +215,18 @@ enum PollingPathSuite {
         // The proactive refresh met a busy token host and started a CLI ping.
         // A second refresh now meets the gate that step closed (+15m) and set
         // the retry there; the ping lands within its budget.
-        failures += await checkAsync("recovery waits for a running CLI ping instead of refreshing again") {
-            let dir = FileManager.default.temporaryDirectory
-                .appendingPathComponent("di-ping-recover-\(UUID().uuidString)", isDirectory: true)
-            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let expired = Int(Date().addingTimeInterval(-3600).timeIntervalSince1970 * 1000)
-            try Data(#"{"claudeAiOauth":{"accessToken":"at-old","refreshToken":"rt","subscriptionType":"max","expiresAt":\#(expired)}}"#.utf8)
-                .write(to: dir.appendingPathComponent(".credentials.json"))
+        failures += await checkInTempDirAsync("recovery waits for a running CLI ping instead of refreshing again") { dir in
+            try writeClaudeLogin(in: dir)
             let end = Date().addingTimeInterval(ClaudeAdapter.cliPingBudget)
             // Registered ping: the refresh path can never spawn a real `claude`.
             _ = ClaudeAdapter.cliPings.reserve(dir.path, until: end)
-            defer {
-                ClaudeAdapter.cliPings.finish(dir.path)
-                try? FileManager.default.removeItem(at: dir)
-            }
-            var failed = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0, kind: .unknown),
-                secondary: nil,
-                plan: nil,
-                fetchedAt: Date()
-            )
-            failed.error = .authRequired
+            defer { ClaudeAdapter.cliPings.finish(dir.path) }
             let snap = await StubHTTP.with(status: 500, body: "") {
                 await ClaudeAdapter.refreshThenProbe(
                     configDir: dir,
                     ref: "test",
                     failedAccessToken: "at-old",
-                    fallback: failed
+                    fallback: UsageSnapshot(failed: .authRequired, fetchedAt: Date())
                 )
             }
             try assertEqual(StubHTTP.requestCount, 0)

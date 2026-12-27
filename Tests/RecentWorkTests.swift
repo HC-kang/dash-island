@@ -1,5 +1,4 @@
 import Foundation
-import SQLite3
 
 enum RecentWorkSuite {
     static func run() -> Int {
@@ -88,26 +87,23 @@ enum RecentWorkSuite {
                 }
             }
         }
-        failures += check("Orca lookup requires a unique local session in both directions") {
-            let file = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
-            defer { sqlite3_close(db); try? FileManager.default.removeItem(at: file) }
+        failures += checkInTempDir("Orca lookup requires a unique local session in both directions") { dir in
+            let file = dir.appendingPathComponent("sessions.sqlite")
+            let db = try TestDatabase(file)
             let a = UUID(), b = UUID()
-            func sql(_ s: String) throws { try assertEqual(sqlite3_exec(db, s, nil, nil, nil), SQLITE_OK) }
             func find() -> UUID? { try? OrcaTerminal.identity(provider: "claude", session: a, database: file) }
-            try sql("CREATE TABLE provider_links(agent,execution_host,wsl_distro,provider_session_id,orca_session_id)")
-            try sql("INSERT INTO provider_links VALUES('claude','remote','','\(a)','\(UUID())')")
+            try db.run("CREATE TABLE provider_links(agent,execution_host,wsl_distro,provider_session_id,orca_session_id)")
+            try db.run("INSERT INTO provider_links VALUES('claude','remote','','\(a)','\(UUID())')")
             try assertEqual(find(), nil)
-            try sql("INSERT INTO provider_links VALUES('claude','local','','\(a.uuidString.lowercased())','\(b)')")
+            try db.run("INSERT INTO provider_links VALUES('claude','local','','\(a.uuidString.lowercased())','\(b)')")
             try assertEqual(find(), b)
-            try sql("INSERT INTO provider_links VALUES('claude','local','','\(UUID())','\(b)')")
+            try db.run("INSERT INTO provider_links VALUES('claude','local','','\(UUID())','\(b)')")
             try assertEqual(find(), nil)
             // A -> X, A -> Y, B -> X. Y alone would pass a reverse-only filter.
-            try sql("INSERT INTO provider_links VALUES('claude','local','','\(a)','\(UUID())')")
+            try db.run("INSERT INTO provider_links VALUES('claude','local','','\(a)','\(UUID())')")
             try assertEqual(find(), nil)
-            try sql("DELETE FROM provider_links")
-            for _ in 0..<2 { try sql("INSERT INTO provider_links VALUES('claude','local','','\(a)','\(UUID())')") }
+            try db.run("DELETE FROM provider_links")
+            for _ in 0..<2 { try db.run("INSERT INTO provider_links VALUES('claude','local','','\(a)','\(UUID())')") }
             try assertEqual(find(), nil)
         }
         failures += check("Orca lookup rejects ambiguous, stale, disconnected, remote or incomplete terminal matches") {

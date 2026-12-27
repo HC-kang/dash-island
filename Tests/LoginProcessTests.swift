@@ -75,15 +75,3 @@ enum LoginProcessSuite {
         }
     }
 }
-
-/// Async twin of `check` for suites that await.
-func checkAsync(_ name: String, body: () async throws -> Void) async -> Int {
-    do {
-        try await body()
-        print("  ✓ \(name)")
-        return 0
-    } catch {
-        print("  ✗ \(name): \(error)")
-        return 1
-    }
-}

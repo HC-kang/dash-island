@@ -1,7 +1,7 @@
 import Foundation
 
 enum WorkForecastSuite {
-    static func run() async -> Int {
+    @MainActor static func run() async -> Int {
         print("WorkForecast")
         var f = 0
         let now = Date(timeIntervalSince1970: 1_800_000_000)
@@ -35,29 +35,26 @@ enum WorkForecastSuite {
             try assertEqual(WarningReceipt.recent(Array(repeating: r, count: 40), now: now).count, 32)
             try assertTrue(WarningReceipt.recent([r], now: now.addingTimeInterval(604800)).isEmpty)
         }
-        f += await MainActor.run {
-            check("only anonymous risk receipts survive restart, with separate denial and failure states") {
-                let name = "WarningHistoryTests-" + UUID().uuidString
-                let defaults = UserDefaults(suiteName: name)!
-                defer { defaults.removePersistentDomain(forName: name) }
-                let history = WarningHistory(defaults: defaults)
-                let id = UUID()
-                var signal = PlanningSignal(target: id, key: "private-key", until: now, kind: .pass)
-                history.begin("pass", signal: signal, widget: nil)
-                try assertTrue(history.records.isEmpty)
-                signal = PlanningSignal(target: id, key: "private-key", until: now, kind: .prepare,
-                                        source: id, out: now, issued: now)
-                history.begin("a", signal: signal, widget: nil, initial: .blocked)
-                history.begin("b", signal: signal, widget: nil, initial: .blocked)
-                history.begin("c", signal: signal, widget: nil, initial: .failed)
-                history.begin("d", signal: signal, widget: nil)
-                history.mark("d", .accepted)
-                history.mark("unknown", .opened)
-                let restored = WarningHistory(defaults: defaults)
-                try assertEqual(restored.records.map(\.state), [.blocked,.failed,.accepted])
-                let json = String(decoding: try JSONEncoder().encode(restored.records), as: UTF8.self)
-                try assertTrue(!json.contains(id.uuidString) && !json.contains("private-key"))
-            }
+        f += check("only anonymous risk receipts survive restart, with separate denial and failure states") {
+            let suite = TestDefaults(), defaults = suite.store
+            defer { suite.remove() }
+            let history = WarningHistory(defaults: defaults)
+            let id = UUID()
+            var signal = PlanningSignal(target: id, key: "private-key", until: now, kind: .pass)
+            history.begin("pass", signal: signal, widget: nil)
+            try assertTrue(history.records.isEmpty)
+            signal = PlanningSignal(target: id, key: "private-key", until: now, kind: .prepare,
+                                    source: id, out: now, issued: now)
+            history.begin("a", signal: signal, widget: nil, initial: .blocked)
+            history.begin("b", signal: signal, widget: nil, initial: .blocked)
+            history.begin("c", signal: signal, widget: nil, initial: .failed)
+            history.begin("d", signal: signal, widget: nil)
+            history.mark("d", .accepted)
+            history.mark("unknown", .opened)
+            let restored = WarningHistory(defaults: defaults)
+            try assertEqual(restored.records.map(\.state), [.blocked,.failed,.accepted])
+            let json = String(decoding: try JSONEncoder().encode(restored.records), as: UTF8.self)
+            try assertTrue(!json.contains(id.uuidString) && !json.contains("private-key"))
         }
         f += check("only a new full reading on the same login, window and plan qualifies after an alert") {
             var w = widget(base)
@@ -140,7 +137,7 @@ enum WorkForecastSuite {
         }
         f += check("active quota alerts tolerate small Claude reset jitter and reject real changes") {
             var values = [sample(-20,85,58),sample(-10,90,59),sample(0,95,60)]
-            func risk() -> ActiveQuotaRisk? {
+            @MainActor func risk() -> ActiveQuotaRisk? {
                 var w = widget(values)
                 w.verifiedCallAt = now
                 w.vendorID = "claude"
@@ -449,7 +446,7 @@ enum WorkForecastSuite {
         }
 
         f += check("Grok weekly and monthly plans do not require 5h or reuse cached rates") {
-            func grok(_ readings: [UsageSnapshot]) -> WorkForecast {
+            @MainActor func grok(_ readings: [UsageSnapshot]) -> WorkForecast {
                 var w = widget(readings)
                 w.vendorID = "grok"
                 return w.forecast(minutes: 20, now: now)
@@ -605,10 +602,7 @@ enum WorkForecastSuite {
             let denied = try CodexAppServer.parse(JSONSerialization.data(withJSONObject:payload),expected:id)
             try assertEqual(denied.ordinaryUsageAllowed,false)
         }
-        f += check("a crash during login restores the pinned account") {
-            let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
-            defer { try? FileManager.default.removeItem(at:home) }
+        f += checkInTempDir("a crash during login restores the pinned account") { home in
             try Data(id.utf8).write(to:CodexAppServer.binding(home))
             func login(_ account: String) throws {
                 try Data(#"{"tokens":{"access_token":"test","account_id":"\#(account)"}}"#.utf8)
@@ -620,40 +614,36 @@ enum WorkForecastSuite {
             CodexAppServer.recoverLogin(in:home)
             try assertEqual(CodexAppServer.localID(home),id)
         }
-        let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        do {
-            try FileManager.default.createDirectory(at:home,withIntermediateDirectories:true)
-            defer { try? FileManager.default.removeItem(at:home) }
-            let child = home.appendingPathComponent("server")
-            let script = """
-            #!/bin/sh
-            test "$CODEX_HOME" = "$HOME" && test -z "$OPENAI_API_KEY" || exit 10
-            read -r init
-            echo '{"id":1,"result":{}}'
-            read -r initialized
-            read -r account
-            echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
-            read -r usage
-            echo '{"method":"account/updated"}'
-            echo '{"id":3,"result":\(json)}'
-            """
-            try Data(script.utf8).write(to: child)
-            try FileManager.default.setAttributes([.posixPermissions:0o700],ofItemAtPath:child.path)
-            let data = try await CodexAppServer.read(binary:child.path,home:home)
+        /// Runs `script` as the app server and returns its answer.
+        func serve(_ script: String, in home: URL, timeout: Duration = .seconds(10)) async throws -> Data {
+            let server = home.appendingPathComponent("server")
+            try writeFile(script, to: server)
+            try setMode(0o700, server)
+            return try await CodexAppServer.read(binary: server.path, home: home, timeout: timeout)
+        }
+        f += await checkInTempDirAsync("isolated stdio handshake accepts only matched account responses") { home in
+            let data = try await serve("""
+                #!/bin/sh
+                test "$CODEX_HOME" = "$HOME" && test -z "$OPENAI_API_KEY" || exit 10
+                read -r init
+                echo '{"id":1,"result":{}}'
+                read -r initialized
+                read -r account
+                echo '{"id":2,"result":{"account":{"type":"chatgpt"}}}'
+                read -r usage
+                echo '{"method":"account/updated"}'
+                echo '{"id":3,"result":\(json)}'
+                """, in: home)
             try assertEqual(try CodexAppServer.parse(data,expected:id).ordinaryUsageAllowed,true)
-            print("  ✓ isolated stdio handshake accepts only matched account responses")
-            try Data("#!/bin/sh\nread -r init\nexec /bin/sleep 3\n".utf8).write(to: child)
+        }
+        f += await checkInTempDirAsync("unresponsive server times out before the next poll") { home in
             let start = Date()
             do {
-                _ = try await CodexAppServer.read(binary:child.path,home:home,timeout:.milliseconds(100))
-                f += 1
+                _ = try await serve("#!/bin/sh\nread -r init\nexec /bin/sleep 3\n", in: home, timeout: .milliseconds(100))
+                throw TestFailure(description: "expected a timeout")
             } catch CodexAppServer.Failure.unavailable {
                 try assertTrue(Date().timeIntervalSince(start) < 2)
-                print("  ✓ unresponsive server times out before the next poll")
             }
-        } catch {
-            f += 1
-            print("  ✗ stdio handshake failed: \(error)")
         }
         return f
     }

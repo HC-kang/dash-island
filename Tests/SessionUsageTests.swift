@@ -1,6 +1,5 @@
 import Foundation
 import CryptoKit
-import SQLite3
 
 enum SessionUsageSuite {
     static func run() -> Int {
@@ -16,23 +15,18 @@ enum SessionUsageSuite {
             try assertEqual(share(9999, 1), ">99.9%")
             try assertEqual(share(1, 0), "100%")
         }
-        failures += check("local Orca index joins only scoped, unambiguous ids in permitted files") {
+        failures += checkInTempDir("local Orca index joins only scoped, unambiguous ids in permitted files") { base in
             let fm = FileManager.default
-            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
             let root = base.appendingPathComponent("projects")
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: base) }
             let file = base.appendingPathComponent("index.sqlite")
             let a = UUID(), b = UUID(), c = UUID(), d = UUID()
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
-            defer { sqlite3_close(db) }
-            func sql(_ text: String) throws { try assertEqual(sqlite3_exec(db, text, nil, nil, nil), SQLITE_OK) }
-            try sql("CREATE TABLE sessions(agent, session_id, cwd, file_path, updated_at)")
+            let db = try TestDatabase(file)
+            try db.run("CREATE TABLE sessions(agent, session_id, cwd, file_path, updated_at)")
             for (vendor, id, path) in [("codex", a, "/one/demo"), ("codex", c, "/two/demo"), ("codex", c, "/else"),
                                        ("claude", a, "/two/demo"), ("claude", b, "/other"), ("claude", d, "/else")] {
                 let log = (id == d ? base : root).appendingPathComponent(id.uuidString + ".jsonl")
-                try sql("INSERT INTO sessions VALUES('\(vendor)','\(id)','\(path)','\(log.path)', datetime('now'))")
+                try db.run("INSERT INTO sessions VALUES('\(vendor)','\(id)','\(path)','\(log.path)', datetime('now'))")
                 if vendor == "claude" {
                     let lines = ["shared", id.uuidString].map {
                         "{\"type\":\"assistant\",\"sessionId\":\"\(id)\",\"requestId\":\"\($0)\"}\n"
@@ -67,17 +61,9 @@ enum SessionUsageSuite {
             let missing = OrcaSessionIndex.load(database: base.appendingPathComponent("missing"), claudeRoot: root, since: Date(), enabled:["codex"])
             try assertTrue(!missing.available && !fm.fileExists(atPath: base.appendingPathComponent("missing").path))
         }
-        failures += check("v4 session lookup isolates identities, preserves missing links and reads old databases") {
-            let fm = FileManager.default
-            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-            try fm.createDirectory(at: base, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: base) }
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(base.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
-            defer { sqlite3_close(db) }
-            func sql(_ text: String) throws { try assertEqual(sqlite3_exec(db, text, nil, nil, nil), SQLITE_OK) }
-            try sql("""
-                CREATE TABLE usage_events(provider,identity,event_id,timestamp,model,input,output,cache_write,cache_read,dollars);
+        failures += checkInTempDir("v4 session lookup isolates identities, preserves missing links and reads old databases") { base in
+            let db = try TestDatabase.calls(in: base)
+            try db.run("""
                 INSERT INTO usage_events VALUES ('claude','a','same',100,'m',1,2,0,0,1);
                 INSERT INTO usage_events VALUES ('claude','b','same',100,'m',1,2,0,0,1);
                 INSERT INTO usage_events VALUES ('claude','c','same',100,'m',1,2,0,0,1);
@@ -96,8 +82,8 @@ enum SessionUsageSuite {
                 return result
             }
             try assertTrue(try read("claude").isEmpty)
-            try sql("""
-                CREATE TABLE claude_sessions(identity,event_id,digest BLOB,PRIMARY KEY(identity,event_id)) WITHOUT ROWID;
+            try db.addSessions()
+            try db.run("""
                 INSERT INTO claude_sessions VALUES ('a','same',zeroblob(32));
                 INSERT INTO claude_sessions VALUES ('b','same',X'');
                 """)
@@ -132,26 +118,19 @@ enum SessionUsageSuite {
             try assertEqual(entry.spike(money: false, missing: [0]), nil)
             try assertEqual(entry.spike(money: false, missing: [3]), 1)
         }
-        failures += check("legacy matching spends the candidate budget on the selected period, retaining direct matches") {
-            let fm = FileManager.default
-            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-            try fm.createDirectory(at: base, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: base) }
+        failures += checkInTempDir("legacy matching spends the candidate budget on the selected period, retaining direct matches") { base in
             let file = base.appendingPathComponent("index.sqlite")
             let old = UUID(), current = UUID()
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(file.path, &db), SQLITE_OK)
-            defer { sqlite3_close(db) }
-            func sql(_ text: String) throws { try assertEqual(sqlite3_exec(db, text, nil, nil, nil), SQLITE_OK) }
-            try sql("CREATE TABLE sessions(agent,session_id,cwd,file_path,created_at,updated_at); BEGIN")
+            let db = try TestDatabase(file)
+            try db.run("CREATE TABLE sessions(agent,session_id,cwd,file_path,created_at,updated_at); BEGIN")
             func insert(_ id: UUID, _ start: Int, _ end: Int) throws {
                 let path = base.appendingPathComponent(id.uuidString + ".jsonl")
-                try sql("INSERT INTO sessions VALUES('claude','\(id)','/demo','\(path.path)', datetime(\(start),'unixepoch'), datetime(\(end),'unixepoch'))")
+                try db.run("INSERT INTO sessions VALUES('claude','\(id)','/demo','\(path.path)', datetime(\(start),'unixepoch'), datetime(\(end),'unixepoch'))")
             }
             try insert(old, 500, 1500)
             try insert(current, 4000, 4200)
             for _ in 0..<500 { try insert(UUID(), 3000, 3500) }
-            try sql("COMMIT")
+            try db.run("COMMIT")
             let log = base.appendingPathComponent(old.uuidString + ".jsonl")
             try "{\"type\":\"assistant\",\"requestId\":\"old-request\",\"sessionId\":\"\(old)\"}\n"
                 .write(to: log, atomically:true, encoding:.utf8)
@@ -169,23 +148,13 @@ enum SessionUsageSuite {
             try assertEqual(lookup("mismatch",nil).0,nil)
             try assertEqual(lookup("old-request",Data(repeating:7,count:32)).0,nil)
         }
-        failures += check("legacy owner guard checks hidden logins across time and reads the newest missing key first") {
-            let fm = FileManager.default
-            let base = fm.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
-            try fm.createDirectory(at: base, withIntermediateDirectories: true)
-            defer { try? fm.removeItem(at: base) }
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(base.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
-            defer { sqlite3_close(db) }
-            let sql = """
-            CREATE TABLE usage_events(provider, identity, event_id, timestamp, model, input, output, cache_write, cache_read, dollars,
-                                      PRIMARY KEY(provider,identity,event_id));
-            INSERT INTO usage_events VALUES('claude','a','same',90,'m',0,1,0,0,NULL);
-            INSERT INTO usage_events VALUES('claude','a','only',95,'m',0,1,0,0,NULL);
-            INSERT INTO usage_events VALUES('claude','hidden','same',10,'m',0,1,0,0,NULL);
-            INSERT INTO usage_events VALUES('codex','a','only',20,'m',0,1,0,0,NULL);
-            """
-            try assertEqual(sqlite3_exec(db,sql,nil,nil,nil),SQLITE_OK)
+        failures += checkInTempDir("legacy owner guard checks hidden logins across time and reads the newest missing key first") { base in
+            try TestDatabase.calls(in: base).run("""
+                INSERT INTO usage_events VALUES('claude','a','same',90,'m',0,1,0,0,NULL);
+                INSERT INTO usage_events VALUES('claude','a','only',95,'m',0,1,0,0,NULL);
+                INSERT INTO usage_events VALUES('claude','hidden','same',10,'m',0,1,0,0,NULL);
+                INSERT INTO usage_events VALUES('codex','a','only',20,'m',0,1,0,0,NULL);
+                """)
             var keys = [String]()
             var matches = [Bool]()
             let error = AccountUsageReader.scanWithOwnerCheck(provider:"claude",directory:base,
