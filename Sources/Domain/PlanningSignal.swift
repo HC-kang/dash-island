@@ -68,7 +68,7 @@ struct PlanningSignal {
         // The notch and notification click must allocate the same backup.
         // A quiet forecast cannot take the only backup from running work.
         let order = widgets.compactMap { w -> (WidgetViewModel, Int, Date)? in
-            switch w.forecast(minutes: 20, now: now) {
+            switch w.forecast(minutes: WorkForecast.warningMinutes, now: now) {
             case .full where ActiveQuotaRisk.detect(w, now: now) != nil: return (w, 0, .distantPast)
             case .risk(_, let date, _):
                 let active = ActiveQuotaRisk.detect(w, now: now) != nil
@@ -88,21 +88,17 @@ struct PlanningSignal {
 
     private static func backup(for w: WidgetViewModel, among widgets: [WidgetViewModel],
                        book: DashboardBook, now: Date, excluding: Set<AccountID>) -> WidgetViewModel? {
-        func folder(_ item: WidgetViewModel) -> UUID? {
-            book.profiles[item.vendorID + "/" + item.id.short]?.folder
-        }
-        let joined = OrcaPreflight.services.contains(w.vendorID)
-        guard w.uniqueLogin != false, !joined || w.uniqueLogin == true,
-              let group = folder(w), book.folders.contains(where: { $0.id == group }),
+        guard OrcaPreflight.provenLogin(w.vendorID, unique: w.uniqueLogin),
+              let group = book.group(of: w.dashboardID),
               widgets.filter({ $0.id.short == w.id.short }).count == 1 else { return nil }
         let options = widgets.filter {
-            !excluding.contains($0.id) && $0.id != w.id && $0.vendorID == w.vendorID && folder($0) == group &&
-            $0.uniqueLogin != false && (!joined || $0.uniqueLogin == true) &&
-            DialActivity.quietPeer(verified: $0.verifiedCallAt, call: $0.recentCallAt, increase: $0.lastIncreaseAt, at: now) &&
+            !excluding.contains($0.id) && $0.id != w.id && $0.vendorID == w.vendorID &&
+            book.group(of: $0.dashboardID) == group &&
+            OrcaPreflight.provenLogin($0.vendorID, unique: $0.uniqueLogin) && $0.isQuiet(at: now) &&
             $0.usageSnapshot?.ownWindows.contains(where: { $0.cached == true }) == false &&
             !$0.glanceAccount.unavailable && $0.readingIssue(at: now) == nil
         }.filter { peer in widgets.filter { $0.id.short == peer.id.short }.count == 1 }
-        return WidgetViewModel.recommended(options, allowed: Set(options.map(\.id)), minutes: 20, now: now)
+        return WidgetViewModel.recommended(options, allowed: Set(options.map(\.id)), minutes: WorkForecast.warningMinutes, now: now)
     }
 
     // Resolve again at click time, using the current login and group. A notification
@@ -110,8 +106,8 @@ struct PlanningSignal {
     func destination(in widgets: [WidgetViewModel], book: DashboardBook, now: Date) -> AccountID? {
         guard let source, let current = widgets.first(where: { $0.id == source }) else { return nil }
         guard let out, now < out, now < until, let groupID,
-              book.profiles[current.vendorID + "/" + source.short]?.folder == groupID,
-              case .risk(let label, _, let reset) = current.forecast(minutes: 20, now: now),
+              book.profiles[current.dashboardID]?.folder == groupID,
+              case .risk(let label, _, let reset) = current.forecast(minutes: WorkForecast.warningMinutes, now: now),
               key == "risk/\(source)/\(label)", abs(reset.timeIntervalSince(until)) <= 2,
               Self.backups(widgets, book: book, now: now)[source]?.id == target
         else { return source }
@@ -122,27 +118,23 @@ struct PlanningSignal {
                          recovered: Set<AccountID> = []) -> [Self] {
         var result = [Self]()
         lazy var alternatives = backups(widgets, book: book, now: now)
-        func profile(_ w: WidgetViewModel) -> DashboardBook.Profile? {
-            book.profiles[w.vendorID + "/" + w.id.short]
-        }
         func peers(_ w: WidgetViewModel) -> [WidgetViewModel] {
-            guard let folder = profile(w)?.folder, book.folders.contains(where: { $0.id == folder }) else { return [] }
-            return widgets.filter { $0.vendorID == w.vendorID && profile($0)?.folder == folder }
+            guard let group = book.group(of: w.dashboardID) else { return [] }
+            return widgets.filter { $0.vendorID == w.vendorID && book.group(of: $0.dashboardID) == group }
         }
         func fresh(_ w: WidgetViewModel) -> Bool {
             w.readingIssue(at: now) == nil && !w.glanceAccount.unavailable &&
                 w.usageSnapshot?.ordinaryUsageAllowed != false
         }
         for w in widgets where w.readingIssue(at: now) == nil {
-            let manual = profile(w)?.passes ?? []
-            let passes = manual.isEmpty ? w.usageSnapshot?.resetPasses ?? [] : manual
+            let passes = book.passes(w.dashboardID, reported: w.usageSnapshot?.resetPasses).items
             for pass in passes where !pass.unavailable && pass.count > 0 {
-                guard let expiry = pass.expiry, expiry > now, expiry.timeIntervalSince(now) <= 86400 else { continue }
+                guard pass.expiresWithinDay(of: now), let expiry = pass.expiry else { continue }
                 result.append(Self(target: w.id, key: "pass/\(w.id)/\(Int(expiry.timeIntervalSince1970))", until: expiry, kind: .pass))
             }
             guard fresh(w), w.uniqueLogin != false else { continue }
             let group = peers(w)
-            if group.count > 1, let folder = profile(w)?.folder {
+            if group.count > 1, let folder = book.group(of: w.dashboardID) {
                 if recovered.contains(w.id), (w.glanceAccount.used ?? 1) < 1 {
                     result.append(Self(target: w.id, key: "back/\(w.id)", until: now.addingTimeInterval(600), kind: .recovered))
                 }
@@ -150,7 +142,7 @@ struct PlanningSignal {
                     result.append(Self(target: w.id, key: "reserve/\(folder)/\(w.vendorID)", until: now.addingTimeInterval(21600), kind: .reserve))
                 }
             }
-            guard case .risk(let label, let out, let reset) = w.forecast(minutes: 20, now: now) else {
+            guard case .risk(let label, let out, let reset) = w.forecast(minutes: WorkForecast.warningMinutes, now: now) else {
                 if let risk = ActiveQuotaRisk.detect(w, now: now), risk.preparing {
                     result.append(Self(target: w.id, key: "prepare/\(w.id)/\(risk.window)", until: risk.reset,
                                        kind: .prepare, source: w.id, out: risk.out, issued: now, window: risk.window))
@@ -162,7 +154,7 @@ struct PlanningSignal {
             let key = "risk/\(w.id)/\(label)"
             result.append(Self(target: backup?.id ?? w.id, key: key, until: reset,
                                kind: backup == nil ? .interruption : .switchSoon, source: w.id, out: out,
-                               issued: now, groupID: profile(w)?.folder, window: label))
+                               issued: now, groupID: book.profiles[w.dashboardID]?.folder, window: label))
         }
         return result
     }

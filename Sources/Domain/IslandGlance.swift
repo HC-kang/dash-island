@@ -89,6 +89,10 @@ struct IslandGlance: Equatable, Sendable {
                             accessibility: spoken.isEmpty ? String(localized: "No usage reported") : spoken)
     }
 
+    static func make(widgets: [WidgetViewModel], totalVendors: [String]) -> IslandGlance {
+        make(accounts: widgets.map(\.glanceAccount), now: Date(), totalVendors: Set(totalVendors))
+    }
+
     private static func label(_ a: Account) -> String {
         [a.title, a.window, "\(percent(a.used ?? 0))%"].compactMap { $0 }.joined(separator: " ")
     }
@@ -107,6 +111,12 @@ struct IslandGlance: Equatable, Sendable {
         if m < 24 * 60 { return m % 60 == 0 ? String(localized: "\(m / 60)h") : String(localized: "\(m / 60)h \(m % 60)m") }
         let h = m / 60
         return h % 24 == 0 ? String(localized: "\(h / 24)d") : String(localized: "\(h / 24)d \(h % 24)h")
+    }
+
+    /// Countdown for a tooltip: the last minute reads "<1m", never "0m".
+    static func resetText(_ reset: Date, now: Date = Date()) -> String {
+        let seconds = reset.timeIntervalSince(now)
+        return seconds > 0 && seconds < 60 ? String(localized: "<1m") : countdown(seconds)
     }
 }
 

@@ -6,21 +6,20 @@ struct ContinuityCheck: Sendable {
     let source, target: Account
     let issued, delivered, full, reset: Date
 
-    var end: Date { min(reset, full.addingTimeInterval(600)) }
+    /// How long after a full limit a call still counts as a continuation.
+    static let span: TimeInterval = 600
+    static func end(full: Date, reset: Date) -> Date { min(reset, full.addingTimeInterval(span)) }
+    var end: Date { Self.end(full: full, reset: reset) }
 
     func read(root: URL, now: Date) -> WarningReceipt.Continuation? {
         let provider = source.vendorID
-        let start = issued.addingTimeInterval(-180)
+        let start = issued.addingTimeInterval(-DialActivity.window)
         let tracking = root.appendingPathComponent("tracking")
-        let db = tracking.appendingPathComponent("account-usage.sqlite")
-        guard source.id != target.id, target.vendorID == provider, ["codex","claude"].contains(provider),
+        guard source.id != target.id, target.vendorID == provider, OrcaPreflight.services.contains(provider),
               issued <= delivered, delivered < full, full < reset, end <= now,
-              db.standardizedFileURL.path == db.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
+              AccountUsageReader.database(in: tracking).isFreeOfSymlinks else { return nil }
         func key(_ row: Account) -> Data? {
-            let file = root.appendingPathComponent("accounts").appendingPathComponent(row.credentialRef).appendingPathComponent("usage-match")
-            guard UUID(uuidString: row.credentialRef) != nil, (row.lastAuthenticatedAt ?? row.createdAt) <= start,
-                  file.standardizedFileURL.path == file.resolvingSymlinksInPath().standardizedFileURL.path else { return nil }
-            return DashboardActivity.currentMatch(file, for: row)
+            row.loginStart <= start ? DashboardActivity.currentMatch(for: row, root: root) : nil
         }
         guard let a = key(source), let b = key(target) else { return nil }
         var owners = [String: Role]()
@@ -53,7 +52,7 @@ struct ContinuityCheck: Sendable {
     }
 
     func evaluate(_ calls: [Call]) -> WarningReceipt.Continuation? {
-        let active = calls.filter { $0.role == .source && (0..<180).contains(issued.timeIntervalSince($0.at)) }
+        let active = calls.filter { $0.role == .source && DialActivity.isRecent($0.at, at: issued) }
         let sessions = Set(active.map(\.session))
         guard sessions.count == 1, let session = sessions.first else { return nil }
         let same = calls.filter { $0.session == session }

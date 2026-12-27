@@ -18,13 +18,13 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
     }
     var backup: Backup? = nil
     var preparing = false
+    var dashboardID: String { DashboardBook.key(vendor, id) }
 
     static func firstVisible(_ risks: [Self], group: UUID?, book: DashboardBook, now: Date) -> Self? {
         risks.first { risk in
             guard risk.expires > now else { return false }
             guard let group else { return true }
-            return book.folders.contains { $0.id == group } &&
-                book.profiles[risk.vendor + "/" + risk.id.short]?.folder == group
+            return book.group(of: risk.dashboardID) == group
         }
     }
 
@@ -40,13 +40,19 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
     private func withBackup(_ peer: WidgetViewModel?, now: Date) -> Self {
         var risk = self
         if let peer,
-           case .room(let safety) = peer.forecast(minutes: 20, now: now),
+           case .room(let safety) = peer.forecast(minutes: WorkForecast.warningMinutes, now: now),
            let stamp = peer.usageSnapshot?.fetchedAt, let success = peer.lastSuccessAt {
             let expiry = min(risk.expires, min(stamp, success).addingTimeInterval(WorkForecast.maxAge),
-                             safety.addingTimeInterval(-1200))
+                             safety.addingTimeInterval(-WorkForecast.warningSpan))
             if expiry > now { risk.backup = Backup(id: peer.id, label: peer.title, expires: expiry) }
         }
         return risk
+    }
+
+    /// Where a click leads after a fresh check. The backup counts only while the
+    /// check still names the one on screen.
+    func target(after check: Self?, at now: Date) -> AccountID? {
+        check?.backup?.id == backup?.id ? check?.destination(at: now) : nil
     }
 
     func destination(at now: Date) -> AccountID {
@@ -56,12 +62,12 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
 
     static func detect(_ widget: WidgetViewModel, now: Date) -> Self? {
         guard widget.uniqueLogin != false, OrcaPreflight.services.contains(widget.vendorID), widget.readingIssue(at: now) == nil,
-              let call = widget.verifiedCallAt, (0..<180).contains(now.timeIntervalSince(call)),
+              let call = widget.verifiedCallAt, DialActivity.isRecent(call, at: now),
               let snapshot = widget.usageSnapshot, snapshot.ordinaryUsageAllowed != false,
               !snapshot.ownWindows.contains(where: { $0.cached == true || $0.accessBlocked == true }) else { return nil }
         let window: String, out: Date?, reset: Date
         var preparing = false
-        switch widget.forecast(minutes: 20, now: now) {
+        switch widget.forecast(minutes: WorkForecast.warningMinutes, now: now) {
         case .risk(let name, let time, let boundary):
             window = name
             out = time
@@ -75,7 +81,7 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
             guard widget.uniqueLogin == true,
                   case .risk(let name, let time, let boundary) = widget.forecast(
                     minutes: 90, now: now, deadline: now.addingTimeInterval(45 * 60)),
-                  time.timeIntervalSince(now) > 1200,
+                  time.timeIntervalSince(now) > WorkForecast.warningSpan,
                   snapshot.ownWindows.allSatisfy({ ($0.resetAt ?? .distantPast) > time }),
                   rising(widget, window: name, reset: boundary) else { return nil }
             preparing = true
@@ -83,7 +89,7 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
             out = time
             reset = boundary
         }
-        let expiry = min(reset, call.addingTimeInterval(180), min(snapshot.fetchedAt, widget.lastSuccessAt ?? .distantPast).addingTimeInterval(WorkForecast.maxAge),
+        let expiry = min(reset, call.addingTimeInterval(DialActivity.window), min(snapshot.fetchedAt, widget.lastSuccessAt ?? .distantPast).addingTimeInterval(WorkForecast.maxAge),
                          out ?? .distantFuture)
         guard expiry > now else { return nil }
         return Self(id: widget.id, vendor: widget.vendorID, label: widget.title,
@@ -95,12 +101,9 @@ struct ActiveQuotaRisk: Equatable, Identifiable {
         guard points.count == 3, let last = points.last else { return false }
         var prior: Double?
         for point in points {
-            let matching = point.ownWindows.filter { $0.displayLabel == window }
             guard point.plan == last.plan, point.ordinaryUsageAllowed != false,
-                  matching.count == 1, let w = matching.first, let boundary = w.resetAt,
-                  w.isReported, w.cached != true, w.accessBlocked != true,
-                  DashboardTrend.sameReset(boundary, reset, vendor: widget.vendorID, label: window,
-                                           observed: last.fetchedAt, tolerance: widget.vendorID == "claude" ? 1 : 0),
+                  let w = point.measuredOwnWindow(window), let boundary = w.resetAt,
+                  DashboardTrend.sameReset(boundary, reset, vendor: widget.vendorID, label: window, observed: last.fetchedAt),
                   prior.map({ $0 < w.usedFraction }) ?? true else { return false }
             prior = w.usedFraction
         }
@@ -178,7 +181,7 @@ struct OrcaBrief: Codable, Equatable {
             if let other = advice.parallel, case .likely(_, let safe) = other.fit,
                let stamp = other.row.lastSuccessAt, let call = row.verifiedCallAt {
                 end = min(end, stamp.addingTimeInterval(WorkForecast.maxAge),
-                          safe.addingTimeInterval(-duration), call.addingTimeInterval(180))
+                          safe.addingTimeInterval(-duration), call.addingTimeInterval(DialActivity.window))
                 note = String(localized: "For parallel work: \(Self.name(other.row.label))")
             }
             return Self(text: "\(service) / \(suggestion)", tooltip: prefix + " / " + suggestion + " / " + note,

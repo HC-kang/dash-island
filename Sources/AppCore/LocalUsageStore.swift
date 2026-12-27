@@ -22,9 +22,9 @@ final class LocalUsageStore: ObservableObject {
 
     func load(provider: String, accountID: AccountID? = nil, transcriptHistory: Bool = false) async {
         let key = Self.sourceKey(provider: provider, accountID: accountID, transcriptHistory: transcriptHistory)
-        guard ["claude", "codex", "grok", "agy"].contains(provider), !loading.contains(key) else { return }
+        guard UsageOverview.services.contains(provider), !loading.contains(key) else { return }
         refreshPrices()
-        if !transcriptHistory, ["codex", "claude"].contains(provider) {
+        if !transcriptHistory, OrcaPreflight.services.contains(provider) {
             // Every captured scope is published from the same read and refresh cadence.
             guard !loading.contains(provider), updated[provider].map({ Date().timeIntervalSince($0) >= 10 }) ?? true else { return }
             loading.insert(provider)
@@ -39,7 +39,7 @@ final class LocalUsageStore: ObservableObject {
             updated[provider] = date
             for account in AccountStore.shared.accounts where account.vendorID == provider {
                 let key = Self.sourceKey(provider: provider, accountID: account.id)
-                let identity = AccountUsageReader.identity(provider: provider, home: CredentialStore.directoryURL(for: account.credentialRef))
+                let identity = AccountUsageReader.identity(of: account)
                 snapshots[key] = .init(events: identity.flatMap { captured.accounts[$0] } ?? [],
                     notice: identity == nil ? String(localized: "Account identity unavailable. Sign in again to this account to reconnect tracking.") : captured.notice)
                 updated[key] = date
@@ -90,23 +90,26 @@ final class LocalUsageStore: ObservableObject {
         }
         if accountID == nil { roots += Self.orcaRoots(provider: provider, home: home) }
         for account in AccountStore.shared.accounts where account.vendorID == provider && (accountID == nil || account.id == accountID) {
-            let directory = CredentialStore.rootURL.appendingPathComponent(account.credentialRef)
-            let paths: [String]
-            switch provider {
-            case "agy": paths = [".gemini/antigravity-cli/conversations"]
-            case "grok": paths = ["sessions", ".grok/sessions"]
-            case "codex": paths = ["sessions", ".codex/sessions"]
-            default: paths = ["projects", ".claude/projects"]
-            }
-            roots += paths.map { directory.appendingPathComponent($0) }
+            let directory = CredentialStore.directoryURL(for: account.credentialRef)
+            roots += Self.logFolders(provider).map { directory.appendingPathComponent($0) }
         }
         return roots
+    }
+
+    /// Where a vendor CLI writes its logs inside a managed account folder.
+    nonisolated static func logFolders(_ provider: String) -> [String] {
+        switch provider {
+        case "agy": return [".gemini/antigravity-cli/conversations"]
+        case "grok": return ["sessions", ".grok/sessions"]
+        case "codex": return ["sessions", ".codex/sessions"]
+        default: return ["projects", ".claude/projects"]
+        }
     }
 
     // Orca keeps transcripts outside the default CLI home. These are machine-wide
     // sources only: Codex bridges the same history across different account homes.
     nonisolated static func orcaRoots(provider: String, home: URL) -> [URL] {
-        guard ["codex", "claude"].contains(provider) else { return [] }
+        guard OrcaPreflight.services.contains(provider) else { return [] }
         let orca = home.appendingPathComponent("Library/Application Support/orca")
         let accounts = orca.appendingPathComponent("\(provider)-accounts")
         let homes = (try? FileManager.default.contentsOfDirectory(at: accounts,
@@ -125,9 +128,9 @@ final class LocalUsageStore: ObservableObject {
             request.timeoutInterval = 10
             guard let (data, response) = try? await URLSession.shared.data(for: request),
                   (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 2_000_000,
-                  let value = try? JSONDecoder().decode(UsagePriceCatalog.self, from: data), value.valid else { return }
+                  let value = UsagePriceCatalog.read(data) else { return }
             catalog = value
-            try? data.write(to: AccountUsageReader.priceCacheURL, options: .atomic)
+            try? data.write(to: AccountUsageReader.priceCache(), options: .atomic)
         }
     }
 }

@@ -8,11 +8,18 @@ struct SubscriptionReview {
         let used: Double
     }
     let cycles: [Cycle]
+    static let week = UsageWindowKind.weekly.nominalDuration
+    /// Reset times drift. Two weekly resets may be this much more or less than a week apart.
+    static let slack: TimeInterval = 7200
+
+    static func isNextWeek(_ next: Date, after reset: Date) -> Bool {
+        abs(next.timeIntervalSince(reset) - week) < slack
+    }
+
     var underused: Bool { cycles.count >= 2 && cycles.allSatisfy { $0.used < 0.3 } }
     var mean: Double? { cycles.isEmpty ? nil : cycles.map(\.used).reduce(0, +) / Double(cycles.count) }
 
     init(samples: [QuotaHistory.Sample], now: Date) {
-        let week: TimeInterval = 604800
         var found = [Cycle]()
         var previous: QuotaHistory.Sample?
         var earlyReset = false
@@ -33,10 +40,10 @@ struct SubscriptionReview {
             guard (0...QuotaHistory.bucket).contains(sample.at.timeIntervalSince(first)),
                   !earlyReset, (0...1).contains(prior.used), (0...1).contains(sample.used),
                   (0...30 * 86400).contains(now.timeIntervalSince(end)),
-                  (0...1800).contains(end.timeIntervalSince(prior.at)),
+                  (0...QuotaHistory.maxGap).contains(end.timeIntervalSince(prior.at)),
                   (0...86400).contains(first.timeIntervalSince(end)),
-                  abs(next.timeIntervalSince(end) - week) < 7200,
-                  found.last.map({ end.timeIntervalSince($0.end) > week - 7200 }) ?? true
+                  Self.isNextWeek(next, after: end),
+                  found.last.map({ end.timeIntervalSince($0.end) > Self.week - Self.slack }) ?? true
             else { continue }
             found.append(Cycle(end: end, used: prior.used))
         }
@@ -46,17 +53,15 @@ struct SubscriptionReview {
     /// Unknown weekly capacity is not implied by a matching plan name.
     /// Even a hypothetical comparison needs one explicit group and tier.
     static func comparable(_ rows: [StatusExport.Account], book: DashboardBook) -> Bool {
-        guard rows.count > 1, let first = rows.first, let folder = book.profile(first).folder,
-              book.folders.contains(where: { $0.id == folder }),
+        guard rows.count > 1, let first = rows.first, let group = book.group(of: first.dashboardID),
               let tier = first.plan, StatusExport.Account.tier(tier) == tier, tier != "Max",
               Set(rows.map(\.dashboardID)).count == rows.count else { return false }
-        let limits = rows.compactMap { $0.windows.first(where: { $0.label == "wk" })?.limit }
+        let limits = rows.compactMap { $0.window("wk")?.limit }
         guard limits.isEmpty || (limits.count == rows.count && Set(limits).count == 1 && (limits.first ?? 0) > 0)
         else { return false }
         return rows.allSatisfy {
-            $0.uniqueLogin != false && $0.vendor == first.vendor && book.profile($0).folder == folder &&
-            $0.plan == tier && StatusExport.Account.tier(book.tier($0)) == tier &&
-            $0.windows.filter { $0.label == "wk" }.count == 1
+            $0.uniqueLogin != false && $0.vendor == first.vendor && book.group(of: $0.dashboardID) == group &&
+            $0.plan == tier && StatusExport.Account.tier(book.tier($0)) == tier && $0.uniqueWindow("wk") != nil
         }
     }
 
@@ -84,7 +89,7 @@ struct SubscriptionReview {
         for (i, used) in values.enumerated() {
             let end = now.addingTimeInterval(-Double(15 - 7 * i) * 86400)
             samples.append(.init(at: end.addingTimeInterval(-120), used: used, resetAt: end))
-            samples.append(.init(at: end.addingTimeInterval(120), used: 0, resetAt: end.addingTimeInterval(604800)))
+            samples.append(.init(at: end.addingTimeInterval(120), used: 0, resetAt: end.addingTimeInterval(week)))
         }
         return Self(samples: samples, now: now)
     }
@@ -107,14 +112,14 @@ extension SubscriptionReview {
 
         init(row: Row, archive: QuotaHistory?, now: Date, example: Bool) {
             self.row = row
-            let week = row.windows.first { $0.label == "wk" }
+            let week = row.window("wk")
             let points = week.flatMap { archive?.comparable(row, window: $0, allowLegacy: false) } ?? []
             history = example ? .example(row.id.hasSuffix("-lab") ? 0 : 1, now: now)
                               : .init(samples: points, now: now)
-            var expected = example ? history.cycles.last?.end.addingTimeInterval(604800) : week?.resetAt
+            var expected = example ? history.cycles.last?.end.addingTimeInterval(SubscriptionReview.week) : week?.resetAt
             var count = 0
             for cycle in history.cycles.reversed() {
-                guard let reset = expected, abs(reset.timeIntervalSince(cycle.end) - 604800) < 7200 else { break }
+                guard let reset = expected, isNextWeek(reset, after: cycle.end) else { break }
                 count += 1
                 expected = cycle.end
             }
@@ -131,14 +136,14 @@ extension SubscriptionReview {
             if ["Free","Enterprise","Edu","Team","Business"].contains(tier) { return .excluded }
             guard row.uniqueLogin == true || example else { return .login }
             guard row.current(at: now, generated: generated),
-                  row.windows.allSatisfy({ $0.cached != true && $0.blocked != true && ($0.resetAt ?? .distantPast) > now }),
-                  let reset = row.windows.first(where: { $0.label == "wk" })?.resetAt,
-                  reset.timeIntervalSince(now) <= 612000 else { return .readings }
+                  row.windows.allSatisfy({ $0.usable(at: now) }),
+                  let reset = row.window("wk")?.resetAt,
+                  reset.timeIntervalSince(now) <= week + slack else { return .readings }
             if pressure { return .pressure }
             guard row.dashboardState(label: "wk", current: true, now: now).0 == .ready else { return .readings }
             guard weeks == history.cycles.count else { return .gap }
             guard weeks >= 2 else {
-                return .collecting(weeks == 0 ? reset.addingTimeInterval(604800) : reset)
+                return .collecting(weeks == 0 ? reset.addingTimeInterval(week) : reset)
             }
             return .ready
         }
@@ -149,7 +154,7 @@ extension SubscriptionReview {
 
         func review(now: Date, generated: Date, book: DashboardBook, example: Bool) -> Bool {
             eligible(now: now, generated: generated, book: book, example: example) &&
-            history.underused && row.windows.first(where: { $0.label == "wk" }).map { $0.usedPercent < 30 } == true
+            history.underused && row.window("wk").map { $0.usedPercent < 30 } == true
         }
     }
 
@@ -164,12 +169,10 @@ extension SubscriptionReview {
         let eligible = items.filter { $0.eligible(now: now, generated: generated, book: book, example: false) }
         var best: Pair?
         for a in eligible where a.review(now: now, generated: generated, book: book, example: false) {
-            guard DialActivity.quietPeer(verified: a.row.verifiedCallAt, call: a.row.recentCallAt,
-                                         increase: a.row.lastIncreaseAt, at: now) else { continue }
+            guard a.row.isQuiet(at: now) else { continue }
             for b in eligible where a.id != b.id {
                 guard comparable([a.row,b.row], book: book),
-                      let wa = a.row.windows.first(where: { $0.label == "wk" }),
-                      let wb = b.row.windows.first(where: { $0.label == "wk" }),
+                      let wa = a.row.window("wk"), let wb = b.row.window("wk"),
                       let ra = wa.resetAt, let rb = wb.resetAt, abs(ra.timeIntervalSince(rb)) <= 3600,
                       let limit = wa.limit, limit > 0, limit == wb.limit,
                       equalCapacityCount([a.history,b.history]) == 1 else { continue }

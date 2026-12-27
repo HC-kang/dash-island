@@ -37,6 +37,7 @@ struct TaskAllocation {
         var expiry: Expiry? = nil
         var suggested: Bool { pick.map { $0.evidence != .limits } ?? false }
         var id: String { vendor + (fable ? "/Fable" : "") }
+        var title: String { fable ? "Fable" : UsageOverview.name(vendor) }
     }
     struct Section: Identifiable {
         let id: String
@@ -94,7 +95,7 @@ struct TaskAllocation {
                         if (example || row.uniqueLogin == true), row.missingPair == nil,
                            relevant.contains(where: { $0.label == label }),
                            Set(relevant.map(\.label)).count == relevant.count,
-                           relevant.allSatisfy({ $0.cached != true && $0.blocked != true && ($0.resetAt ?? .distantPast) > now }),
+                           relevant.allSatisfy({ $0.usable(at: now) }),
                            let pass = ResetOpportunity.expiringPass(row, book: book, labels: Set(full.map(\.label)),
                                                                    now: now, reset: date) {
                             pool.expiring.append(Expiry(row: row, pass: pass))
@@ -128,8 +129,7 @@ struct TaskAllocation {
                     let evidence: Evidence = until != nil ? (margin == nil ? .pace : .both) : (margin == nil ? .limits : .replay)
                     let spent = row.vendor == "claude" && !fable &&
                         row.dashboardState(label: "Fable", current: fresh, now: now).1.contains { $0.label == "Fable" }
-                    let active = !DialActivity.quietPeer(verified: row.verifiedCallAt, call: row.recentCallAt,
-                                                         increase: row.lastIncreaseAt, at: now)
+                    let active = !row.isQuiet(at: now)
                     let opportunity = ResetOpportunity.assess(row, label: label, history: log, minutes: minutes,
                         now: now, until: until, margin: margin, active: active, example: example)
                     pool.choices.append(Pick(row: row, window: target, evidence: evidence, margin: margin,
@@ -147,11 +147,7 @@ struct TaskAllocation {
             }
             return pool
         }
-        let folders = Set(book.folders.map(\.id))
-        func group(_ row: Row) -> String {
-            guard let id = book.profile(row).folder, folders.contains(id) else { return row.dashboardID }
-            return id.uuidString
-        }
+        func group(_ row: Row) -> String { book.group(of: row.dashboardID)?.uuidString ?? row.dashboardID }
         let groups = Dictionary(grouping: rows, by: group)
         let order = book.folders.map { $0.id.uuidString } + rows.filter { group($0) == $0.dashboardID }.map(\.dashboardID)
         var seen = Set<String>()

@@ -68,10 +68,8 @@ struct UsageAnalysis {
 
     init(data: GroupActivity, rows: [StatusExport.Account], interval: Int?, money: Bool) {
         let index = interval.flatMap { data.combined.bins.indices.contains($0) ? $0 : nil }
-        let step = data.range.seconds / Double(data.range.bins)
-        let origin = data.at.addingTimeInterval(-data.range.seconds)
-        start = origin.addingTimeInterval(Double(index ?? 0) * step)
-        end = index.map { origin.addingTimeInterval(Double($0 + 1) * step) } ?? data.at
+        start = data.range.start(of: index ?? 0, endingAt: data.at)
+        end = index.map { data.range.start(of: $0 + 1, endingAt: data.at) } ?? data.at
         total = index.map { data.combined.bins[$0] } ?? data.combined.total
         previous = index.flatMap { $0 > 0 ? data.combined.bins[$0 - 1] : nil }
         var result = [Line]()
@@ -108,28 +106,17 @@ struct UsageAnalysis {
         return value / baseline - 1
     }
 
-    /// Labels are user-controlled. Keep them as literal text in spreadsheet apps.
-    static func csvField(_ raw: String) -> String {
-        let flat = raw.components(separatedBy: .newlines).joined(separator: " ")
-        let first = flat.trimmingCharacters(in: .whitespacesAndNewlines).first
-        let prefix = first.map { "=+-@".contains($0) } == true || flat.hasPrefix("\t") ? "'" : ""
-        return "\"" + prefix + flat.replacingOccurrences(of: "\"", with: "\"\"") + "\""
-    }
-
     func csv(example: Bool) -> Data {
-        let field = Self.csvField
         let from = start.ISO8601Format(), to = end.ISO8601Format()
-        var output = "\u{feff}start_utc,end_utc,source,partial,service,account,model,records,input,output,cache_write,cache_read,total_tokens,unpriced_tokens,api_equivalent_usd,price_coverage\r\n"
+        var report = CSVReport(header: "start_utc,end_utc,source,partial,service,account,model,records,input,output,cache_write,cache_read,total_tokens,unpriced_tokens,api_equivalent_usd,price_coverage")
         for line in lines {
             let v = line.volume, t = v.tokens
-            let coverage = v.amount.usd == nil ? "unpriced" : v.amount.unpriced ? "partial" : "complete"
-            let values = [from, to, example ? "example" : "local", partial ? "true" : "false",
-                          field(line.vendor), field(line.account), field(line.model), String(v.records),
-                          String(t.input), String(t.output), String(t.cacheWrite), String(t.cacheRead),
-                          String(t.total), String(v.unpricedTokens), v.amount.usd.map { String($0) } ?? "", coverage]
-            output += values.joined(separator: ",") + "\r\n"
+            report.add([from, to, example ? "example" : "local", partial ? "true" : "false",
+                        CSVReport.field(line.vendor), CSVReport.field(line.account), CSVReport.field(line.model), String(v.records),
+                        String(t.input), String(t.output), String(t.cacheWrite), String(t.cacheRead),
+                        String(t.total), String(v.unpricedTokens), CSVReport.number(v.amount.usd), v.amount.priceCoverage])
         }
-        return Data(output.utf8)
+        return report.data
     }
 }
 
@@ -173,7 +160,7 @@ extension UsageAnalysis {
                     guard history.count >= 5 else { continue }
                     let typical = median(history)
                     let delta = value - typical
-                    guard value >= 2 * typical, delta >= (money ? 1 : 100_000),
+                    guard DashboardActivity.Bin.isMaterialRise(from: typical, to: value, money: money),
                           delta >= 4.5 * median(history.map { abs($0 - typical) }) else { continue }
                     if delta > (best?.delta ?? 0) || (delta == best?.delta && index > (best?.index ?? -1)) {
                         best = Surge(id: Key(account: account, model: model), index: index,

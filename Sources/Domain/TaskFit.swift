@@ -30,7 +30,7 @@ enum TaskFit: Equatable {
     static func assess(_ row: StatusExport.Account, label: String, now: Date, minutes: Int,
                        history: QuotaHistory?, session: DashboardSession, example: Bool) -> Self {
         guard WorkForecast.durations.contains(minutes), let observed = row.lastSuccessAt,
-              (0...WorkForecast.maxAge).contains(now.timeIntervalSince(observed)),
+              WorkForecast.isFresh(observed, at: now),
               row.dashboardState(label: label, current: true, now: now).0 == .ready else { return .unknown }
         let end = now.addingTimeInterval(Double(minutes * 60))
         let windows = row.workWindows(label)

@@ -1,15 +1,17 @@
 import Foundation
-import CryptoKit
 import SQLite3
 
 /// Joins completed-call telemetry to provider identity, never to a current global login.
 enum AccountUsageReader {
     static var directory: URL { CredentialStore.appSupportURL.appendingPathComponent("tracking") }
 
+    /// The collector's database inside its `tracking` folder.
+    static func database(in directory: URL) -> URL { directory.appendingPathComponent("account-usage.sqlite") }
+
     /// Running collector vs the copy bundled with this app build.
     static func collectorHealth(now: Date = Date()) -> CollectorHealth {
         let status = (try? Data(contentsOf: directory.appendingPathComponent("collector-status.json")))
-            .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+            .flatMap(\.jsonObject)
         let bundled = Bundle.main.url(forResource: "usage-collector", withExtension: "py")
             .flatMap { try? String(contentsOf: $0, encoding: .utf8) }
             .flatMap(CollectorHealth.version(inScript:))
@@ -19,7 +21,11 @@ enum AccountUsageReader {
     static func identity(provider: String, account: String, organization: String = "") -> String? {
         guard !account.isEmpty, account.count <= 512, organization.count <= 512 else { return nil }
         let value = provider + "\0" + account.lowercased() + "\0" + organization.lowercased()
-        return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+        return Data(value.utf8).sha256Hex
+    }
+
+    static func identity(of account: Account) -> String? {
+        identity(provider: account.vendorID, home: CredentialStore.directoryURL(for: account.credentialRef))
     }
 
     static func identity(provider: String, home: URL) -> String? {
@@ -28,8 +34,7 @@ enum AccountUsageReader {
         }
         if provider == "claude",
            let data = try? Data(contentsOf: home.appendingPathComponent(".claude.json")),
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let oauth = root["oauthAccount"] as? [String: Any],
+           let oauth = data.jsonObject?["oauthAccount"] as? [String: Any],
            let account = oauth["accountUuid"] as? String,
            let organization = oauth["organizationUuid"] as? String {
             return identity(provider: provider, account: account, organization: organization)
@@ -52,19 +57,12 @@ enum AccountUsageReader {
     struct Activity: Equatable, Sendable {
         let lastCall: Date
         let ratio: Double
-        func isRecent(at now: Date) -> Bool { (0..<180).contains(now.timeIntervalSince(lastCall)) }
+        func isRecent(at now: Date) -> Bool { DialActivity.isRecent(lastCall, at: now) }
     }
 
     static func recentActivity(directory: URL = directory, now: Date, since: Date = .distantPast) -> [String: Activity] {
-        let file = directory.appendingPathComponent("account-usage.sqlite")
-        var pointer: OpaquePointer?
-        guard sqlite3_open_v2(file.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db = pointer else {
-            if let pointer { sqlite3_close(pointer) }
-            return [:]
-        }
+        guard let db = SQLiteReader.open(database(in: directory), busyMilliseconds: 150) else { return [:] }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 150)
         let sql = """
         SELECT identity, MAX(timestamp), TOTAL(input + output + cache_write + cache_read * 0.05)
           FROM usage_events
@@ -73,12 +71,11 @@ enum AccountUsageReader {
            AND (input > 0 OR output > 0 OR cache_write > 0 OR cache_read > 0)
          GROUP BY identity
         """
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return [:] }
+        guard let statement = SQLiteReader.prepare(db, sql) else { return [:] }
         defer { sqlite3_finalize(statement) }
-        sqlite3_bind_double(statement, 1, now.timeIntervalSince1970 - 180)
-        sqlite3_bind_double(statement, 2, now.timeIntervalSince1970)
-        sqlite3_bind_double(statement, 3, since.timeIntervalSince1970)
+        SQLiteReader.bind(statement, 1, now.addingTimeInterval(-DialActivity.window))
+        SQLiteReader.bind(statement, 2, now)
+        SQLiteReader.bind(statement, 3, since)
         var result: [String: Activity] = [:]
         while true {
             let rc = sqlite3_step(statement)
@@ -110,17 +107,8 @@ enum AccountUsageReader {
         catalog: @autoclosure () -> UsagePriceCatalog? = prices
     ) -> Double? {
         guard to > from else { return 0 }
-        let file = directory.appendingPathComponent("account-usage.sqlite")
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        var pointer: OpaquePointer?
-        guard sqlite3_open_v2(file.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db = pointer else {
-            if let pointer { sqlite3_close(pointer) }
-            return nil
-        }
+        guard let db = SQLiteReader.open(database(in: directory), busyMilliseconds: 500) else { return nil }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 500)
-        var statement: OpaquePointer?
         let sql = """
         SELECT model, SUM(dollars),
                SUM(CASE WHEN dollars IS NULL THEN input END), SUM(CASE WHEN dollars IS NULL THEN output END),
@@ -129,13 +117,12 @@ enum AccountUsageReader {
         WHERE provider=? AND identity=? AND timestamp>? AND timestamp<=?
         GROUP BY model
         """
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { return nil }
+        guard let statement = SQLiteReader.prepare(db, sql) else { return nil }
         defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(statement, 1, provider, -1, transient)
-        sqlite3_bind_text(statement, 2, identity, -1, transient)
-        sqlite3_bind_double(statement, 3, from.timeIntervalSince1970)
-        sqlite3_bind_double(statement, 4, to.timeIntervalSince1970)
+        SQLiteReader.bind(statement, 1, provider)
+        SQLiteReader.bind(statement, 2, identity)
+        SQLiteReader.bind(statement, 3, from)
+        SQLiteReader.bind(statement, 4, to)
         var total = 0.0
         var rates: UsagePriceCatalog?
         var ratesLoaded = false
@@ -147,8 +134,7 @@ enum AccountUsageReader {
                 total += sqlite3_column_double(statement, 1)
             }
             guard sqlite3_column_type(statement, 2) != SQLITE_NULL, let model = sqlite3_column_text(statement, 0) else { continue }
-            let tokens = UsageTokens(input: sqlite3_column_int64(statement, 2), output: sqlite3_column_int64(statement, 3),
-                                     cacheWrite: sqlite3_column_int64(statement, 4), cacheRead: sqlite3_column_int64(statement, 5))
+            let tokens = SQLiteReader.tokens(statement, from: 2)
             if !ratesLoaded { rates = catalog(); ratesLoaded = true }
             if tokens.valid, let price = rates?.price(for: String(cString: model), at: to) {
                 total += price.estimate(tokens)
@@ -162,17 +148,13 @@ enum AccountUsageReader {
     /// Loaded once; the projection needs prices that stay consistent, not the newest.
     static let prices: UsagePriceCatalog? = loadPrices()
 
-    static var priceCacheURL: URL { CredentialStore.appSupportURL.appendingPathComponent("usage-prices.json") }
+    static func priceCache(in root: URL = CredentialStore.appSupportURL) -> URL {
+        root.appendingPathComponent("usage-prices.json")
+    }
 
-    static func loadPrices(from files: [URL] = [priceCacheURL,
-        Bundle.main.url(forResource: "usage-prices", withExtension: "json")].compactMap { $0 }) -> UsagePriceCatalog? {
-        for file in files {
-            if let data = try? Data(contentsOf: file),
-               let value = try? JSONDecoder().decode(UsagePriceCatalog.self, from: data), value.valid {
-                return value
-            }
-        }
-        return nil
+    static func loadPrices(in root: URL = CredentialStore.appSupportURL) -> UsagePriceCatalog? {
+        [priceCache(in: root), Bundle.main.url(forResource: "usage-prices", withExtension: "json")]
+            .lazy.compactMap { $0 }.compactMap { try? Data(contentsOf: $0) }.compactMap(UsagePriceCatalog.read).first
     }
 
     // Read all identities in one SQLite snapshot so account and total views agree.
@@ -246,19 +228,14 @@ enum AccountUsageReader {
     static func scanWithOwnerCheck(provider: String, directory: URL, start: Date, now: Date, includeID: Bool,
                                    includeSessions: Bool, newestFirst: Bool,
                                    visit: (String, LocalUsageEvent, Data?, () -> Bool) -> Void) -> String? {
-        let file = directory.appendingPathComponent("account-usage.sqlite")
+        let file = database(in: directory)
         guard FileManager.default.fileExists(atPath: file.path) else {
             return String(localized: "Account tracking is not connected yet.")
         }
-        var pointer: OpaquePointer?
-        guard sqlite3_open_v2(file.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db = pointer else {
-            if let pointer { sqlite3_close(pointer) }
+        guard let db = SQLiteReader.open(file, busyMilliseconds: 500) else {
             return String(localized: "Account history could not be read. Try again shortly.")
         }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 500)
-        var statement: OpaquePointer?
         // Optional v4 metadata. Keep older databases and routine chart reads
         // on the original query. A scalar lookup cannot multiply event rows.
         let links = includeSessions && provider == "claude" &&
@@ -271,14 +248,13 @@ enum AccountUsageReader {
         FROM usage_events AS e WHERE provider=? AND timestamp>=? AND timestamp<=?
         \(newestFirst ? "ORDER BY timestamp DESC" : "")
         """
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
+        guard let statement = SQLiteReader.prepare(db, sql) else {
             return String(localized: "Account history format could not be read.")
         }
         defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(statement, 1, provider, -1, transient)
-        sqlite3_bind_double(statement, 2, start.timeIntervalSince1970)
-        sqlite3_bind_double(statement, 3, now.timeIntervalSince1970)
+        SQLiteReader.bind(statement, 1, provider)
+        SQLiteReader.bind(statement, 2, start)
+        SQLiteReader.bind(statement, 3, now)
         var ownerCheck: OpaquePointer?
         var prepared = false
         defer { if let ownerCheck { sqlite3_finalize(ownerCheck) } }
@@ -292,7 +268,7 @@ enum AccountUsageReader {
             }
             guard let ownerCheck else { return false }
             sqlite3_reset(ownerCheck)
-            guard sqlite3_bind_text(ownerCheck, 1, event, -1, transient) == SQLITE_OK,
+            guard sqlite3_bind_text(ownerCheck, 1, event, -1, SQLiteReader.transient) == SQLITE_OK,
                   sqlite3_step(ownerCheck) == SQLITE_ROW else { return false }
             return sqlite3_column_int(ownerCheck, 0) == 1
         }
@@ -303,8 +279,7 @@ enum AccountUsageReader {
                   let identity = sqlite3_column_text(statement, 8) else {
                 return String(localized: "Some account records could not be read.")
             }
-            let tokens = UsageTokens(input: sqlite3_column_int64(statement, 3), output: sqlite3_column_int64(statement, 4),
-                                     cacheWrite: sqlite3_column_int64(statement, 5), cacheRead: sqlite3_column_int64(statement, 6))
+            let tokens = SQLiteReader.tokens(statement, from: 3)
             guard tokens.valid else { continue }
             // NULL means a legacy/missing link. An empty or invalid blob is
             // an explicit veto and must not fall back to a transcript match.
@@ -325,28 +300,24 @@ enum AccountUsageReader {
     // Bind the distinct owners once so each check can use the existing
     // (provider, identity, event_id) primary key instead of a history scan.
     private static func prepareOwnerCheck(_ db: OpaquePointer) -> OpaquePointer? {
-        var cursor: OpaquePointer?
         let identities = "SELECT DISTINCT identity FROM usage_events WHERE provider='claude' LIMIT 129"
-        guard sqlite3_prepare_v2(db, identities, -1, &cursor, nil) == SQLITE_OK, let cursor else { return nil }
+        guard let cursor = SQLiteReader.prepare(db, identities) else { return nil }
         defer { sqlite3_finalize(cursor) }
         var owners = [String]()
         while !Task.isCancelled {
             let rc = sqlite3_step(cursor)
             if rc == SQLITE_DONE { break }
             guard rc == SQLITE_ROW, owners.count < 128, sqlite3_column_type(cursor, 0) == SQLITE_TEXT,
-                  (1...512).contains(sqlite3_column_bytes(cursor, 0)), let bytes = sqlite3_column_text(cursor, 0),
-                  let identity = String(validatingCString: UnsafeRawPointer(bytes).assumingMemoryBound(to: CChar.self)),
-                  identity.utf8.count == sqlite3_column_bytes(cursor, 0) else { return nil }
+                  (1...512).contains(sqlite3_column_bytes(cursor, 0)),
+                  let identity = SQLiteReader.text(cursor, 0) else { return nil }
             owners.append(identity)
         }
         guard !Task.isCancelled, !owners.isEmpty else { return nil }
         let slots = (2...(owners.count + 1)).map { "?\($0)" }.joined(separator: ",")
         let query = "SELECT count(*) FROM usage_events WHERE provider='claude' AND identity IN (\(slots)) AND event_id=?1"
-        var check: OpaquePointer?
-        guard sqlite3_prepare_v2(db, query, -1, &check, nil) == SQLITE_OK, let check else { return nil }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
+        guard let check = SQLiteReader.prepare(db, query) else { return nil }
         for (i, owner) in owners.enumerated() {
-            guard sqlite3_bind_text(check, Int32(i + 2), owner, -1, transient) == SQLITE_OK else {
+            guard SQLiteReader.bind(check, Int32(i + 2), owner) else {
                 sqlite3_finalize(check)
                 return nil
             }

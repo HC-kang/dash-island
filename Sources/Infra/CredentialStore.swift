@@ -26,12 +26,18 @@ enum CredentialStore {
     static let appFolderName = "DashIsland"
     #endif
 
-    /// `~/Library/Application Support/DashIsland/`
-    static var appSupportURL: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+    /// `~/Library/Application Support/`
+    static var supportRootURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent(appFolderName, isDirectory: true)
     }
+
+    /// `~/Library/Application Support/DashIsland/`: this build's own data.
+    static var appSupportURL: URL { supportRootURL.appendingPathComponent(appFolderName, isDirectory: true) }
+
+    /// Data of the installed island. Preview and dashboard builds keep their own
+    /// folder but show what the island recorded, so never shorten this to `appSupportURL`.
+    static var islandURL: URL { supportRootURL.appendingPathComponent("DashIsland", isDirectory: true) }
 
     /// `~/Library/Application Support/DashIsland/accounts/`
     static var rootURL: URL {
@@ -88,14 +94,9 @@ enum CredentialStore {
     @discardableResult
     static func createDirectory(for ref: CredentialRef, root: URL = rootURL) throws -> URL {
         let url = try checkedDirectoryURL(for: ref, root: root)
-        let fm = FileManager.default
-        try fm.createDirectory(
-            at: url,
-            withIntermediateDirectories: true,
-            attributes: [.posixPermissions: 0o700]
-        )
+        try createOwnerOnlyFolder(url)
         // Folders made by older builds are 0755.
-        try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
         return url
     }
 
@@ -107,8 +108,6 @@ enum CredentialStore {
         }
     }
 
-    /// Write a credential file: atomic, owner-only (0600), then read back.
-    /// A rotated refresh token that silently fails to land is gone for good.
     /// One-time migration: folders created before 0700 was enforced stay 0755
     /// until a reauth. Tighten the root and every account folder; returns how many changed.
     @discardableResult
@@ -125,9 +124,22 @@ enum CredentialStore {
         return changed
     }
 
-    static func writeSecret(_ data: Data, to url: URL) throws {
+    /// Atomic write of a file only the owner may read (0600).
+    static func writeOwnerOnly(_ data: Data, to url: URL) throws {
         try data.write(to: url, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+
+    /// Create a folder only the owner may open (0700). One that exists keeps its mode.
+    static func createOwnerOnlyFolder(_ url: URL) throws {
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    /// Write a credential file, then read it back. A rotated refresh token that
+    /// silently fails to land is gone for good.
+    static func writeSecret(_ data: Data, to url: URL) throws {
+        try writeOwnerOnly(data, to: url)
         guard (try? Data(contentsOf: url)) == data else {
             throw CocoaError(.fileWriteUnknown)
         }
@@ -265,23 +277,13 @@ enum CredentialStore {
 
     /// Best-effort vendor detection from files already on disk (for recovery).
     static func detectVendor(in dir: URL) -> VendorID? {
-        let fm = FileManager.default
-        let claudeCreds = dir.appendingPathComponent(".credentials.json", isDirectory: false)
-        if fm.fileExists(atPath: claudeCreds.path),
-           let data = try? Data(contentsOf: claudeCreds),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           obj["claudeAiOauth"] != nil
-        {
+        func json(_ url: URL) -> [String: Any]? { (try? Data(contentsOf: url))?.jsonObject }
+        if json(dir.appendingPathComponent(".credentials.json", isDirectory: false))?["claudeAiOauth"] != nil {
             return "claude"
         }
 
-        let auth = dir.appendingPathComponent("auth.json", isDirectory: false)
-        let nestedCodex = dir.appendingPathComponent(".codex/auth.json", isDirectory: false)
-        for path in [auth, nestedCodex] {
-            guard fm.fileExists(atPath: path.path),
-                  let data = try? Data(contentsOf: path),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-            else { continue }
+        for path in authFiles(in: dir, nested: ".codex") {
+            guard let obj = json(path) else { continue }
             // Codex: tokens.access_token
             if let tokens = obj["tokens"] as? [String: Any],
                let access = tokens["access_token"] as? String,
@@ -299,24 +301,31 @@ enum CredentialStore {
         }
 
         let nestedGrok = dir.appendingPathComponent(".grok/auth.json", isDirectory: false)
-        if fm.fileExists(atPath: nestedGrok.path) {
+        if FileManager.default.fileExists(atPath: nestedGrok.path) {
             return "grok"
         }
 
-        let geminiCreds = [
-            dir.appendingPathComponent(".gemini/oauth_creds.json", isDirectory: false),
-            dir.appendingPathComponent("oauth_creds.json", isDirectory: false),
-        ]
-        for path in geminiCreds {
-            guard fm.fileExists(atPath: path.path),
-                  let data = try? Data(contentsOf: path),
-                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let access = obj["access_token"] as? String,
+        for path in [".gemini/oauth_creds.json", "oauth_creds.json"] {
+            guard let access = json(dir.appendingPathComponent(path, isDirectory: false))?["access_token"] as? String,
                   !access.isEmpty
             else { continue }
             return "agy"
         }
 
         return nil
+    }
+}
+
+extension CredentialStore {
+    /// `auth.json` in the managed folder, then the nested copy a HOME-isolated login writes.
+    static func authFiles(in folder: URL, nested: String) -> [URL] {
+        [folder, folder.appendingPathComponent(nested, isDirectory: true)]
+            .map { $0.appendingPathComponent("auth.json", isDirectory: false) }
+    }
+
+    /// Delete a managed login's session files.
+    static func removeSession(_ files: [URL], in folder: URL, vendor: VendorID) {
+        for file in files { try? FileManager.default.removeItem(at: file) }
+        Log.auth.info("clearCreds vendor=\(vendor) ref=\(folder.lastPathComponent.short)")
     }
 }

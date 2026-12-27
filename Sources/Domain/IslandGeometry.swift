@@ -11,8 +11,10 @@ enum IslandGeometry {
     static let cellGap: CGFloat = 12
     static let contentPadLeading: CGFloat = 14
     static let contentPadTrailing: CGFloat = 14
-    /// Trailing when the add chevron is visible (root pad + AddRail outer pad).
-    static let contentPadTrailingWithAdd: CGFloat = 4 + 6
+    /// Trailing when the add chevron is visible: the root's pad, then AddRail's own.
+    static let rootPadTrailingWithAdd: CGFloat = 4
+    static let addRailOuterPad: CGFloat = 6
+    static let contentPadTrailingWithAdd = rootPadTrailingWithAdd + addRailOuterPad
     /// Gauges that fit the body at once; extra accounts scroll horizontally.
     static let maxVisibleSlots = 5
     static let minSlots = 3
@@ -34,6 +36,11 @@ enum IslandGeometry {
     /// Transparent buffer so lifted widgets, trash and hang-down tips draw past the body.
     static let dragBleed: CGFloat = 220
     static let compactRimPad: CGFloat = 3
+    /// The black pill covers the notch by this much on each side and below.
+    static let compactOutset: CGFloat = 1
+    /// Free space around a label beside the compact notch.
+    static let earOuterPad: CGFloat = 14
+    static let earInnerPad: CGFloat = 12
     static let compactMinWidth: CGFloat = 80
     /// Strip under the expanded body that keeps hover while reaching a tip.
     static let expandedHitPad: CGFloat = 20
@@ -70,16 +77,11 @@ enum IslandGeometry {
         let minimum = grouped ? notchWidth + 2 * groupWingWidth : notchWidth
         let padTrailing = canAdd ? contentPadTrailingWithAdd : contentPadTrailing
         let addW = canAdd ? (addChevronWidth + (addRailOpen ? addRailWidth : 0)) : 0
-        if itemCount < 3 {
+        if itemCount < minSlots {
             return max(minimum, notchWidth + 136, itemCount == 0 ? 342 : 312) + (addRailOpen ? addRailWidth : 0)
         }
         return CGFloat(IslandClusterLayout.islandBodyWidth(
             itemCount: itemCount,
-            maxVisible: maxVisibleSlots,
-            minSlots: minSlots,
-            cell: Double(cellSize),
-            gap: Double(cellGap),
-            padLeading: Double(contentPadLeading),
             padTrailing: Double(padTrailing),
             addChrome: Double(addW),
             notchWidth: Double(minimum)
@@ -112,6 +114,14 @@ enum IslandGeometry {
     static func hasMoreBelow(contentBottom: CGFloat, viewportHeight: CGFloat) -> Bool {
         contentBottom > viewportHeight + 6
     }
+
+    /// Black body of the compact pill.
+    static func compactBody(notchWidth: CGFloat, notchHeight: CGFloat) -> CGSize {
+        CGSize(width: notchWidth + compactOutset * 2, height: notchHeight + compactOutset)
+    }
+
+    /// Bottom corner radius of a compact pill of this height.
+    static func compactRadius(height: CGFloat) -> CGFloat { min(16, max(11, height * 0.40)) }
 
     /// Drawn compact footprint: the same pill with or without a physical notch
     /// (a 64x4 handle on non-notch displays was too easy to lose; see context.md).

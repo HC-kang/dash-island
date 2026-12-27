@@ -25,6 +25,13 @@ struct LocalUsageEvent: Codable, Equatable, Sendable {
     var model: String
     var tokens: UsageTokens
     var reportedDollars: Double? = nil
+
+    /// The reported cost, else the catalog's estimate. An invalid amount stays
+    /// unpriced instead of falling back to an estimate.
+    func dollars(_ catalog: UsagePriceCatalog?) -> Double? {
+        let raw = reportedDollars ?? catalog?.price(for: model, at: date)?.estimate(tokens)
+        return raw.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+    }
 }
 
 struct ModelPrice: Codable, Sendable {
@@ -50,6 +57,12 @@ struct UsagePriceCatalog: Codable, Sendable {
     var generatedAt: String
     var models: [String: ModelPrice]
     var valid: Bool { schemaVersion == 1 && !models.isEmpty && models.values.allSatisfy(\.valid) }
+
+    /// Nil unless every price in the file is usable.
+    static func read(_ data: Data) -> Self? {
+        guard let catalog = try? JSONDecoder().decode(Self.self, from: data), catalog.valid else { return nil }
+        return catalog
+    }
 
     func price(for model: String, at date: Date = Date()) -> ModelPrice? {
         // Google API pricing verified 2026-09-12. Introductory Flash rates end
@@ -115,12 +128,10 @@ struct LocalUsageSummary {
         let positions = Dictionary(uniqueKeysWithValues: buckets.enumerated().map { ($0.element.date, $0.offset) })
         var rows: [String: ModelUsageTotal] = [:]
         for event in events where event.date >= start && event.date <= now && event.tokens.valid {
-            let price = catalog?.price(for: event.model, at: event.date)
-            let dollars = event.reportedDollars ?? price?.estimate(event.tokens)
             var row = rows[event.model] ?? ModelUsageTotal(id: event.model,
-                name: price?.displayName ?? event.model, dollars: nil)
+                name: catalog?.price(for: event.model, at: event.date)?.displayName ?? event.model, dollars: nil)
             row.tokens = row.tokens + event.tokens
-            if let dollars, dollars.isFinite, dollars >= 0 { row.dollars = (row.dollars ?? 0) + dollars }
+            if let dollars = event.dollars(catalog) { row.dollars = (row.dollars ?? 0) + dollars }
             else { row.unpricedTokens += event.tokens.total }
             rows[event.model] = row
             if let bucket = calendar.dateInterval(of: component, for: event.date)?.start,

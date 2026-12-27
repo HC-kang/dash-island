@@ -9,7 +9,7 @@ extension DashboardPlan {
         var best: (id: String, danger: Date, call: Date)?
         for row in rows {
             guard matched.contains(row.dashboardID), row.uniqueLogin == true,
-                  let call = row.verifiedCallAt, (0..<180).contains(now.timeIntervalSince(call)),
+                  let call = row.verifiedCallAt, DialActivity.isRecent(call, at: now),
                   row.current(at: now, generated: generated) else { continue }
             let label = row.displayPeriod("")
             let state = row.dashboardState(label: label, current: true, now: now).0
@@ -31,21 +31,16 @@ extension DashboardPlan {
     /// The account page is about continuing one task. The allocation page
     /// ranks new work independently. Never displace a fit just to use a reset.
     func alternative(to selected: Entry, eligible: Set<String>, example: Bool) -> Entry? {
-        if case .likely = selected.fit { return nil }
-        guard let group = book.profile(selected.row).folder,
-              book.folders.contains(where: { $0.id == group }) else { return nil }
+        guard !selected.fit.isLikely, let group = book.group(of: selected.row.dashboardID) else { return nil }
         func verified(_ row: Row) -> Bool {
-            row.uniqueLogin != false && (example || (eligible.contains(row.dashboardID) &&
-                (!OrcaPreflight.services.contains(row.vendor) || row.uniqueLogin == true)))
+            example ? row.uniqueLogin != false : eligible.contains(row.dashboardID) &&
+                OrcaPreflight.provenLogin(row.vendor, unique: row.uniqueLogin)
         }
         guard verified(selected.row) else { return nil }
         return entries.first { other in
             let row = other.row
-            guard other.id != selected.id, row.vendor == selected.row.vendor,
-                  book.profile(row).folder == group, verified(row),
-                  case .likely = other.fit else { return false }
-            return DialActivity.quietPeer(verified: row.verifiedCallAt, call: row.recentCallAt,
-                                          increase: row.lastIncreaseAt, at: now)
+            return other.id != selected.id && row.vendor == selected.row.vendor &&
+                book.group(of: row.dashboardID) == group && verified(row) && other.fit.isLikely && row.isQuiet(at: now)
         }
     }
 }

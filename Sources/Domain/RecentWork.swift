@@ -4,7 +4,7 @@ import Foundation
 /// look identical. Show the measured change and let the user inspect the task.
 struct RecentWork: Sendable {
     typealias Entry = SessionUsage.Entry
-    static let lookback: TimeInterval = 30 * 60
+    static let lookback: TimeInterval = 2 * InputReview.span
 
     static func hasBothWindows(since: Date, now: Date) -> Bool {
         now.timeIntervalSince(since) >= lookback
@@ -28,9 +28,9 @@ struct RecentWork: Sendable {
             return value / before
         }
         var surge: Bool {
-            guard let previous, let factor = multiple, factor >= 2, entry.calls >= 3, previous.records >= 3,
-                  let before = previous.amount.value(money) else { return false }
-            return value - before >= (money ? 1 : 100_000)
+            guard let previous, entry.calls >= 3, previous.records >= 3,
+                  let before = previous.amount.value(money), before > 0 else { return false }
+            return DashboardActivity.Bin.isMaterialRise(from: before, to: value, money: money)
         }
         var model: String? {
             entry.models.keys.filter { !$0.isEmpty && entry.models[$0]?.value(money) != nil }.sorted {
@@ -57,7 +57,7 @@ struct RecentWork: Sendable {
                 let reliable = !incomplete.contains(key.member) && report.missing[key.member] == nil &&
                     (!money || (!entry.amount.unpriced && prior?.amount.unpriced == false))
                 return Item(entry: entry, project: project.name, number: project.numbers[key] ?? 1,
-                            active: (0..<180).contains(at.timeIntervalSince(entry.last)),
+                            active: DialActivity.isRecent(entry.last, at: at),
                             previous: reliable ? prior : nil, money: money)
             }
         }.sorted { a, b in
@@ -89,7 +89,7 @@ struct RecentWork: Sendable {
 
     static func example(now: Date, members: [String: String]) -> Self {
         var usage = SessionUsage(available: true)
-        for (i, key) in members.keys.sorted().enumerated() where ["codex","claude"].contains(members[key] ?? "") {
+        for (i, key) in members.keys.sorted().enumerated() where OrcaPreflight.services.contains(members[key] ?? "") {
             let ref = SessionUsage.sampleReference(key, index: i)
             for event in sampleCalls(now: now, key: key) {
                 usage.recordRecent(ref, member: key, event: event, cost: event.reportedDollars, now: now)

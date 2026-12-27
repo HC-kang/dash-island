@@ -8,6 +8,7 @@ enum QuotaReplay: Equatable {
         let end: Date
         let points: Int
         let conditional: Bool
+        var minutes: Int { Int(end.timeIntervalSince(start) / 60) }
     }
 
     struct Margin: Equatable {
@@ -41,10 +42,10 @@ enum QuotaReplay: Equatable {
             let gap = point.at.timeIntervalSince(prev.at)
             // Match DashboardTrend. Providers may reconstruct the same reset
             // from a countdown with subsecond variation between polls.
-            guard gap > 0, gap <= 2 * QuotaHistory.bucket, point.used >= prev.used,
+            guard gap > 0, gap <= QuotaHistory.maxGap, point.used >= prev.used,
                   let boundary = samples[first].resetAt,
-                  DashboardTrend.sameReset(boundary, reset, vendor: vendor, label: label,
-                                           observed: point.at, tolerance: vendor == "claude" ? 1 : 0) else { first = i; continue }
+                  DashboardTrend.sameReset(boundary, reset, vendor: vendor, label: label, observed: point.at)
+            else { first = i; continue }
             while first < i && point.at.timeIntervalSince(samples[first].at) > span { first += 1 }
             let a = samples[first]
             guard point.at.timeIntervalSince(a.at) >= minimum else { continue }

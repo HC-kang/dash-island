@@ -14,11 +14,6 @@ import Foundation
 /// Continuous smoothstep across the full 0…2 range (morph energy, not mode flips).
 /// Ratio > 2 soft-caps at redline params.
 enum BurnMotion {
-    /// Soft unit 0…1 from ratio (needle: redline at 2.0 → 1.0).
-    static func unit(ratio: Double) -> Double {
-        BurnRate.needleUnit(ratio: ratio)
-    }
-
     /// Clamp burn into the design domain.
     static func clampedRatio(_ ratio: Double) -> Double {
         min(2.0, max(0, ratio))
@@ -102,16 +97,6 @@ enum BurnMotion {
         lerpTier(clampedRatio(ratio), values: tierGlow)
     }
 
-    /// Needle stroke alpha — nearly flat (brief 0.75–0.95).
-    static func needleStrokeOpacity(ratio: Double) -> Double {
-        0.78 + energy(ratio: ratio) * 0.14
-    }
-
-    /// Soft shadow radius scale (multiply by view `scale`).
-    static func needleGlowRadius(ratio: Double) -> Double {
-        1.6 + energy(ratio: ratio) * 1.6 + overdrive(ratio: ratio) * 1.2
-    }
-
     /// Needle line width multiplier (1.0 rest → ~1.10 redline) — amplitude before hue.
     static func needleWidthScale(ratio: Double) -> Double {
         1.0 + energy(ratio: ratio) * 0.08 + overdrive(ratio: ratio) * 0.04
@@ -125,10 +110,6 @@ enum BurnMotion {
         return 0.05 + e * 0.16 + overdrive(ratio: ratio) * 0.08
     }
 
-    static func trailOuterOpacity(ratio: Double) -> Double {
-        trailOpacity(ratio: ratio) * 0.45
-    }
-
     // MARK: - Ambient bloom
 
     /// Very soft center bloom. Cap well under neon (≤0.14).
@@ -138,49 +119,11 @@ enum BurnMotion {
         return min(0.14, (e - 0.12) * 0.16 + overdrive(ratio: ratio) * 0.05)
     }
 
-    /// Slow breath on bloom (0…1). Rest: long period; redline: still >0.75s (no strobe).
-    static func breath(at date: Date, ratio: Double, phaseOffset: TimeInterval = 0) -> Double {
-        let e = energy(ratio: ratio)
-        guard e > 0 else { return 0 }
-        let t = date.timeIntervalSinceReferenceDate + phaseOffset
-        let period = motionPeriod(ratio: ratio) * 1.15
-        let phase = sin(t * (2 * .pi / period))
-        // Never fully off — 70% floor + 30% breath (no LED blink).
-        return 0.70 + 0.30 * (0.5 + 0.5 * phase)
-    }
-
-    // MARK: - Rings / track
-
-    static func brandRingGlowBoost(ratio: Double) -> Double {
-        energy(ratio: ratio) * 0.14 + overdrive(ratio: ratio) * 0.08
-    }
-
-    static func trackHighlightOpacity(ratio: Double) -> Double {
-        let e = energy(ratio: ratio)
-        guard e > 0.05 else { return 0 }
-        return 0.04 + e * 0.14 + overdrive(ratio: ratio) * 0.08
-    }
-
     /// Cruise pip brightness boost when near cruise (±0.35 ratio).
     static func cruisePipBoost(ratio: Double) -> Double {
         let d = abs(clampedRatio(ratio) - 1.0)
         guard d < 0.35 else { return 0 }
         return (1 - d / 0.35) * 0.28
-    }
-
-    // MARK: - Cell chrome (AccountWidget)
-
-    static func cellBorderBoost(ratio: Double) -> Double {
-        energy(ratio: ratio) * 0.07 + overdrive(ratio: ratio) * 0.05
-    }
-
-    /// Warm red tint into border (0 = pure white edge).
-    static func cellBorderWarmth(ratio: Double) -> Double {
-        energy(ratio: ratio) * 0.32 + overdrive(ratio: ratio) * 0.40
-    }
-
-    static func cellFillLift(ratio: Double) -> Double {
-        energy(ratio: ratio) * 0.025 + overdrive(ratio: ratio) * 0.02
     }
 
     /// Stable per-widget phase offset (seconds) so gauges don't sync-throb.

@@ -28,18 +28,10 @@ enum OrcaTerminal {
     }
 
     static func identity(provider: String, session: UUID, database: URL) throws -> UUID {
-        guard OrcaPreflight.services.contains(provider),
-              database.path == database.resolvingSymlinksInPath().path,
-              (try? database.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
+        guard OrcaPreflight.services.contains(provider), OrcaSessionIndex.regular(database),
+              let db = SQLiteReader.open(database, busyMilliseconds: 150)
         else { throw Failure.unavailable }
-        var handle: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &handle, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db = handle else {
-            if let handle { sqlite3_close(handle) }
-            throw Failure.unavailable
-        }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 150)
         let sql = """
             SELECT orca_session_id,
                    (SELECT count(*) FROM provider_links WHERE orca_session_id=link.orca_session_id COLLATE NOCASE)
@@ -47,13 +39,11 @@ enum OrcaTerminal {
             WHERE agent=? AND execution_host='local' AND wsl_distro='' AND provider_session_id=? COLLATE NOCASE
             LIMIT 2
             """
-        var statement: OpaquePointer?
         guard sqlite3_exec(db, "PRAGMA trusted_schema=OFF", nil, nil, nil) == SQLITE_OK,
-              sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else { throw Failure.unavailable }
+              let statement = SQLiteReader.prepare(db, sql) else { throw Failure.unavailable }
         defer { sqlite3_finalize(statement) }
-        let transient = unsafeBitCast(-1, to: sqlite3_destructor_type.self)
-        sqlite3_bind_text(statement, 1, provider, -1, transient)
-        sqlite3_bind_text(statement, 2, session.uuidString, -1, transient)
+        SQLiteReader.bind(statement, 1, provider)
+        SQLiteReader.bind(statement, 2, session.uuidString)
         guard sqlite3_step(statement) == SQLITE_ROW, sqlite3_column_bytes(statement, 0) == 36,
               let bytes = sqlite3_column_text(statement, 0), let id = UUID(uuidString: String(cString: bytes))
         else { throw Failure.unavailable }
@@ -104,8 +94,7 @@ enum OrcaTerminal {
 
     static func focus(provider: String, session: UUID) async throws {
         let task = Task.detached(priority: .userInitiated) {
-            let database = CredentialStore.appSupportURL.deletingLastPathComponent()
-                .appendingPathComponent("orca/agent-hooks/agent-identities.db")
+            let database = CredentialStore.supportRootURL.appendingPathComponent("orca/agent-hooks/agent-identities.db")
             try navigate(provider: provider, lookup: {
                 try identity(provider: provider, session: session, database: database)
             }, query: OrcaAccountReader.query)

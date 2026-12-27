@@ -64,7 +64,8 @@ final class OrcaSessionIndex {
     }
 
     private struct Key: Hashable { let provider: String; let id: UUID }
-    private static func regular(_ file: URL) -> Bool {
+    /// An ordinary file at exactly this path, not a link to another one.
+    static func regular(_ file: URL) -> Bool {
         file.path == file.standardizedFileURL.path &&
             file.path == file.resolvingSymlinksInPath().path &&
             (try? file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true
@@ -72,14 +73,8 @@ final class OrcaSessionIndex {
 
     static func load(database: URL, claudeRoot: URL, since: Date, enabled: Set<String>, includeLogs: Bool = true) -> Self {
         guard !enabled.isEmpty, regular(database) else { return Self() }
-        var pointer: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK,
-              let db = pointer else {
-            if let pointer { sqlite3_close(pointer) }
-            return Self()
-        }
+        guard let db = SQLiteReader.open(database, busyMilliseconds: 150) else { return Self() }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 150)
         guard sqlite3_exec(db, "PRAGMA trusted_schema=OFF", nil, nil, nil) == SQLITE_OK else { return Self() }
         let hasCreated = includeLogs && sqlite3_table_column_metadata(db, "main", "sessions", "created_at", nil, nil, nil, nil, nil) == SQLITE_OK
         let sql = """
@@ -89,10 +84,9 @@ final class OrcaSessionIndex {
             AND length(cwd) BETWEEN 2 AND 2048 AND length(session_id)=36 AND length(file_path)<=4096
             ORDER BY updated_at DESC LIMIT 5000
             """
-        var stmt: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK, let stmt else { return Self() }
+        guard let stmt = SQLiteReader.prepare(db, sql) else { return Self() }
         defer { sqlite3_finalize(stmt) }
-        sqlite3_bind_double(stmt, 1, since.timeIntervalSince1970)
+        SQLiteReader.bind(stmt, 1, since)
         var directories = [String: Int]()
         var refs = [Key: Reference]()
         var conflicts = Set<Key>()
@@ -101,11 +95,7 @@ final class OrcaSessionIndex {
             let status = sqlite3_step(stmt)
             if status == SQLITE_DONE { break }
             guard status == SQLITE_ROW else { return Self() }
-            func field(_ i: Int32) -> String {
-                guard let bytes = sqlite3_column_text(stmt, i), let value = String(validatingCString: UnsafeRawPointer(bytes).assumingMemoryBound(to: CChar.self)),
-                      value.utf8.count == sqlite3_column_bytes(stmt, i) else { return "" }
-                return value
-            }
+            func field(_ i: Int32) -> String { SQLiteReader.text(stmt, i) ?? "" }
             let agent = field(0)
             guard enabled.contains(agent), let id = UUID(uuidString: field(1)) else { continue }
             let key = Key(provider: agent, id: id)

@@ -8,13 +8,20 @@ struct HoverWindowLine: Equatable, Sendable {
     var usage: String
     /// When this window resets; live-formatted in the tooltip.
     var resetAt: Date?
+
+    func text(now: Date = Date()) -> String {
+        guard let resetAt else { return "\(label)  \(usage)" }
+        return "\(label)  \(usage)  ·  \(IslandGlance.resetText(resetAt, now: now))"
+    }
 }
 
-/// Traffic-light health for the widget corner dot.
-enum AccountHealth: Equatable, Sendable {
+/// Traffic-light health for the widget corner dot. Ordered from best to worst.
+enum AccountHealth: Int, Comparable, Sendable {
     case ok
     case warn
     case error
+
+    static func < (a: Self, b: Self) -> Bool { a.rawValue < b.rawValue }
 
     /// Short hover string (English, monospaced-friendly).
     var defaultLabel: String {
@@ -37,48 +44,37 @@ enum AccountHealth: Equatable, Sendable {
         var parts: [String] = []
 
         // Platform (status.claude.com / status.openai.com / status.x.ai).
-        if let service {
-            switch service.level {
-            case .operational:
-                break
-            case .unknown:
-                // Don't paint yellow solely for a failed status fetch.
-                parts.append(service.summary)
-            case .degraded:
-                health = .warn
-                parts.append(service.summary)
-            case .outage:
-                health = .error
-                parts.append(service.summary)
-            }
+        if let service, service.level != .operational {
+            health = service.level.accountHealth
+            parts.append(service.summary)
         }
 
         // Account / credentials.
         if awaitingFirst {
-            health = maxHealth(health, .warn)
+            health = max(health, .warn)
             parts.append(String(localized: "waiting for first sample"))
         }
         if let error {
             switch error {
             case .authRequired:
-                health = maxHealth(health, .error)
+                health = max(health, .error)
                 parts.append(authCaption ?? String(localized: "needs sign-in"))
             case .rateLimited:
-                health = maxHealth(health, .warn)
+                health = max(health, .warn)
                 parts.append(String(localized: "rate limited"))
             case .network(let m):
-                health = maxHealth(health, .warn)
+                health = max(health, .warn)
                 parts.append(m.isEmpty ? String(localized: "network error") : m)
             case .parse(let m):
-                health = maxHealth(health, .error)
+                health = max(health, .error)
                 parts.append(m.isEmpty ? String(localized: "parse error") : m)
             case .unavailable(let m):
-                health = maxHealth(health, .warn)
+                health = max(health, .warn)
                 parts.append(m.isEmpty ? String(localized: "unavailable") : m)
             }
         }
         if let notice, !notice.isEmpty {
-            health = maxHealth(health, .warn)
+            health = max(health, .warn)
             parts.append(notice)
         }
 
@@ -91,17 +87,6 @@ enum AccountHealth: Equatable, Sendable {
         // Prefer a single readable line; join if both service + account speak.
         let tip = parts.joined(separator: " · ")
         return (health, tip)
-    }
-
-    private static func maxHealth(_ a: AccountHealth, _ b: AccountHealth) -> AccountHealth {
-        let rank: (AccountHealth) -> Int = {
-            switch $0 {
-            case .ok: return 0
-            case .warn: return 1
-            case .error: return 2
-            }
-        }
-        return rank(a) >= rank(b) ? a : b
     }
 }
 
@@ -118,6 +103,7 @@ enum ServiceLevel: Int, Equatable, Comparable, Sendable {
 
     var accountHealth: AccountHealth {
         switch self {
+        // Don't paint yellow solely for a failed status fetch.
         case .operational, .unknown: return .ok
         case .degraded: return .warn
         case .outage: return .error
@@ -208,32 +194,18 @@ struct WidgetViewModel: Identifiable, Equatable, Sendable {
 
     /// Flat strings for accessibility / demos.
     var hoverLines: [String] {
-        var lines: [String] = []
-        for row in hoverWindows {
-            if let resetAt = row.resetAt,
-               let reset = UsageOrchestrator.formatResetRemaining(until: resetAt)
-            {
-                lines.append("\(row.label)  \(row.usage)  ·  \(reset)")
-            } else {
-                lines.append("\(row.label)  \(row.usage)")
-            }
-        }
         // Burn is the red needle only — no engineer debug lines for end users.
-        if let detailCaption, !detailCaption.isEmpty {
-            lines.append(detailCaption)
-        } else if let noticeCaption, !noticeCaption.isEmpty {
-            lines.append(noticeCaption)
-        } else if let errorCaption, !errorCaption.isEmpty {
-            lines.append(errorCaption)
-        }
-        return lines
+        hoverWindows.map { $0.text() } + [captionBody].compactMap { $0 }
+    }
+
+    /// The fullest explanation there is, for tips and accessibility.
+    var captionBody: String? {
+        [detailCaption, noticeCaption, errorCaption].compactMap { $0 }.first { !$0.isEmpty }
     }
 
     /// Whether the body hover card has anything to show.
-    var hasHoverBody: Bool {
-        !hoverWindows.isEmpty
-            || !(detailCaption ?? "").isEmpty
-            || !(errorCaption ?? "").isEmpty
-            || !(noticeCaption ?? "").isEmpty
-    }
+    var hasHoverBody: Bool { !hoverWindows.isEmpty || captionBody != nil }
+
+    /// Key of this account in the dashboard book and in exported rows.
+    var dashboardID: String { DashboardBook.key(vendorID, id) }
 }

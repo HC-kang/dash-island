@@ -10,6 +10,11 @@ struct StatusExport: Codable, Equatable, Sendable {
         var cached: Bool? = nil
         var limit: Int64? = nil
         var blocked: Bool? = nil
+
+        /// Measured, not blocked, and its reset is still ahead of `date`.
+        func usable(at date: Date) -> Bool {
+            cached != true && blocked != true && (resetAt ?? .distantPast) > date
+        }
     }
 
     struct Account: Codable, Equatable, Sendable, Identifiable {
@@ -49,9 +54,7 @@ struct StatusExport: Codable, Equatable, Sendable {
     static func make(widgets: [WidgetViewModel], now: Date) -> StatusExport {
         StatusExport(generatedAt: now, accounts: widgets.map { w in
             let snapshot = w.identityMismatch ? nil : w.usageSnapshot
-            let windows = snapshot.map { s in
-                ([s.primary] + [s.secondary, s.tertiary].compactMap { $0 } + s.extras).filter(\.isReported)
-            } ?? []
+            let windows = snapshot?.allWindows.filter(\.isReported) ?? []
             return Account(
                 id: w.id.short,
                 label: w.title,
@@ -62,9 +65,7 @@ struct StatusExport: Codable, Equatable, Sendable {
                 lastSuccessAt: w.lastSuccessAt,
                 stale: w.readingIssue(at: now) != nil || snapshot?.monthlyLookupFailed == true || snapshot?.ordinaryUsageAllowed == false,
                 plan: Account.tier(snapshot?.plan),
-                passes: snapshot?.resetPasses ?? snapshot?.resetCreditsAvailable.map {
-                    $0 > 0 ? [ResetPass(scope: .unknown, count: $0)] : []
-                },
+                passes: snapshot?.resetPasses ?? snapshot?.resetCreditsAvailable.map(ResetPass.credits),
                 burn: snapshot != nil && w.burnRatio.isFinite ? BurnMotion.clampedRatio(w.burnRatio) : nil,
                 recentCallAt: snapshot == nil ? nil : w.recentCallAt,
                 lastIncreaseAt: snapshot == nil ? nil : w.lastIncreaseAt,
