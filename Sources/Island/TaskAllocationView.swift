@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct TaskAllocationView: View {
-    typealias Lane = TaskAllocation.Lane
     typealias Pick = TaskAllocation.Pick
     let rows: [StatusExport.Account]
     let book: DashboardBook
@@ -38,7 +37,7 @@ struct TaskAllocationView: View {
             ForEach(plan.sections) { section in
                 sectionView(section)
             }
-        }.font(.caption).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+        }.mutedCaption().fixedSize(horizontal: false, vertical: true)
         .task(id: copied) {
             guard copied != nil else { return }
             do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -48,7 +47,6 @@ struct TaskAllocationView: View {
     }
 
     private func sectionView(_ section: TaskAllocation.Section) -> some View {
-        let folder = book.folders.first { $0.id == section.folder }
         let count = section.supported
         let pending = section.lanes.filter { $0.hold == .refresh }
         let visible = section.displayLanes
@@ -56,7 +54,7 @@ struct TaskAllocationView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: book.icon(section.folder)).foregroundStyle(tint)
-                Text(folder?.name ?? String(localized: "Unassigned")).fontWeight(.semibold).lineLimit(1)
+                Text(book.folderName(section.folder)).fontWeight(.semibold).lineLimit(1)
                 Spacer()
                 if count > 0 {
                     Text("\(count) suggested").foregroundStyle(theme.accent.ink).fontWeight(.medium)
@@ -66,10 +64,9 @@ struct TaskAllocationView: View {
                 if lane.id != visible.first?.id { Divider().padding(.leading, 15) }
                 HStack(spacing: 10) {
                     VendorLogoView(vendorID: lane.vendor, size: 18)
-                        .foregroundStyle(VendorLogoView.markTint(for: lane.vendor))
                         .frame(width: 32, height: 32)
                         .background(VendorLogoView.markTint(for: lane.vendor).opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
-                    Text(lane.fable ? "Fable" : UsageOverview.name(lane.vendor))
+                    Text(lane.title)
                         .font(.system(size: 12, weight: .medium)).frame(width: 75, alignment: .leading)
                     if let pick = lane.pick, pick.evidence == .limits {
                         Button { select(pick.row.id, pick.window.label) } label: {
@@ -79,7 +76,7 @@ struct TaskAllocationView: View {
                                 Text("Too little history to suggest").font(.callout)
                                 Image(systemName: "chevron.right").font(.caption2)
                             }.foregroundStyle(DeskColor.muted).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("View account in dashboard")
+                        }.opensAccount()
                     } else if let pick = lane.pick {
                         account(pick)
                         if !example, accounts[pick.row.dashboardID] != nil { copyButton(pick) }
@@ -88,13 +85,8 @@ struct TaskAllocationView: View {
                             reason(hold).foregroundStyle(holdTint(hold)).font(.callout)
                             if let item = lane.expiry, let expiry = item.pass.expiry {
                                 Button { select(item.row.id, lane.fable ? "Fable" : "") } label: {
-                                    HStack(spacing: 5) {
-                                        Image(systemName: "ticket")
-                                        Text(item.row.label).lineLimit(1).truncationMode(.middle)
-                                        Text(item.pass.scope.title)
-                                        Text("\(item.pass.count) passes expire \(UsagePace.clock(expiry, now: now))")
-                                    }.font(.caption).foregroundStyle(IslandColor.warning).lineLimit(1).minimumScaleFactor(0.8)
-                                }.buttonStyle(.plain).help("View account in dashboard")
+                                    expiring(item.pass, at: expiry, account: item.row.label)
+                                }.opensAccount()
                             }
                         }
                         Spacer(minLength: 0)
@@ -105,8 +97,7 @@ struct TaskAllocationView: View {
                             } label: {
                                 Text(lane.fable ? "Prioritize Fable" : "Prioritize general tasks")
                                     .fontWeight(.medium).foregroundStyle(theme.accent.ink)
-                                    .padding(.horizontal, 10).frame(height: 26)
-                                    .background(theme.accent.color.opacity(0.09), in: Capsule())
+                                    .pill(theme.accent.color.opacity(0.09), height: 26, padding: 10)
                             }.buttonStyle(.plain).fixedSize()
                         }
                     }
@@ -116,13 +107,11 @@ struct TaskAllocationView: View {
                 if !visible.isEmpty { Divider().padding(.leading, 15) }
                 HStack(spacing: 8) {
                     Image(systemName: "clock")
-                    Text(pending.map { $0.fable ? "Fable" : UsageOverview.name($0.vendor) }.joined(separator: ", "))
+                    Text(pending.map(\.title).joined(separator: ", "))
                         .lineLimit(2).minimumScaleFactor(0.85)
                     Spacer(minLength: 5)
                     Button(action: refresh) {
-                        Label("Refresh limits", systemImage: "arrow.clockwise")
-                            .frame(height: 24).padding(.horizontal, 9)
-                            .background(DeskColor.tile, in: Capsule())
+                        Label("Refresh limits", systemImage: "arrow.clockwise").pill(DeskColor.tile, height: 24)
                     }.buttonStyle(.plain).disabled(example || refreshing).fixedSize()
                 }.foregroundStyle(DeskColor.muted).font(.callout).padding(.horizontal, 15).padding(.vertical, 10)
             }
@@ -137,12 +126,12 @@ struct TaskAllocationView: View {
         return Button { select(row.id, pick.window.label) } label: {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 6) {
-                    Text(row.label).font(.system(size: 15, weight: .semibold)).lineLimit(1).truncationMode(.middle).help(row.label)
+                    Text(row.label).font(.system(size: 15, weight: .semibold)).clippedName(row.label)
                     if pick.active {
                         Image(systemName: "waveform").foregroundStyle(IslandColor.warning).help("Recent local activity")
                     }
                     if let tier = book.tier(row) {
-                        Text(tier).foregroundStyle(DeskColor.muted).font(.caption).lineLimit(1).layoutPriority(-1)
+                        Text(tier).mutedCaption().lineLimit(1).layoutPriority(-1)
                     }
                     Spacer(minLength: 2)
                     if let margin = pick.margin {
@@ -161,7 +150,7 @@ struct TaskAllocationView: View {
                     if let m = pick.margin { Text("Peak +\(m.peak.points) pp") }
                     Spacer(minLength: 1)
                     Text("Next reset \(UsagePace.clock(pick.reset, now: now))")
-                }.font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.78)
+                }.mutedCaption().lineLimit(1).minimumScaleFactor(0.78)
                 if let hint = pick.opportunity {
                     HStack(spacing: 5) {
                         Image(systemName: "clock.arrow.circlepath")
@@ -175,21 +164,26 @@ struct TaskAllocationView: View {
                 }
                 if let pass = ResetOpportunity.expiringPass(row, book: book, labels: [pick.window.label],
                                                            now: now, reset: pick.reset), let expiry = pass.expiry {
-                    HStack(spacing: 5) {
-                        Image(systemName: "ticket")
-                        Text(pass.scope.title)
-                        Text("\(pass.count) passes expire \(UsagePace.clock(expiry, now: now))")
-                    }.font(.caption).foregroundStyle(IslandColor.warning).lineLimit(1).minimumScaleFactor(0.8)
+                    expiring(pass, at: expiry)
                 }
                 if pick.preservesFable {
                     Text("Fable limit reached. General work is still available.")
                         .font(.caption).foregroundStyle(accent)
                 }
                 if !example && row.vendor == "agy" {
-                    Text("Antigravity changes HOME for the CLI session.").font(.caption).foregroundStyle(DeskColor.muted)
+                    Text("Antigravity changes HOME for the CLI session.").mutedCaption()
                 }
             }.monospacedDigit().contentShape(Rectangle())
-        }.buttonStyle(.plain).help("View account in dashboard")
+        }.opensAccount()
+    }
+
+    private func expiring(_ pass: ResetPass, at expiry: Date, account: String? = nil) -> some View {
+        HStack(spacing: 5) {
+            Image(systemName: "ticket")
+            if let account { Text(account).lineLimit(1).truncationMode(.middle) }
+            Text(pass.scope.title)
+            Text("\(pass.count) passes expire \(UsagePace.clock(expiry, now: now))")
+        }.warningCaption().lineLimit(1).minimumScaleFactor(0.8)
     }
 
     private func holdTint(_ hold: TaskAllocation.Hold) -> Color {
@@ -215,7 +209,7 @@ struct TaskAllocationView: View {
     private func copyButton(_ pick: Pick) -> some View {
         let key = pick.row.dashboardID
         return Button {
-            let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
+            let root = CredentialStore.islandURL
             let launcher = root.appendingPathComponent("tracking/account-cli")
             copied = key + UUID().uuidString
             let store = DashboardStore.shared
@@ -247,6 +241,6 @@ struct TaskAllocationView: View {
             Image(systemName: "terminal").font(.system(size: 13, weight: .medium))
                 .foregroundStyle(DeskColor.muted).frame(width: 29, height: 29)
                 .background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 8))
-        }.buttonStyle(.plain).help("Copy command for this account").accessibilityLabel("Copy command for this account")
+        }.buttonStyle(.plain).named("Copy command for this account")
     }
 }

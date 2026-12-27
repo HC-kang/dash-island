@@ -35,8 +35,7 @@ struct DashboardEditor: View {
     @State private var removing: DashboardBook.Folder?
     @State private var undo: DashboardBook?
     @State private var moved = ""
-    @State private var dragKey = UUID().uuidString
-    private func token(_ row: Row) -> String { dragKey + "-" + row.dashboardID.hashValue.description }
+    @State private var drag = RowDrag()
 
     init(rows: [Row], draft: Binding<DashboardBook>, selected: String?, example: Bool) {
         self.rows = rows
@@ -62,13 +61,7 @@ struct DashboardEditor: View {
                 Text("Organize accounts").font(.system(size: 22, weight: .semibold))
                 if example { Text("Example").font(.caption).foregroundStyle(.orange) }
                 Spacer()
-                HStack {
-                    Image(systemName: "magnifyingglass")
-                    TextField("Search accounts", text: $query).textFieldStyle(.plain)
-                    if !query.isEmpty {
-                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
-                    }
-                }.foregroundStyle(smoke).padding(.horizontal, 12).frame(width: 205, height: 32)
+                SearchField(query: $query).foregroundStyle(smoke).padding(.horizontal, 12).frame(width: 205, height: 32)
                     .background(.white.opacity(0.06), in: Capsule())
             }.padding(.horizontal, 24).frame(height: 72)
             HStack(alignment: .top, spacing: 22) {
@@ -146,7 +139,7 @@ struct DashboardEditor: View {
                     }
                 }.disabled(!valid)
             } message: { if rename == nil && !picked.isEmpty { Text("Selected accounts will move to the new group.") } }
-            .alert("Remove this group?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }),
+            .alert("Remove this group?", isPresented: Binding(isPresent: $removing),
                    presenting: removing) { folder in
                 Button("Remove group", role: .destructive) { undo = draft; draft.remove(folder.id) }
                 Button("Cancel", role: .cancel) {}
@@ -168,7 +161,7 @@ struct DashboardEditor: View {
                 draft.profiles[row.dashboardID, default: .init()].folder = folder?.id
             }
             picked = []
-            moved = String(localized: "\(ids.count) moved to \(folder?.name ?? String(localized: "Unassigned"))")
+            moved = String(localized: "\(ids.count) moved to \(draft.folderName(folder?.id))")
         }
     }
 
@@ -216,7 +209,7 @@ struct DashboardEditor: View {
             .background(chosen ? mint.opacity(0.09) : .white.opacity(hover == row.id ? 0.085 : 0.035), in: RoundedRectangle(cornerRadius: 13))
             .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(chosen ? mint.opacity(0.57) : .clear))
             .onHover { hover = $0 ? row.id : nil }
-            .draggable(token(row)) { Text(row.label).padding(12).background(Color.black, in: Capsule()) }
+            .draggable(drag.token(row)) { Text(row.label).padding(12).background(Color.black, in: Capsule()) }
     }
 
     private func override(_ row: Row, _ value: String) {
@@ -237,7 +230,7 @@ struct DashboardEditor: View {
                         .foregroundStyle(tint).frame(width: 36, height: 36)
                         .background(tint.opacity(0.14), in: Circle())
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(folder?.name ?? String(localized: "Unassigned")).font(.headline).lineLimit(1)
+                        Text(draft.folderName(folder?.id)).font(.headline).lineLimit(1)
                         HStack(spacing: 5) {
                             Text(members.count == 1 ? "1 account" : "\(members.count) accounts").font(.caption).foregroundStyle(smoke)
                             ForEach(UsageOverview.services.filter { v in members.contains { $0.vendor == v } }, id: \.self) { v in
@@ -260,7 +253,7 @@ struct DashboardEditor: View {
                                        startPoint: .topLeading, endPoint: .bottomTrailing), in: RoundedRectangle(cornerRadius: 15))
             .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(tint.opacity(hot ? 0.85 : 0.21)))
             .dropDestination(for: String.self) { values, _ in
-                guard let row = rows.first(where: { values.contains(token($0)) }) else { return false }
+                guard let row = drag.row(rows, in: values) else { return false }
                 move(picked.contains(row.id) ? picked : [row.id], to: folder)
                 return true
             } isTargeted: { target = $0 ? folder?.id : nil }

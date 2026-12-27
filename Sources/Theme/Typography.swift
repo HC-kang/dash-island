@@ -7,6 +7,7 @@ enum Typography {
     static let glance = Font.system(size: 11, weight: .medium, design: .monospaced)
     static let glanceOpacity = 0.88
     static let glanceDot: CGFloat = 6
+    static let glanceDotGap: CGFloat = 5
     static let chip = Font.system(size: 9, weight: .bold, design: .monospaced)
     static let label = Font.system(size: 10, weight: .medium)
     static let bodyNumber = Font.system(size: 10, weight: .regular, design: .monospaced)

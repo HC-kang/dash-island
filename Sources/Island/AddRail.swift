@@ -14,7 +14,8 @@ struct AddRail: View {
     static let chevronWidth: CGFloat = IslandGeometry.addChevronWidth
     /// ~⅓ of a 100pt slot — narrow dashed chassis for the add pocket.
     static let railWidth: CGFloat = IslandGeometry.addRailWidth
-    static var totalExpandedWidth: CGFloat { chevronWidth + railWidth }
+    /// The rail and the black body behind it open together.
+    static let spring = Animation.spring(response: 0.38, dampingFraction: 0.86)
 
     private static let dwellNanos: UInt64 = 500_000_000
     private static let closeGraceNanos: UInt64 = 280_000_000
@@ -65,7 +66,7 @@ struct AddRail: View {
                 scheduleClose()
             }
         }
-        .animation(.spring(response: 0.38, dampingFraction: 0.86), value: expanded)
+        .animation(Self.spring, value: expanded)
         .onChange(of: expanded) { isOpen in
             onExpandedChange(isOpen)
         }
@@ -87,9 +88,7 @@ struct AddRail: View {
         openTask = Task {
             try? await Task.sleep(nanoseconds: Self.dwellNanos)
             guard !Task.isCancelled, stripHovered else { return }
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.86)) {
-                expanded = true
-            }
+            withAnimation(Self.spring) { expanded = true }
         }
     }
 

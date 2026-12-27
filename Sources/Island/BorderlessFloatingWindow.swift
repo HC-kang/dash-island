@@ -12,3 +12,21 @@ final class BorderlessFloatingWindow: NSWindow {
         super.sendEvent(event)
     }
 }
+
+extension NSWindow {
+    /// Show one SwiftUI host over the whole window. Its shadows and tips may
+    /// draw past the layer.
+    func mount(_ host: NSView) {
+        host.autoresizingMask = [.width, .height]
+        host.wantsLayer = true
+        contentView = host
+        host.layer?.masksToBounds = false
+    }
+}
+
+extension NSWindow.Level {
+    /// Details open over the island, which sits at `popUpMenu`.
+    static let islandDetails = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+    /// Dialogs open over the details that raised them.
+    static let islandDialog = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+}

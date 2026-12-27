@@ -6,7 +6,6 @@ import SwiftUI
 /// Dark floating dialog shell — same language as Preferences.
 struct IslandDialogChrome<Content: View>: View {
     let title: String
-    var width: CGFloat = 320
     @ViewBuilder var content: () -> Content
 
     var body: some View {
@@ -18,20 +17,40 @@ struct IslandDialogChrome<Content: View>: View {
                 .padding(.top, 16)
                 .padding(.bottom, 12)
 
-            LinearGradient(
-                colors: [.clear, .white.opacity(0.06), .white.opacity(0.06), .clear],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 1)
-            .padding(.horizontal, 14)
+            FadingRule(inset: 14)
 
             content()
                 .padding(18)
         }
-        .frame(width: width)
+        .frame(width: IslandDialogController.width)
         .background(Color.black)
         .preferredColorScheme(.dark)
+    }
+}
+
+/// The service a sign-in dialog is about.
+private struct DialogVendorRow: View {
+    let vendorID: VendorID
+
+    var body: some View {
+        HStack(spacing: 8) {
+            VendorLogoBadge(vendorID: vendorID)
+            Text(VendorRegistry.adapter(for: vendorID)?.displayName ?? vendorID)
+                .font(Typography.settingsRow)
+                .foregroundStyle(.white.opacity(0.55))
+        }
+    }
+}
+
+private struct DialogMessage: View {
+    let text: String
+    var opacity = 0.55
+
+    var body: some View {
+        Text(LocalizedStringKey(text))
+            .font(Typography.settingsRow)
+            .foregroundStyle(.white.opacity(opacity))
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 
@@ -71,21 +90,11 @@ struct IslandTextPromptView: View {
     }
 
     var body: some View {
-        IslandDialogChrome(title: title, width: 320) {
+        IslandDialogChrome(title: title) {
             VStack(alignment: .leading, spacing: 14) {
-                if let vendorID {
-                    HStack(spacing: 8) {
-                        VendorLogoBadge(vendorID: vendorID)
-                        Text(VendorRegistry.adapter(for: vendorID)?.displayName ?? vendorID)
-                            .font(Typography.settingsRow)
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                }
+                if let vendorID { DialogVendorRow(vendorID: vendorID) }
 
-                Text(LocalizedStringKey(message))
-                    .font(Typography.settingsRow)
-                    .foregroundStyle(.white.opacity(0.5))
-                    .fixedSize(horizontal: false, vertical: true)
+                DialogMessage(text: message, opacity: 0.5)
 
                 TextField("Label", text: $text)
                     .textFieldStyle(.plain)
@@ -111,12 +120,11 @@ struct IslandTextPromptView: View {
 
                 HStack(spacing: 10) {
                     Spacer(minLength: 0)
-                    dialogButton("Cancel", primary: false, destructive: false, action: onCancel)
+                    dialogButton("Cancel", action: onCancel)
                         .keyboardShortcut(.cancelAction)
                     dialogButton(
                         confirmTitle,
                         primary: true,
-                        destructive: false,
                         enabled: canSubmit,
                         action: submit
                     )
@@ -151,30 +159,20 @@ struct IslandProgressView: View {
     let onCancel: () -> Void
 
     var body: some View {
-        IslandDialogChrome(title: title, width: 320) {
+        IslandDialogChrome(title: title) {
             VStack(alignment: .leading, spacing: 16) {
-                if let vendorID {
-                    HStack(spacing: 8) {
-                        VendorLogoBadge(vendorID: vendorID)
-                        Text(VendorRegistry.adapter(for: vendorID)?.displayName ?? vendorID)
-                            .font(Typography.settingsRow)
-                            .foregroundStyle(.white.opacity(0.55))
-                    }
-                }
+                if let vendorID { DialogVendorRow(vendorID: vendorID) }
 
                 HStack(spacing: 12) {
                     ProgressView()
                         .controlSize(.small)
                         .colorScheme(.dark)
-                    Text(LocalizedStringKey(message))
-                        .font(Typography.settingsRow)
-                        .foregroundStyle(.white.opacity(0.55))
-                        .fixedSize(horizontal: false, vertical: true)
+                    DialogMessage(text: message)
                 }
 
                 HStack {
                     Spacer(minLength: 0)
-                    dialogButton("Cancel", primary: false, destructive: false, action: onCancel)
+                    dialogButton("Cancel", action: onCancel)
                         .keyboardShortcut(.cancelAction)
                 }
             }
@@ -194,12 +192,9 @@ struct IslandConfirmView: View {
     let onCancel: () -> Void
 
     var body: some View {
-        IslandDialogChrome(title: title, width: 320) {
+        IslandDialogChrome(title: title) {
             VStack(alignment: .leading, spacing: 16) {
-                Text(LocalizedStringKey(message))
-                    .font(Typography.settingsRow)
-                    .foregroundStyle(.white.opacity(0.55))
-                    .fixedSize(horizontal: false, vertical: true)
+                DialogMessage(text: message)
 
                 HStack(spacing: 10) {
                     Spacer(minLength: 0)
@@ -207,7 +202,7 @@ struct IslandConfirmView: View {
                     // Escape still cancels via the panel's `cancelOperation`.
                     if showCancel {
                         // The default (Return) button carries the emphasis, so Cancel does here.
-                        dialogButton("Cancel", primary: isDestructive, destructive: false, action: onCancel)
+                        dialogButton("Cancel", primary: isDestructive, action: onCancel)
                             .keyboardShortcut(isDestructive ? .defaultAction : .cancelAction)
                     }
                     dialogButton(
@@ -228,8 +223,8 @@ struct IslandConfirmView: View {
 @ViewBuilder
 func dialogButton(
     _ title: String,
-    primary: Bool,
-    destructive: Bool,
+    primary: Bool = false,
+    destructive: Bool = false,
     enabled: Bool = true,
     action: @escaping () -> Void
 ) -> some View {

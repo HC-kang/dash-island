@@ -33,17 +33,16 @@ struct QuotaReplayView: View {
                             HStack(spacing: 7) {
                                 VendorLogoView(vendorID: row.vendor, size: 15)
                                 Text(row.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
-                                Text(book.folderName(row)).foregroundStyle(DeskColor.muted).font(.caption).lineLimit(1)
+                                Text(book.folderName(row)).mutedCaption().lineLimit(1)
                                 Spacer(minLength: 5)
-                                if let tier = book.tier(row) { Text(tier).font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1) }
+                                if let tier = book.tier(row) { Text(tier).mutedCaption().lineLimit(1) }
                                 Image(systemName: "chevron.right").font(.caption2).foregroundStyle(DeskColor.muted)
                             }
                             if row.uniqueLogin == false {
                                 Text("Duplicate login. Check account settings.").foregroundStyle(IslandColor.warning)
                             } else if result == .refresh, !row.current(at: now, generated: generated),
                                row.accessDenied != true, let history = history[row.dashboardID],
-                               row.windows.filter({ $0.label == target }).count == 1,
-                               let w = row.windows.first(where: { $0.label == target }),
+                               let w = row.uniqueWindow(target),
                                let peak = QuotaReplay.peak(history.comparable(row, window: w, allowLegacy: true),
                                                            vendor: row.vendor, label: target, now: now, minutes: minutes) {
                                 HStack {
@@ -57,14 +56,14 @@ struct QuotaReplayView: View {
                                 ReplayVerdict(result: result, now: now)
                             }
                         }.padding(.vertical, 13).contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("View account in dashboard")
+                    }.opensAccount()
                     if row.dashboardID != rows.last?.dashboardID { Divider() }
                 }
             }.padding(.horizontal, 15).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
             Text("Each account uses its own largest observed increase per limit. Only the tightest margin is shown. This is a scenario, not a forecast.")
-                .font(.caption).foregroundStyle(DeskColor.muted)
+                .mutedCaption()
             Text("Intervals may be up to 15 min shorter. Gaps over 30 min, resets and flat intervals are excluded. Model limits apply only when selected.")
-                .font(.caption).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+                .mutedCaption().fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -131,11 +130,9 @@ private struct PeakTime: View {
     let conditional: Bool
 
     var body: some View {
-        let start = peak.start.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(.ui))
-        let duration = Int(peak.end.timeIntervalSince(peak.start) / 60)
         HStack(spacing: 6) {
-            Text("7-day replay / \(start) for \(duration) min")
+            Text("7-day replay / \(UsagePace.numericTimestamp(peak.start)) for \(peak.minutes) min")
             if conditional { Text("Assumes unchanged limits") }
-        }.font(.caption).foregroundStyle(DeskColor.muted)
+        }.mutedCaption()
     }
 }

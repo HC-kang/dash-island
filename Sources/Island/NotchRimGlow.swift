@@ -2,20 +2,36 @@ import SwiftUI
 
 /// Hairline U-rim with a traveling highlight — light flowing along the edge.
 struct NotchRimGlow: View {
+    typealias Stop = (opacity: Double, location: Double)
+
     var bottomRadius: CGFloat
     /// Compact sits on the notch; expanded can be a hair softer.
-    var lineWidth: CGFloat = 1.0
-    var peakOpacity: Double = 0.85
-    var baseOpacity: Double = 0.22
+    var lineWidth: CGFloat = Compact.lineWidth
+    var stops: [Stop] = Compact.stops
     /// Full loop duration (seconds).
-    var period: TimeInterval = 2.8
+    var period: TimeInterval = Compact.period
     /// Highlight tint (defaults to white/silver).
     var accent: Color = .white
     /// Sweep frame interval from `MotionPolicy`; `nil` draws a still rim.
     var frameInterval: TimeInterval? = nil
 
     /// Still rim: highlight parked at the bottom center (peak stop 0.54 → 90°).
-    private static let restPhase = 0.96
+    static let restPhase = 0.96
+
+    /// Opacity around the loop. Peak stops stay near full saturation so neon
+    /// accents read hot, not washed.
+    static func sweep(peak: Double, base: Double) -> [Stop] {
+        [(base * 0.85, 0), (base, 0.32), (min(1, peak * 0.7), 0.46), (min(1, peak), 0.54),
+         (min(1, peak * 0.7), 0.62), (base, 0.78), (base * 0.85, 1)]
+    }
+
+    /// The compact rim. The AppKit host draws the same one in layers.
+    enum Compact {
+        static let lineWidth: CGFloat = 1.35
+        static let period: TimeInterval = 2.8
+        static let stops: [Stop] = sweep(peak: 0.95, base: 0.28)
+    }
+
     /// When the sweep started, so it departs from the parked highlight instead of
     /// jumping to a wall-clock phase.
     @State private var sweepStart = Date()
@@ -52,19 +68,10 @@ struct NotchRimGlow: View {
     }
 
     /// Highlight band sweeps around the U via rotating angular stops.
-    /// Peak stops stay near full saturation so neon accents read hot, not washed.
     private func flowingGradient(phase: Double) -> AngularGradient {
         let start = Angle.degrees(phase * 360 - 90)
         return AngularGradient(
-            gradient: Gradient(stops: [
-                .init(color: accent.opacity(baseOpacity * 0.85), location: 0),
-                .init(color: accent.opacity(baseOpacity), location: 0.32),
-                .init(color: accent.opacity(min(1, peakOpacity * 0.7)), location: 0.46),
-                .init(color: accent.opacity(min(1, peakOpacity)), location: 0.54),
-                .init(color: accent.opacity(min(1, peakOpacity * 0.7)), location: 0.62),
-                .init(color: accent.opacity(baseOpacity), location: 0.78),
-                .init(color: accent.opacity(baseOpacity * 0.85), location: 1)
-            ]),
+            gradient: Gradient(stops: stops.map { .init(color: accent.opacity($0.opacity), location: $0.location) }),
             center: .center,
             angle: start
         )

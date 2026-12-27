@@ -86,6 +86,20 @@ final class IslandModel: ObservableObject {
         )
     }
 
+    /// Motion conditions outside SwiftUI, which reads Reduce Motion from its environment.
+    var motion: MotionPolicy.Conditions {
+        .init(reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+              lowPower: lowPower, hidden: windowHidden)
+    }
+
+    var compactBody: CGSize {
+        IslandGeometry.compactBody(notchWidth: notch.width, notchHeight: notch.height)
+    }
+
+    /// Hover must rest this long before the island opens: a pointer that crosses
+    /// the notch on its way to the menu bar should not open it.
+    nonisolated static let hoverDwellNs: UInt64 = 200_000_000
+
     /// Drawing space only. Tooltips must not enlarge the mouse retention area.
     static let tooltipHitPad: CGFloat = 200
 
@@ -93,10 +107,7 @@ final class IslandModel: ObservableObject {
         guard old != new else { return }
         finishSlide?.cancel()
         setAddRailOpen(false)
-        let conditions = MotionPolicy.Conditions(
-            reduceMotion: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-            lowPower: lowPower, hidden: windowHidden)
-        groupSlide = IslandGroupSlide(from: old, to: new, book: book, widgets: widgets, motion: conditions)
+        groupSlide = IslandGroupSlide(from: old, to: new, book: book, widgets: widgets, motion: motion)
         // With Reduce Motion the compact island still needs a readable confirmation.
         showingGroupName = state == .compact && !compactHidden && !windowHidden
         guard groupSlide != nil || showingGroupName else { return }

@@ -51,10 +51,7 @@ struct ActivityCard: View {
                 Text("Account activity").font(.system(size: 14, weight: .semibold))
                 Text(range.label).foregroundStyle(DeskColor.muted)
                 Spacer()
-                Picker("Account activity", selection: $money) {
-                    Text("Tokens").tag(false)
-                    Text("API estimate").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                UnitPicker(title: "Account activity", money: $money)
             }
             if loaded != key {
                 ProgressView().controlSize(.small)
@@ -63,12 +60,12 @@ struct ActivityCard: View {
                     HStack(spacing: 16) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(ActivityFormat.tokens(activity.total.tokens)).font(.title2.weight(.semibold)).monospacedDigit()
-                            Text("Captured tokens, incl. cache").font(.caption).foregroundStyle(DeskColor.muted)
+                            Text("Captured tokens, incl. cache").mutedCaption()
                         }
                         Spacer()
                         VStack(alignment: .trailing, spacing: 3) {
                             Text(ActivityFormat.cost(activity.total)).font(.title2.weight(.semibold)).monospacedDigit()
-                            Text("API equivalent, not a bill").font(.caption).foregroundStyle(DeskColor.muted)
+                            Text("API equivalent, not a bill").mutedCaption()
                         }
                     }
                     UsageExplorer(snapshot: snapshot, rows: [row], example: example, money: money, interval: $interval, open: nil) { EmptyView() }
@@ -76,12 +73,12 @@ struct ActivityCard: View {
                 } else if activity.notice == nil {
                     Text("No captured calls in this period").foregroundStyle(DeskColor.muted)
                 }
-                if let notice = activity.notice { Text(notice).font(.caption).foregroundStyle(IslandColor.warning) }
+                if let notice = activity.notice { Text(notice).warningCaption() }
             } else {
                 Text("Waiting for verified account activity").foregroundStyle(DeskColor.muted)
             }
-        }.padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
-        .onAppear { if PreferencesStore.shared.displayCurrency == .krw && !example { rates.refreshIfNeeded() } }
+        }.deskCard()
+        .onAppear { if !example { rates.refreshIfSelected() } }
         .onChange(of: key) { _ in interval = nil }
         .task(id: read ? key : nil) {
             guard read else { return }
@@ -103,13 +100,12 @@ struct ActivityCard: View {
                 return
             }
             guard let account else { snapshot = nil; loaded = request; return }
-            let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
+            let root = CredentialStore.islandURL
             while !Task.isCancelled {
                 let date = Date()
-                let task = Task.detached(priority: .utility) {
+                let result = await detachedRead {
                     await DashboardActivity.load(account: account, root: root, now: date, range: request.range)
                 }
-                let result = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
                 guard !Task.isCancelled else { return }
                 snapshot = result.map { insights($0, at: date) }
                 loaded = request
@@ -123,11 +119,22 @@ enum ActivityFormat {
     static func tokens(_ n: Int64) -> String {
         n.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US")))
     }
+    /// With the unit word.
+    static func tokenCount(_ n: Int64) -> String { tokens(n) + " " + String(localized: "Tokens") }
+    /// Signed change of a ratio, such as "+12.5%".
+    static func change(_ ratio: Double) -> String {
+        ratio.formatted(.percent.precision(.fractionLength(0...1)).sign(strategy: .always()))
+    }
+    @MainActor static func value(_ bin: DashboardActivity.Bin, money: Bool) -> String {
+        money ? cost(bin) : tokens(bin.tokens)
+    }
+    /// In the chosen currency. Observe `ExchangeRateStore` where this is shown.
+    @MainActor static func money(_ usd: Double) -> String {
+        CurrencyDisplay.format(usd: usd, currency: PreferencesStore.shared.displayCurrency,
+                               krwPerUSD: ExchangeRateStore.shared.krwPerUSD)
+    }
     @MainActor static func cost(_ bin: DashboardActivity.Bin) -> String {
         guard let usd = bin.usd else { return "—" }
-        let amount = CurrencyDisplay.format(usd: usd, currency: PreferencesStore.shared.displayCurrency,
-                                            krwPerUSD: ExchangeRateStore.shared.krwPerUSD)
-        return bin.unpriced ? amount + "+" : amount
+        return money(usd) + (bin.unpriced ? "+" : "")
     }
-
 }

@@ -186,7 +186,7 @@ final class DashboardSessionHost {
         case .groupsSaved: store.reload()
         case .focus(let id):
             store.reload()
-            if id == nil || store.book.folders.contains(where: { $0.id == id }) { store.focus = id }
+            if id == nil || store.book.folder(id) != nil { store.focus = id }
         case .toggleFeed(let enabled): GlobalResetFeed.shared.set(enabled)
         case .preferences(let change): change.apply()
         case .login(let value):
@@ -210,7 +210,7 @@ final class DashboardSessionHost {
         let now = Date()
         var passes: [String: [ResetPass]] = [:]
         for w in UsageOrchestrator.shared.widgets where !w.identityMismatch {
-            passes[w.vendorID + "/" + w.id.short] = LimitResetCenter.shared.dashboardPasses(w.id, now: now)
+            passes[w.dashboardID] = LimitResetCenter.shared.dashboardPasses(w.id, now: now)
         }
         link?.send(.state(ViewState(preferences: ViewPreferences(), login: LaunchAtLoginStore.shared.isEnabled,
             feed: feed.enabled, latest: feed.latest, checked: feed.checked, failed: feed.failed,
@@ -295,8 +295,7 @@ final class DashboardSessionHost {
         #else
         let changed = await UsageOrchestrator.shared.refreshDashboard(scope: scope, manual: manual)
         #endif
-        let report = StatusExport.make(widgets: UsageOrchestrator.shared.widgets, now: Date())
-        return (changed, report.accounts.filter { scope.contains($0.dashboardID) && $0.current(at: Date(), generated: report.generatedAt) }.count)
+        return (changed, StatusExport.make(widgets: UsageOrchestrator.shared.widgets, now: Date()).freshCount(in: scope))
     }
 }
 #endif

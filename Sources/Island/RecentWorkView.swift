@@ -17,8 +17,7 @@ struct OrcaFocusButton: View {
                 Text(looking ? "Finding terminal" : "Find in Orca")
                 if !looking { Image(systemName: "arrow.up.right").font(.caption2) }
             }.font(.system(size: 11, weight: .semibold)).foregroundStyle(theme.accent.ink)
-                .padding(.horizontal, 10).frame(height: 25)
-                .background(theme.accent.color.opacity(0.11), in: Capsule())
+                .pill(theme.accent.color.opacity(0.11), height: 25, padding: 10)
         }.buttonStyle(.plain).fixedSize().disabled(looking)
             .help("Show the matching open terminal without sending input")
             .task(id: looking) {
@@ -28,7 +27,7 @@ struct OrcaFocusButton: View {
                 catch OrcaTerminal.Failure.ambiguous { message = "Multiple terminal matches" }
                 catch { if !Task.isCancelled { message = "No matching terminal" } }
             }
-            .popover(isPresented: Binding(get: { message != nil }, set: { if !$0 { message = nil } })) {
+            .popover(isPresented: Binding(isPresent: $message)) {
                 if let message { Text(message).font(.callout).frame(width: 235).fixedSize(horizontal: false, vertical: true).padding(14) }
             }
     }
@@ -75,7 +74,7 @@ struct RecentWorkView: View {
                 }
             }
             if !work.incomplete.isEmpty || work.report.unlinked.hasData {
-                Text("Only verified session matches shown").font(.caption).foregroundStyle(DeskColor.muted)
+                Text("Only verified session matches shown").mutedCaption()
             }
         }.padding(.horizontal, 16).padding(.vertical, 13)
             .foregroundStyle(.white)
@@ -87,7 +86,7 @@ struct RecentWorkView: View {
     private func line(_ item: RecentWork.Item, row: StatusExport.Account) -> some View {
         let tint = item.surge ? IslandColor.warning : theme.accent.ink
         let entry = item.entry
-        let current = money ? ActivityFormat.cost(entry.amount) : ActivityFormat.tokens(entry.amount.tokens)
+        let current = ActivityFormat.value(entry.amount, money: money)
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 14) {
                 Button { select(row.id) } label: {
@@ -96,7 +95,7 @@ struct RecentWorkView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             HStack(spacing: 5) {
                                 Text(item.project).font(.system(size: 16, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                                Text("#" + String(item.number)).font(.caption).foregroundStyle(DeskColor.muted)
+                                Text("#" + String(item.number)).mutedCaption()
                             }
                             HStack(spacing: 5) {
                                 Text(row.label).foregroundStyle(.white.opacity(0.86))
@@ -104,12 +103,12 @@ struct RecentWorkView: View {
                             }.font(.caption).lineLimit(1).truncationMode(.middle)
                         }
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain).help("View account in dashboard")
+                }.opensAccount()
                 Spacer(minLength: 1)
                 histogram(entry, tint: tint)
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(current).font(.system(size: 19, weight: .semibold, design: .rounded)).monospacedDigit()
-                    Text(money ? "API estimate" : "Tokens").font(.caption).foregroundStyle(DeskColor.muted)
+                    Text(money ? "API estimate" : "Tokens").mutedCaption()
                 }.fixedSize()
                 if let session = entry.id.ref.providerSession {
                     OrcaFocusButton(provider: row.vendor, session: session).id(entry.id)
@@ -127,8 +126,7 @@ struct RecentWorkView: View {
                 } else {
                     Text("\(entry.calls) calls")
                     if let before = item.previous, before.amount.value(money) != nil {
-                        let label = money ? ActivityFormat.cost(before.amount) : ActivityFormat.tokens(before.amount.tokens)
-                        Text("Prior 15 min \(label)")
+                        Text("Prior 15 min \(ActivityFormat.value(before.amount, money: money))")
                     }
                 }
                 Spacer(minLength: 2)

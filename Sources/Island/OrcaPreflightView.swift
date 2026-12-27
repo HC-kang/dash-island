@@ -36,16 +36,14 @@ struct OrcaPreflightView: View {
                 Spacer()
                 Button { revision += 1 } label: {
                     Image(systemName: "arrow.clockwise").frame(width: 26, height: 26)
-                }.disabled(loading).help("Check Orca again").accessibilityLabel("Check Orca again")
+                }.disabled(loading).named("Check Orca again")
                 Button { close(nil) } label: {
                     Image(systemName: "xmark").frame(width: 26, height: 26)
                 }.keyboardShortcut(.cancelAction).accessibilityLabel("Close")
             }.buttonStyle(.plain)
             HStack(spacing: 12) {
                 Text("Task length").fontWeight(.medium)
-                Picker("Task length", selection: $minutes) {
-                    ForEach(WorkForecast.durations, id: \.self) { Text("\($0) min").tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 207)
+                DurationPicker(title: "Task length", minutes: $minutes).frame(width: 207)
                 Spacer()
                 Toggle("Claude Fable", isOn: $fable).toggleStyle(.switch).controlSize(.small)
             }
@@ -104,7 +102,7 @@ struct OrcaPreflightView: View {
                 if revised.checked == previous.checked { revised.activity = previous.activity }
             }
             failed = nil
-            session.update(revised.readings.report, accounts: revised.readings.accounts)
+            session.update(revised.readings)
             book = DashboardStore.shared.book
             snapshot = revised
         }
@@ -124,11 +122,10 @@ struct OrcaPreflightView: View {
             do {
                 let fresh = try await OrcaAccountReader.load()
                 guard !Task.isCancelled else { return }
-                let groups = DashboardStore(url: CredentialStore.appSupportURL.deletingLastPathComponent()
-                    .appendingPathComponent("DashIslandDashboard/groups.json"))
+                let groups = DashboardStore(url: DashboardStore.fileURL)
                 guard !groups.readError else { throw OrcaAccountReader.Failure.missingData }
                 book = groups.book
-                session.update(fresh.readings.report, accounts: fresh.readings.accounts)
+                session.update(fresh.readings)
                 snapshot = fresh
                 #if !ISLAND_PREVIEW
                 work.update(fresh, book: groups.book)
@@ -153,8 +150,7 @@ struct OrcaPreflightView: View {
                     #else
                     let current = work.currentRisk(risk.id)
                     #endif
-                    let target = current?.backup?.id == risk.backup?.id ? current?.destination(at: Date()) : nil
-                    UsageOverviewWindow.open(risk.route(target))
+                    UsageOverviewWindow.open(risk.route(risk.target(after: current, at: Date())))
                 } label: {
                     HStack {
                         VendorLogoView(vendorID: risk.vendor, size: 13)
@@ -169,7 +165,7 @@ struct OrcaPreflightView: View {
                             }.foregroundStyle(theme.accent.ink)
                         } else {
                             Text("Next reset \(UsagePace.clock(risk.reset, now: Date()))")
-                                .font(.caption).foregroundStyle(DeskColor.muted)
+                                .mutedCaption()
                         }
                         Image(systemName: "chevron.right").font(.caption2)
                     }.contentShape(Rectangle())
@@ -185,7 +181,7 @@ struct OrcaPreflightView: View {
         let entry = advice?.selected
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 7) {
-                VendorLogoView(vendorID: vendor, size: 16).foregroundStyle(VendorLogoView.markTint(for: vendor))
+                VendorLogoView(vendorID: vendor, size: 16)
                 Text(UsageOverview.name(vendor)).fontWeight(.semibold)
                 if let entry {
                     Text(book.folderName(entry.row)).lineLimit(1).truncationMode(.middle)
@@ -209,14 +205,10 @@ struct OrcaPreflightView: View {
                             Text("\(window.usedPercent)% used").font(.system(size: 17, weight: .semibold, design: .rounded))
                         }
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain).help("View account in dashboard")
+                }.opensAccount()
                 if let window = visibleWindow(entry, now: now) {
-                    GeometryReader { frame in
-                        Capsule().fill(.white.opacity(0.09)).overlay(alignment: .leading) {
-                            Capsule().fill(VendorLogoView.markTint(for: vendor))
-                                .frame(width: frame.size.width * CGFloat(window.usedPercent) / 100)
-                        }
-                    }.frame(height: 4).accessibilityHidden(true)
+                    MeterBar(share: Double(window.usedPercent) / 100, fill: VendorLogoView.markTint(for: vendor),
+                             track: .white.opacity(0.09), height: 4)
                 }
                 if advice.pick?.id == entry.id {
                     Label("Selected account recommended for \(minutes) min", systemImage: "checkmark.circle.fill")
@@ -244,7 +236,7 @@ struct OrcaPreflightView: View {
                             Text(alternative.row.label).bold().lineLimit(1).truncationMode(.middle)
                             Image(systemName: "chevron.right")
                         }.foregroundStyle(theme.accent.ink).contentShape(Rectangle())
-                    }.buttonStyle(.plain).help("View account in dashboard")
+                    }.opensAccount()
                 } else if let observed = entry.row.lastSuccessAt {
                     HStack {
                         Text("Limit checked \(UsagePace.clock(observed, now: now))")
@@ -258,18 +250,16 @@ struct OrcaPreflightView: View {
                 Text("Could not match the selected Orca account.").fontWeight(.medium)
                 Text("Check the local login and duplicate accounts.").foregroundStyle(DeskColor.muted)
             }
-        }.padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 15))
+        }.deskCard(radius: 15)
     }
 
     private func visibleWindow(_ entry: DashboardPlan.Entry, now: Date) -> StatusExport.Window? {
-        guard entry.state != .incomplete, let window = entry.window,
-              window.cached != true, window.blocked != true, let reset = window.resetAt, reset > now else { return nil }
-        return window
+        entry.state == .incomplete ? nil : entry.window.flatMap { $0.usable(at: now) ? $0 : nil }
     }
 
     @ViewBuilder private func verdict(_ entry: DashboardPlan.Entry, now: Date) -> some View {
         if entry.state == .full {
-            let names = entry.blocked.sorted().map(WorkForecast.windowName).joined(separator: ", ")
+            let names = entry.blockedNames
             if let deadline = entry.deadline {
                 Text("\(names) full. Recheck at \(UsagePace.clock(deadline, now: now))").foregroundStyle(IslandColor.critical)
             } else { Text("\(names) limit reached").foregroundStyle(IslandColor.critical) }

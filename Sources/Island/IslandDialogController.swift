@@ -6,6 +6,7 @@ import SwiftUI
 @MainActor
 final class IslandDialogController: NSWindowController, NSWindowDelegate {
     static let shared = IslandDialogController()
+    static let width: CGFloat = 320
 
     /// Open modal dialogs. A dialog can open while another is up (a login
     /// finishing under a reset confirm); each gets its own panel.
@@ -40,7 +41,7 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
                 Task { @MainActor in
                     let dialogs = IslandDialogController.shared
                     guard dialogs.isOpen || dialogs.isProgressOpen else { return }
-                    center.post(name: .dashIslandDialogOpenChanged, object: visible)
+                    center.post(.dashIslandDialogOpenChanged, visible)
                 }
             }
         }
@@ -51,24 +52,47 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
 
     private static func makePanel() -> DialogPanel {
         let panel = DialogPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 180),
+            contentRect: NSRect(x: 0, y: 0, width: width, height: 180),
             styleMask: [.titled, .closable, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
         panel.title = "Dash Island"
+        applyChrome(to: panel)
+        return panel
+    }
+
+    /// Black, movable and above the island, with no title bar controls.
+    private static func applyChrome(to panel: NSPanel) {
         panel.titleVisibility = .hidden
         panel.titlebarAppearsTransparent = true
         panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.backgroundColor = .black
         panel.isFloatingPanel = true
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
+        panel.level = .islandDialog
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        return panel
+        for button in [NSWindow.ButtonType.miniaturizeButton, .zoomButton, .closeButton] {
+            panel.standardWindowButton(button)?.isHidden = true
+        }
+    }
+
+    /// Center on the island's screen, raised a little above the middle.
+    private static func place(_ panel: NSPanel, raisedBy lift: CGFloat) {
+        guard let screen = NotchInfo.preferredScreen() else {
+            panel.center()
+            return
+        }
+        let area = screen.visibleFrame
+        let size = panel.frame.size
+        let origin = NSPoint(x: area.midX - size.width / 2, y: area.midY - size.height / 2 + lift)
+        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+    }
+
+    private static func host<V: View>(_ view: V) -> NSHostingController<V> {
+        let host = NSHostingController(rootView: view)
+        host.sizingOptions = []
+        return host
     }
 
     private func adopt(_ panel: DialogPanel) {
@@ -151,48 +175,20 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
                 cb?()
             }
         )
-        let host = NSHostingController(rootView: view)
-        host.sizingOptions = []
-
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 200),
             styleMask: [.titled, .fullSizeContentView],
             backing: .buffered,
             defer: false
         )
-        panel.titleVisibility = .hidden
-        panel.titlebarAppearsTransparent = true
-        panel.isMovableByWindowBackground = true
-        panel.isReleasedWhenClosed = false
-        panel.backgroundColor = .black
-        panel.isFloatingPanel = true
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 2)
-        panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
-        panel.standardWindowButton(.miniaturizeButton)?.isHidden = true
-        panel.standardWindowButton(.zoomButton)?.isHidden = true
-        panel.standardWindowButton(.closeButton)?.isHidden = true
-        panel.contentViewController = host
-        panel.setContentSize(NSSize(width: 320, height: vendorID == nil ? 180 : 200))
-
-        if let screen = NotchInfo.preferredScreen() {
-            let f = screen.visibleFrame
-            let size = panel.frame.size
-            panel.setFrame(
-                NSRect(
-                    x: f.midX - size.width / 2,
-                    y: f.midY - size.height / 2 + 40,
-                    width: size.width,
-                    height: size.height
-                ),
-                display: true
-            )
-        } else {
-            panel.center()
-        }
+        Self.applyChrome(to: panel)
+        panel.contentViewController = Self.host(view)
+        panel.setContentSize(NSSize(width: Self.width, height: vendorID == nil ? 180 : 200))
+        Self.place(panel, raisedBy: 40)
 
         progressPanel = panel
         isProgressOpen = true
-        NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: true)
+        NotificationCenter.default.post(.dashIslandDialogOpenChanged, true)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
@@ -206,7 +202,7 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
         if isProgressOpen {
             isProgressOpen = false
             if !isOpen {
-                NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: false)
+                NotificationCenter.default.post(.dashIslandDialogOpenChanged, false)
             }
         }
     }
@@ -231,31 +227,21 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
         let outer = outcome
         outcome = .cancelled
 
-        let host = NSHostingController(rootView: view)
-        host.sizingOptions = []
+        let host = Self.host(view)
         panel.contentViewController = host
 
-        let width: CGFloat = 320
         // The given height is a floor: long messages (alerts, reset notes) grow
         // the panel instead of clipping the buttons.
-        let fit = host.sizeThatFits(in: CGSize(width: width, height: 2_000))
+        let fit = host.sizeThatFits(in: CGSize(width: Self.width, height: 2_000))
         let screenMax = (NotchInfo.preferredScreen()?.visibleFrame.height ?? 800) - 80
-        panel.setContentSize(NSSize(width: width, height: min(screenMax, max(height, ceil(fit.height)))))
+        panel.setContentSize(NSSize(width: Self.width, height: min(screenMax, max(height, ceil(fit.height)))))
 
         NSApp.activate(ignoringOtherApps: true)
-        if let screen = NotchInfo.preferredScreen() {
-            let f = screen.visibleFrame
-            let size = panel.frame.size
-            let x = f.midX - size.width / 2
-            let y = f.midY - size.height / 2 + 20
-            panel.setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
-        } else {
-            panel.center()
-        }
+        Self.place(panel, raisedBy: 20)
 
         depth += 1
         if depth == 1 {
-            NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: true)
+            NotificationCenter.default.post(.dashIslandDialogOpenChanged, true)
         }
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
@@ -267,7 +253,7 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
         panel.contentViewController = nil
         depth -= 1
         if depth == 0 {
-            NotificationCenter.default.post(name: .dashIslandDialogOpenChanged, object: false)
+            NotificationCenter.default.post(.dashIslandDialogOpenChanged, false)
         } else {
             // Return / Escape go to the key window; hand them back to the outer dialog.
             NSApp.modalWindow?.makeKeyAndOrderFront(nil)

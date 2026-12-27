@@ -86,12 +86,6 @@ final class UsageOverviewWindow: NSWindowController, NSWindowDelegate {
     }
 }
 
-enum DeskColor {
-    static let tile = Color.white.opacity(0.052)
-    static let muted = Color(red: 0.69, green: 0.73, blue: 0.79)
-    static let rule = Color.white.opacity(0.095)
-}
-
 struct UsageOverviewView: View {
     private let headerHeight: CGFloat
     typealias Row = StatusExport.Account
@@ -122,7 +116,7 @@ struct UsageOverviewView: View {
     @State private var activityJump: ActivityJump?
     @State private var matchedAccounts: [String: Account] = [:]
     @State private var history: [String: QuotaHistory] = [:]
-    @State private var dragKey = UUID().uuidString
+    @State private var drag = RowDrag()
     @State private var target: UUID?
     @State private var saveError = false
     @State private var undoMove: DashboardBook?
@@ -169,6 +163,28 @@ struct UsageOverviewView: View {
         return candidates.first
     }
 
+    private var visibleIDs: Set<String> { Set(rows.map(\.dashboardID)) }
+
+    private func setFocus(_ id: UUID?) {
+        store.focus = id
+        #if ISLAND_SPLIT
+        DashboardSessionHost.shared.select(id)
+        #endif
+    }
+
+    private func showAccounts() {
+        query = ""; service = ""; selected = nil
+    }
+
+    private func resetDemoClock() {
+        demoData.generatedAt = now
+        for i in demoData.accounts.indices { demoData.accounts[i].lastSuccessAt = now }
+    }
+
+    private func commit(_ draft: DashboardBook, replacing original: DashboardBook) throws {
+        if example { demoBook = draft } else { try store.save(draft, replacing: original) }
+    }
+
     private func settings(_ page: SettingsPage) {
         navigation.settings = SettingsSession(page: page, book: book, selected: active?.id, example: example)
     }
@@ -196,13 +212,8 @@ struct UsageOverviewView: View {
             if case .backup = destination { minutes = 20 }
             switchSource(false)
             page = .account
-            let key = vendor + "/" + id.short
-            if let focus = store.focus, store.book.profiles[key]?.folder != focus {
-                store.focus = nil
-                #if ISLAND_SPLIT
-                DashboardSessionHost.shared.select(nil)
-                #endif
-            }
+            let key = DashboardBook.key(vendor, id)
+            if let focus = store.focus, store.book.profiles[key]?.folder != focus { setFocus(nil) }
             selected = id.short
             service = vendor
             reload += 1
@@ -215,10 +226,10 @@ struct UsageOverviewView: View {
             preferFable.removeAll()
         }
         example = demo
-        query = ""; selected = nil; service = ""; scope = nil
-        undoMove = nil; dragKey = UUID().uuidString
-        demoData.generatedAt = now
-        for i in demoData.accounts.indices { demoData.accounts[i].lastSuccessAt = now }
+        showAccounts()
+        scope = nil
+        undoMove = nil; drag = RowDrag()
+        resetDemoClock()
     }
 
     private var firstRun: Bool {
@@ -247,7 +258,7 @@ struct UsageOverviewView: View {
                 GeometryReader { proxy in controls(compact: proxy.size.width < 980) }.frame(height: 43)
             }
             if page == .account, !rows.isEmpty {
-                DashboardRail(rows: rows, book: book, anchor: active, plan: plan, now: now, current: current, token: token, move: move) { selected = $0; page = .account }
+                DashboardRail(rows: rows, book: book, anchor: active, plan: plan, now: now, current: current, token: drag.token, move: move) { selected = $0; page = .account }
             }
             Rectangle().fill(DeskColor.rule).frame(height: 1)
             HStack(spacing: 0) {
@@ -355,12 +366,7 @@ struct UsageOverviewView: View {
                 orcaOpen = false
                 guard let selection, !example else { return }
                 let row = selection.row
-                if let focus, book.profile(row).folder != focus {
-                    store.focus = nil
-                    #if ISLAND_SPLIT
-                    DashboardSessionHost.shared.select(nil)
-                    #endif
-                }
+                if let focus, book.profile(row).folder != focus { setFocus(nil) }
                 query = ""; service = row.vendor; selected = row.id; page = .account
                 scope = (row.vendor, selection.period)
                 reload += 1
@@ -388,8 +394,7 @@ struct UsageOverviewView: View {
         #endif
         .task(id: visible ? reload : -1) {
             guard visible, fixture == nil else { return }
-            let root = CredentialStore.appSupportURL.deletingLastPathComponent()
-            let directory = root.appendingPathComponent("DashIsland")
+            let directory = CredentialStore.islandURL
             while !Task.isCancelled {
                 let readings = await Task.detached(priority: .utility) {
                     DashboardReadings.load(root: directory)
@@ -403,9 +408,7 @@ struct UsageOverviewView: View {
                 }
                 store.reload()
                 now = Date()
-                if example { demoData.generatedAt = now
-                    for i in demoData.accounts.indices { demoData.accounts[i].lastSuccessAt = now }
-                }
+                if example { resetDemoClock() }
                 failed = result == nil
                 #if ISLAND_DASHBOARD
                 data = result
@@ -457,8 +460,7 @@ struct UsageOverviewView: View {
     }
 
     private var foregroundScope: Set<String> {
-        guard visible, fixture == nil, !example else { return [] }
-        return Set(rows.map(\.dashboardID))
+        visible && fixture == nil && !example ? visibleIDs : []
     }
 
     private func current(_ row: Row) -> Bool {
@@ -466,9 +468,7 @@ struct UsageOverviewView: View {
         return row.current(at: now, generated: export.generatedAt)
     }
 
-    private func refreshVisible() {
-        refreshLimits(Set(rows.map(\.dashboardID)))
-    }
+    private func refreshVisible() { refreshLimits(visibleIDs) }
 
     private func refreshLimits(_ scope: Set<String>) {
         guard !example, !refreshing, !scope.isEmpty else { return }
@@ -489,10 +489,9 @@ struct UsageOverviewView: View {
             let (changed, fresh) = await DashboardSessionHost.shared.refresh(scope, manual: true)
             #else
             let changed = await UsageOrchestrator.shared.refreshDashboard(scope: scope, manual: true)
-            let report = StatusExport.make(widgets: UsageOrchestrator.shared.widgets, now: Date())
-            let fresh = report.accounts.filter { scope.contains($0.dashboardID) && $0.current(at: Date(), generated: report.generatedAt) }.count
+            let fresh = StatusExport.make(widgets: UsageOrchestrator.shared.widgets, now: Date()).freshCount(in: scope)
             #endif
-            if !example, scope == Set(rows.map(\.dashboardID)) || (scope.count == 1 && scope.first == active?.dashboardID) {
+            if !example, scope == visibleIDs || (scope.count == 1 && scope.first == active?.dashboardID) {
                 let status = String(localized: "Current readings") + "  " + String(fresh) + "/" + String(scope.count)
                 refreshNote = changed || fresh == scope.count ? status :
                     status + "   " + String(localized: "Waiting for the next allowed request")
@@ -508,11 +507,15 @@ struct UsageOverviewView: View {
             HStack {
                 Text("Dash Island").font(.headline)
                 DashboardDragArea().frame(maxWidth: .infinity, maxHeight: .infinity)
-                Button { settings(.general) } label: {
-                    Image(systemName: "gearshape").frame(width: 30, height: 30).contentShape(Rectangle())
-                }.buttonStyle(DashboardHeaderButton()).help("Settings").accessibilityLabel("Settings")
+                settingsButton(.general)
             }.padding(.leading, 97).padding(.trailing, 12).frame(height: headerHeight)
         } else { dashboardToolbar(compact: compact) }
+    }
+
+    private func settingsButton(_ page: SettingsPage) -> some View {
+        Button { settings(page) } label: {
+            Image(systemName: "gearshape").frame(width: 30, height: 30).contentShape(Rectangle())
+        }.buttonStyle(DashboardHeaderButton()).named("Settings")
     }
 
     private func dashboardToolbar(compact: Bool) -> some View {
@@ -520,9 +523,8 @@ struct UsageOverviewView: View {
             ForEach([""] + UsageOverview.services, id: \.self) { key in
                 let count = grouped.filter { key.isEmpty || $0.vendor == key }.count
                 Button {
+                    showAccounts()
                     service = key
-                    query = ""
-                    selected = nil
                 } label: {
                     HStack(spacing: compact ? 4 : 7) {
                         if !key.isEmpty { VendorLogoView(vendorID: key, size: 15) }
@@ -545,11 +547,9 @@ struct UsageOverviewView: View {
                 Button { orcaOpen = true } label: {
                     Label("Orca", systemImage: "checklist")
                         .padding(.horizontal, 6).frame(height: 30).contentShape(Rectangle())
-                }.buttonStyle(DashboardHeaderButton()).help("Orca preflight").accessibilityLabel("Orca preflight")
+                }.buttonStyle(DashboardHeaderButton()).named("Orca preflight")
             }
-            Button { settings(example ? .accounts : .general) } label: {
-                Image(systemName: "gearshape").frame(width: 30, height: 30).contentShape(Rectangle())
-            }.help("Settings").accessibilityLabel("Settings").buttonStyle(DashboardHeaderButton())
+            settingsButton(example ? .accounts : .general)
                 #if ISLAND_COMPACT
                 .keyboardShortcut(",", modifiers: .command)
                 #endif
@@ -558,7 +558,7 @@ struct UsageOverviewView: View {
                     if refreshing { ProgressView().controlSize(.small) }
                     else { Image(systemName: "arrow.clockwise") }
                 }.frame(width: 30, height: 30).contentShape(Rectangle())
-            }.help("Refresh limits for visible accounts").accessibilityLabel("Refresh limits for visible accounts")
+            }.named("Refresh limits for visible accounts")
                 .buttonStyle(DashboardHeaderButton()).keyboardShortcut("r").disabled(example || refreshing)
             Menu {
                 Button("Organize accounts") { settings(.accounts) }
@@ -569,7 +569,7 @@ struct UsageOverviewView: View {
             } label: {
                 Image(systemName: "ellipsis.circle").frame(width: 30, height: 30)
             }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .help("More").accessibilityLabel("More")
+                .named("More")
                 .popover(isPresented: $showHelp, arrowEdge: .bottom) {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("About the readings").font(.headline)
@@ -582,17 +582,13 @@ struct UsageOverviewView: View {
             .background(DashboardDragArea())
     }
 
-    private func token(_ row: Row) -> String {
-        dragKey + "-" + row.dashboardID.hashValue.description
-    }
-
     private func move(_ row: Row, to folder: UUID?) {
         let original = book
         var draft = original
         draft.profiles[row.dashboardID, default: .init()].folder = folder
         guard draft != original else { return }
         do {
-            if example { demoBook = draft } else { try store.save(draft, replacing: original) }
+            try commit(draft, replacing: original)
             undoMove = original
             movedBook = draft
         } catch { saveError = true }
@@ -604,19 +600,14 @@ struct UsageOverviewView: View {
         let hot = folder != nil && target == id
         let color = draftColor(id)
         return Button {
-            if example { demoFocus = id } else {
-                store.focus = id
-                #if ISLAND_SPLIT
-                DashboardSessionHost.shared.select(id)
-                #endif
-            }
-            query = ""; service = ""; selected = nil
+            if example { demoFocus = id } else { setFocus(id) }
+            showAccounts()
         } label: {
             HStack(spacing: 6) {
                 if folder != nil {
                     Image(systemName: book.icon(id)).font(.system(size: 11)).foregroundStyle(color)
                 }
-                Text(folder?.name ?? String(localized: "All groups")).fontWeight(.medium).lineLimit(1)
+                Text(book.groupName(id)).fontWeight(.medium).lineLimit(1)
             }.foregroundStyle(chosen || hot ? .white : DeskColor.muted)
                 .padding(.horizontal, compact ? 7 : 11).frame(height: 29)
                 .background(color.opacity(hot ? 0.32 : chosen ? 0.13 : 0.035), in: Capsule())
@@ -624,7 +615,7 @@ struct UsageOverviewView: View {
                 .contentShape(Capsule())
         }.buttonStyle(.plain).accessibilityAddTraits(chosen ? .isSelected : [])
             .dropDestination(for: String.self) { values, _ in
-                guard let id, let row = all.first(where: { values.contains(token($0)) }) else { return false }
+                guard let id, let row = drag.row(all, in: values) else { return false }
                 move(row, to: id)
                 return true
             } isTargeted: { target = $0 ? id : nil }
@@ -648,23 +639,17 @@ struct UsageOverviewView: View {
             if let undoMove, let movedBook, movedBook == book {
                 Button {
                     do {
-                        if example { demoBook = undoMove } else { try store.save(undoMove, replacing: movedBook) }
+                        try commit(undoMove, replacing: movedBook)
                         self.undoMove = nil
                     } catch { saveError = true }
                 } label: { Image(systemName: "arrow.uturn.backward") }.help("Undo").buttonStyle(.plain)
             }
             if !example && store.readError {
                 Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    .help("Cannot read groups").accessibilityLabel("Cannot read groups")
+                    .named("Cannot read groups")
             }
             Spacer(minLength: 0)
-            HStack(spacing: 7) {
-                Image(systemName: "magnifyingglass")
-                TextField("Search accounts", text: $query).textFieldStyle(.plain)
-                if !query.isEmpty {
-                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }.buttonStyle(.plain)
-                }
-            }.padding(.horizontal, 10).frame(width: compact ? 160 : 170, height: 27)
+            SearchField(query: $query, spacing: 7).padding(.horizontal, 10).frame(width: compact ? 160 : 170, height: 27)
                 .background(RoundedRectangle(cornerRadius: 7).fill(DeskColor.tile))
         }.padding(.horizontal, 18).frame(height: 43).background(.black)
     }
@@ -682,7 +667,7 @@ struct UsageOverviewView: View {
                 Button("Organize accounts") { settings(.accounts) }
             } else if !query.isEmpty || !service.isEmpty {
                 Text("No matching accounts").font(.headline)
-                Button("Show all accounts") { query = ""; service = ""; selected = nil }
+                Button("Show all accounts") { showAccounts() }
             } else {
                 Text(failed ? "Cannot read Dash Island data" : "No accounts yet").font(.headline)
                 Text("Open Dash Island and add an account. This window reads its local usage report.")
@@ -749,8 +734,7 @@ private struct AccountOverview: View {
                 VendorLogoView(vendorID: row.vendor, size: 32).frame(width: 54, height: 54)
                     .background(RoundedRectangle(cornerRadius: 15).fill(tint.opacity(0.12)))
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(row.label).font(.system(size: 23, weight: .semibold)).lineLimit(1).truncationMode(.middle)
-                        .help(row.label)
+                    Text(row.label).font(.system(size: 23, weight: .semibold)).clippedName(row.label)
                     HStack(spacing: 8) {
                         Text(UsageOverview.name(row.vendor)).foregroundStyle(tint)
                         Text(tier ?? String(localized: "Tier unknown")).lineLimit(1)
@@ -795,16 +779,15 @@ private struct AccountOverview: View {
     }
 
     private func trendCard(for window: StatusExport.Window) -> some View {
-        let unique = row.windows.filter { $0.label == window.label }.count == 1
+        let unique = row.uniqueWindow(window.label) != nil
         let observed = unique ? live[window.label] ?? [] : []
         let archived = unique ? history?.samples[window.label] ?? [] : []
         let rateSource = session.allowsArchive(row, label: window.label)
             ? (archived + observed).sorted { $0.at < $1.at } : observed
         let latest = example ? now : row.lastSuccessAt
-        let fresh = current && unique && window.cached != true && window.blocked != true && (window.resetAt ?? .distantPast) > now
-        let measured = DashboardHistory(example ? DashboardHistory.example(window, now: now) : archived,
-                                        live: example ? DashboardTrend.example(window, now: now) : observed,
-                                        window: window, latest: latest, now: now, range: range)
+        let fresh = current && unique && window.usable(at: now)
+        let measured = DashboardHistory(row: row, window: window, archive: archived, live: observed,
+                                        now: now, range: range, example: example)
         let trend = DashboardTrend(samples: example ? DashboardTrend.example(window, now: now) : rateSource,
                                    window: window, at: latest, current: fresh, now: now, vendor: row.vendor)
         let (state, blockers) = row.dashboardState(label: window.label, current: current, now: now)
@@ -821,31 +804,21 @@ private struct AccountOverview: View {
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 5) {
                 Text(WorkForecast.windowName(window.label)).font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1).truncationMode(.middle).help(window.label)
+                    .clippedName(window.label)
                 Spacer(minLength: 2)
                 Text("\(pct)%").monospacedDigit().font(.system(size: 15, weight: .semibold, design: .rounded))
                     .foregroundStyle(color)
             }
-            GeometryReader { proxy in
-                Capsule().fill(.white.opacity(0.10)).overlay(alignment: .leading) {
-                    Capsule().fill(color).frame(width: proxy.size.width * CGFloat(pct) / 100)
-                }
-            }.frame(height: 4)
+            MeterBar(share: Double(pct) / 100, fill: color, track: .white.opacity(0.10), height: 4)
             Group {
                 if window.cached == true { Text("Previous reading") }
                 else if let reset = window.resetAt {
-                    Text(reset > now ? "Resets \(dateLabel(reset))" : "Awaiting next reading")
+                    Text(reset > now ? "Resets \(UsagePace.stamp(reset, now: now))" : "Awaiting next reading")
                 } else { Text("Reset time unavailable") }
             }.font(.system(size: 11)).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.8)
         }.padding(.horizontal, 12).frame(height: 68)
             .background(RoundedRectangle(cornerRadius: 10).fill(active ? tint.opacity(0.085) : .clear))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(active ? tint.opacity(0.48) : DeskColor.rule))
             .contentShape(Rectangle())
-    }
-
-    private func dateLabel(_ date: Date) -> String {
-        let time = UsagePace.clock(date, now: date)
-        guard !Calendar.current.isDate(date, inSameDayAs: now) else { return time }
-        return date.formatted(.dateTime.month(.abbreviated).day().locale(.ui)) + " " + time
     }
 }

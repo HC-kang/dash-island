@@ -16,8 +16,7 @@ struct PrefsSheet: View {
                 switch page {
                 case .general: general
                 case .appearance:
-                    AppearanceControls(preferences: preferences)
-                        .padding(20).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
+                    AppearanceControls(preferences: preferences).deskCard(20, radius: 14)
                 case .notch: notch
                 case .notifications: notifications
                 default: EmptyView()
@@ -49,10 +48,7 @@ struct PrefsSheet: View {
                     selection: $preferences.displayCurrency,
                     options: [(.usd, "USD"), (.krw, "KRW")]
                 )
-                Text("API-equivalent estimates. KRW uses a daily rate from open.er-api.com, fetched only while KRW is selected.")
-                    .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(DeskColor.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+                note("API-equivalent estimates. KRW uses a daily rate from open.er-api.com, fetched only while KRW is selected.")
             }
             .onChange(of: preferences.displayCurrency) { currency in
                 if currency == .krw { ExchangeRateStore.shared.refreshIfNeeded() }
@@ -60,20 +56,10 @@ struct PrefsSheet: View {
 
             #endif
             prefBlock(title: "GENERAL") {
-                HStack {
-                    Text("Launch at Login")
-                        .font(Typography.settingsRow)
-                        .foregroundStyle(.white.opacity(0.88))
-                    Spacer()
-                    Toggle("Launch at Login", isOn: Binding(
-                        get: { launchAtLogin.isEnabled },
-                        set: { launchAtLogin.setEnabled($0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .labelsHidden()
-                    .tint(preferences.rimAccent.color)
-                }
+                prefToggle("Launch at Login", isOn: Binding(
+                    get: { launchAtLogin.isEnabled },
+                    set: { launchAtLogin.setEnabled($0) }
+                ))
 
                 Button {
                     #if ISLAND_SPLIT
@@ -92,8 +78,7 @@ struct PrefsSheet: View {
                     .padding(.vertical, 4)
                 }
                 .buttonStyle(.plain)
-                Text("Updates depend on activity and service limits. Idle accounts refresh every 15 minutes.")
-                    .font(.callout).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+                note("Updates depend on activity and service limits. Idle accounts refresh every 15 minutes.")
             }
         }.onAppear { launchAtLogin.refresh() }
     }
@@ -133,10 +118,7 @@ struct PrefsSheet: View {
                                 .font(.system(size: 11))
                             }
                         }
-                        Text("Choose services to count available accounts. Unknown readings are listed separately.")
-                            .font(.system(size: 12, weight: .regular))
-                            .foregroundStyle(DeskColor.muted)
-                            .fixedSize(horizontal: false, vertical: true)
+                        note("Choose services to count available accounts. Unknown readings are listed separately.")
                     }.padding(.top, 8)
                 } label: {
                     HStack {
@@ -207,19 +189,24 @@ struct PrefsSheet: View {
                 #endif
             }
             #endif
-            ResetFeedSettings().padding(17)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
+            ResetFeedSettings().frame(maxWidth: .infinity, alignment: .leading).deskCard(17, radius: 14)
         }
     }
 
-    private func prefToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+    private func note(_ text: LocalizedStringKey) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .regular))
+            .foregroundStyle(DeskColor.muted)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func prefToggle(_ title: LocalizedStringKey, isOn: Binding<Bool>) -> some View {
         HStack {
-            Text(LocalizedStringKey(title))
+            Text(title)
                 .font(Typography.settingsRow)
                 .foregroundStyle(.white.opacity(0.88))
             Spacer()
-            Toggle(LocalizedStringKey(title), isOn: isOn)
+            Toggle(title, isOn: isOn)
                 .toggleStyle(.switch)
                 .controlSize(.small)
                 .labelsHidden()
@@ -235,7 +222,7 @@ struct PrefsSheet: View {
                 .foregroundStyle(DeskColor.muted)
             content()
         }.frame(maxWidth: .infinity, alignment: .leading)
-            .padding(17).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 14))
+            .deskCard(17, radius: 14)
     }
 
     private func segmented<T: Hashable>(

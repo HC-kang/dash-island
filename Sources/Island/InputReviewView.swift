@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 /// Keep evidence next to the session. Raw token totals include cache reads.
 /// Price coverage must be complete on both sides to show a cost change.
@@ -8,10 +7,6 @@ struct InputEvidenceView: View {
     var live = false
     @Environment(\.islandTheme) private var theme
     @State private var expanded = false
-
-    private func change(_ value: Double) -> String {
-        value.formatted(.percent.precision(.fractionLength(0...1)).sign(strategy: .always()))
-    }
 
     var body: some View {
         let volume = finding.window.large
@@ -22,12 +17,12 @@ struct InputEvidenceView: View {
                     Image(systemName: "rectangle.stack").foregroundStyle(color)
                     Text("\(volume.records) large inputs").fontWeight(.semibold)
                     if !live || finding.next != nil {
-                        Text(finding.end.addingTimeInterval(-900), format: .dateTime.month().day().hour().minute())
+                        Text(finding.end.addingTimeInterval(-InputReview.span), format: .dateTime.month().day().hour().minute())
                             .foregroundStyle(DeskColor.muted)
                     }
                     Spacer(minLength: 2)
                     if let change = finding.tokenChange {
-                        Text("Tokens per call \(self.change(change))").foregroundStyle(color)
+                        Text("Tokens per call \(ActivityFormat.change(change))").foregroundStyle(color)
                     } else {
                         Text("\(ActivityFormat.tokens(finding.input)) input tokens").foregroundStyle(DeskColor.muted)
                     }
@@ -77,7 +72,7 @@ struct InputEvidenceView: View {
             Text(a)
             Image(systemName: "arrow.right").foregroundStyle(DeskColor.muted)
             Text(b).fontWeight(.semibold)
-            if let delta { Text(change(delta)).foregroundStyle(theme.accent.ink) }
+            if let delta { Text(ActivityFormat.change(delta)).foregroundStyle(theme.accent.ink) }
         }.lineLimit(1).minimumScaleFactor(0.75)
     }
 }
@@ -92,19 +87,11 @@ struct InputReviewList: View {
     @Environment(\.islandTheme) private var theme
 
     private func export() {
-        guard let window = UsageOverviewWindow.shared.window else { return }
         failed = false
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.nameFieldStringValue = example ? "Example-Comparisons.csv" : "Dash-Island-Comparisons.csv"
-        panel.message = String(localized: "Comparison CSV privacy")
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do {
-                try report.inputs.csv(projects: report.projects(money: false), example: example,
-                                      partial: partial).write(to: url, options: .atomic)
-            } catch { failed = true }
-        }
+        CSVExport.save(named: example ? "Example-Comparisons.csv" : "Dash-Island-Comparisons.csv",
+                       message: String(localized: "Comparison CSV privacy")) {
+            report.inputs.csv(projects: report.projects(money: false), example: example, partial: partial)
+        } failed: { failed = true }
     }
 
     var body: some View {
@@ -147,9 +134,7 @@ struct InputReviewList: View {
                                 }
                             }
                         }
-                        if limit < findings.count {
-                            Button("Show more intervals") { limit += 10 }.buttonStyle(.plain).foregroundStyle(theme.accent.ink)
-                        }
+                        MoreButton(title: "Show more intervals", shown: $limit, total: findings.count)
                     }.padding(.top, 10)
                 }
             } label: {
@@ -164,7 +149,7 @@ struct InputReviewList: View {
 
     private func decreases(_ name: LocalizedStringKey, _ values: [Double]) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(name).font(.caption).foregroundStyle(DeskColor.muted)
+            Text(name).mutedCaption()
             if values.isEmpty { Text("—") }
             else {
                 Text("\(values.filter { $0 < 0 }.count) of \(values.count) windows")

@@ -49,9 +49,9 @@ struct GaugeClusterView: View {
     @State private var autoScrollTask: Task<Void, Never>?
 
     private static let maxSlots = IslandModel.maxItems
-    private static let maxVisible = IslandModel.maxVisibleSlots
     private static let minSlots = 1
     private static let gap: CGFloat = IslandModel.cellGap
+    private static let stride = cell + gap
     private static let trashMagnetEnter: CGFloat = 72
     private static let trashMagnetExit: CGFloat = 96
     private static let dragSpace = "dashIsland.dragSpace"
@@ -61,6 +61,7 @@ struct GaugeClusterView: View {
     /// Vertical band under the slot row reserved for the trash magnet while dragging.
     /// Must be included in the named coordinate space or `.position` lands off-canvas.
     private static let trashZoneH: CGFloat = 88
+    private static let trashY = cellH + trashZoneH * 0.42
     /// Soft edge fade when content overflows the viewport.
     private static let edgeFadeWidth: CGFloat = 22
     /// Ignore tiny pointer jitter so click / context menu still work; past this, reorder.
@@ -75,16 +76,8 @@ struct GaugeClusterView: View {
         return max(Self.minSlots, min(Self.maxSlots, filled))
     }
 
-    private var needsHorizontalScroll: Bool {
-        slotCount > Self.maxVisible
-    }
-
     private var contentRowWidth: CGFloat {
         IslandModel.rowWidth(slotCount: slotCount)
-    }
-
-    private var viewportRowWidth: CGFloat {
-        IslandModel.rowWidth(slotCount: min(slotCount, Self.maxVisible))
     }
 
     private var modelByID: [AccountID: WidgetViewModel] {
@@ -117,7 +110,7 @@ struct GaugeClusterView: View {
     /// stale 300pt fallback that parked the trash under the 2nd widget.
     private var trashCenterLocal: CGPoint {
         let w = bandWidth > 1 ? bandWidth : (clusterSize.width > 1 ? clusterSize.width : 400)
-        return CGPoint(x: w * 0.5, y: Self.cellH + Self.trashZoneH * 0.42)
+        return CGPoint(x: w * 0.5, y: Self.trashY)
     }
 
     /// Active hover chrome — derived so a drop restores tips without a fresh hover
@@ -126,12 +119,8 @@ struct GaugeClusterView: View {
         draggingID == nil ? hoverChrome.first(where: \.isActive) : nil
     }
 
-    private var floatCenter: CGPoint {
-        if magnetizedToTrash { return trashCenterLocal }
-        return CGPoint(
-            x: liftOrigin.x + dragTranslation.width,
-            y: liftOrigin.y + dragTranslation.height
-        )
+    private func finger(_ translation: CGSize) -> CGPoint {
+        CGPoint(x: liftOrigin.x + translation.width, y: liftOrigin.y + translation.height)
     }
 
     var body: some View {
@@ -172,9 +161,7 @@ struct GaugeClusterView: View {
             // frozen clusterSize (or 300 fallback) was parking it under widget #2.
             .overlay(alignment: .top) {
                 GeometryReader { geo in
-                    let midX = geo.size.width * 0.5
-                    let trashY = Self.cellH + Self.trashZoneH * 0.42
-                    let trashPt = CGPoint(x: midX, y: trashY)
+                    let trashPt = CGPoint(x: geo.size.width * 0.5, y: Self.trashY)
                     ZStack(alignment: .top) {
                         if draggingID != nil {
                             trashTarget
@@ -186,14 +173,7 @@ struct GaugeClusterView: View {
                                 .scaleEffect(magnetizedToTrash ? 0.68 : 1.06)
                                 .opacity(magnetizedToTrash ? 0.9 : 1)
                                 .shadow(color: .black.opacity(0.45), radius: 14, y: 7)
-                                .position(
-                                    magnetizedToTrash
-                                        ? trashPt
-                                        : CGPoint(
-                                            x: liftOrigin.x + dragTranslation.width,
-                                            y: liftOrigin.y + dragTranslation.height
-                                        )
-                                )
+                                .position(magnetizedToTrash ? trashPt : finger(dragTranslation))
                                 .zIndex(100)
                         }
                     }
@@ -230,7 +210,7 @@ struct GaugeClusterView: View {
                     onSelectVendor: { AccountChromeActions.beginAdd(adapter: $0) },
                     onExpandedChange: { onAddRailExpandedChange?($0) }
                 )
-                .padding(.trailing, 6)
+                .padding(.trailing, IslandGeometry.addRailOuterPad)
                 .fixedSize(horizontal: true, vertical: false)
                 .opacity(draggingID == nil ? 1 : 0)
                 .allowsHitTesting(draggingID == nil)
@@ -253,7 +233,7 @@ struct GaugeClusterView: View {
         }
         .onChange(of: draggingID) { id in
             // Mouse passthrough only — do NOT close add rail / resize island here.
-            NotificationCenter.default.post(name: .dashIslandDragActive, object: id != nil)
+            NotificationCenter.default.post(.dashIslandDragActive, id != nil)
         }
         .onChange(of: showAdd) { can in
             if !can { onAddRailExpandedChange?(false) }
@@ -261,7 +241,7 @@ struct GaugeClusterView: View {
         .onDisappear {
             if draggingID != nil {
                 cancelDrag()
-                NotificationCenter.default.post(name: .dashIslandDragActive, object: false)
+                NotificationCenter.default.post(.dashIslandDragActive, false)
             }
         }
     }
@@ -283,7 +263,7 @@ struct GaugeClusterView: View {
                 centerPercent: model.centerPercent,
                 burnRatio: 0,
                 tint: model.tint,
-                size: 80,
+                size: AccountWidget.gaugeSize,
                 phaseOffset: 0
             )
             .offset(y: -6)
@@ -493,28 +473,21 @@ struct GaugeClusterView: View {
         let showTrailing = origin + rowW > availableWidth + 1
 
         HStack(spacing: 0) {
-            LinearGradient(
-                colors: [Color.black.opacity(showLeading ? 0.9 : 0), Color.black.opacity(0)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(width: Self.edgeFadeWidth)
-            .opacity(showLeading ? 1 : 0)
-
+            edgeFade(showLeading, from: .leading, to: .trailing)
             Spacer(minLength: 0)
-
-            LinearGradient(
-                colors: [Color.black.opacity(0), Color.black.opacity(showTrailing ? 0.9 : 0)],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(width: Self.edgeFadeWidth)
-            .opacity(showTrailing ? 1 : 0)
+            edgeFade(showTrailing, from: .trailing, to: .leading)
         }
         .frame(width: availableWidth, height: Self.cellH)
         .allowsHitTesting(false)
         .animation(.easeOut(duration: 0.16), value: showLeading)
         .animation(.easeOut(duration: 0.16), value: showTrailing)
+    }
+
+    private func edgeFade(_ shown: Bool, from edge: UnitPoint, to inner: UnitPoint) -> some View {
+        LinearGradient(colors: [Color.black.opacity(shown ? 0.9 : 0), Color.black.opacity(0)],
+                       startPoint: edge, endPoint: inner)
+            .frame(width: Self.edgeFadeWidth)
+            .opacity(shown ? 1 : 0)
     }
 
     @ViewBuilder
@@ -524,7 +497,7 @@ struct GaugeClusterView: View {
         let isDragHome = homeSlot == index && draggingID != nil
         // Push offset: slide this cell's widget toward its visual seat (gap layout).
         let pushX = pushOffsetX(baseIndex: index)
-        let isElevated = baseID != nil && baseID == isElevatedAccount
+        let isElevated = baseID != nil && baseID == elevatedChrome?.accountID
 
         let cell = ZStack {
             SlotSkeleton(
@@ -553,10 +526,7 @@ struct GaugeClusterView: View {
                 let isDragged = draggingID == oid
                 AccountWidget(
                     model: model,
-                    isDragging: false,
-                    isDropTarget: isGap && !isDragged,
-                    // Cluster owns hang-below tips (ScrollView would clip them).
-                    embedHangTips: false
+                    isDropTarget: isGap && !isDragged
                 )
                 .opacity(isDragged ? 0.001 : 1)
                 .offset(x: isDragged ? 0 : pushX)
@@ -588,10 +558,6 @@ struct GaugeClusterView: View {
         return Double(index)
     }
 
-    private var isElevatedAccount: AccountID? {
-        elevatedChrome?.isActive == true ? elevatedChrome?.accountID : nil
-    }
-
     /// Horizontal shift so the widget lands in its gap-packed visual slot.
     private func pushOffsetX(baseIndex: Int) -> CGFloat {
         guard draggingID != nil,
@@ -600,25 +566,19 @@ struct GaugeClusterView: View {
         let id = baseOrder[baseIndex]
         if id == draggingID { return 0 }
         guard let visual = visualSlotByID[id] else { return 0 }
-        let stride = Self.cell + Self.gap
-        return CGFloat(visual - baseIndex) * stride
+        return CGFloat(visual - baseIndex) * Self.stride
     }
 
     private var trashTarget: some View {
-        ZStack {
+        let size = magnetizedToTrash ? 54 : Self.trashSize
+        return ZStack {
             Circle()
                 .fill(IslandColor.critical.opacity(magnetizedToTrash ? 0.62 : 0.28))
-                .frame(
-                    width: magnetizedToTrash ? 54 : Self.trashSize,
-                    height: magnetizedToTrash ? 54 : Self.trashSize
-                )
+                .frame(width: size, height: size)
             // Soft ring so the magnet reads even over dark bleed.
             Circle()
                 .strokeBorder(Color.white.opacity(magnetizedToTrash ? 0.35 : 0.14), lineWidth: 1.2)
-                .frame(
-                    width: magnetizedToTrash ? 54 : Self.trashSize,
-                    height: magnetizedToTrash ? 54 : Self.trashSize
-                )
+                .frame(width: size, height: size)
             Image(systemName: magnetizedToTrash ? "trash.fill" : "trash")
                 .font(.system(size: magnetizedToTrash ? 20 : 16, weight: .semibold))
                 .foregroundStyle(.white.opacity(0.95))
@@ -667,10 +627,7 @@ struct GaugeClusterView: View {
     private func applyDrag(_ drag: DragGesture.Value) {
         // Translation-only: stable if layout height never changes mid-gesture.
         dragTranslation = drag.translation
-        let finger = CGPoint(
-            x: liftOrigin.x + drag.translation.width,
-            y: liftOrigin.y + drag.translation.height
-        )
+        let finger = finger(drag.translation)
         updateTrashMagnet(finger: finger)
         // No withAnimation here — slotRow already springs on `gapSlot`.
         // Animating every mouse-move + preference updates hung the main thread.
@@ -704,16 +661,14 @@ struct GaugeClusterView: View {
                 try? await Task.sleep(nanoseconds: Self.autoScrollStepNs)
                 guard !Task.isCancelled, draggingID != nil else { return }
                 // Row moved under a still pointer: refresh the drop preview.
-                let fingerX = liftOrigin.x + dragTranslation.width
-                if let slot = slotIndexAt(localX: fingerX), gapSlot != slot { gapSlot = slot }
+                if let slot = slotIndexAt(localX: finger(dragTranslation).x), gapSlot != slot { gapSlot = slot }
             }
         }
     }
 
     private func stepAutoScroll(_ edge: Int) {
-        let stride = Self.cell + Self.gap
-        let first = max(0, Int((-rowOriginX / stride).rounded()))
-        let visible = max(1, Int((viewportWidth + Self.gap) / stride))
+        let first = max(0, Int((-rowOriginX / Self.stride).rounded()))
+        let visible = max(1, Int((viewportWidth + Self.gap) / Self.stride))
         let target = edge < 0 ? first - 1 : first + visible
         guard baseOrder.indices.contains(target) else { return }
         withAnimation(.easeOut(duration: 0.22)) {
@@ -722,10 +677,7 @@ struct GaugeClusterView: View {
     }
 
     private func endDrag(id: AccountID, drag: DragGesture.Value) {
-        let finger = CGPoint(
-            x: liftOrigin.x + drag.translation.width,
-            y: liftOrigin.y + drag.translation.height
-        )
+        let finger = finger(drag.translation)
         let remove = magnetizedToTrash || distanceToTrash(finger) <= Self.trashMagnetEnter
         let dropSlot = remove ? nil : (gapSlot ?? slotIndexAt(localX: finger.x))
         var transaction = Transaction()
@@ -772,25 +724,18 @@ struct GaugeClusterView: View {
     }
 
     private func slotCenter(index: Int) -> CGPoint {
-        let stride = Self.cell + Self.gap
         // `rowOriginX` is the live leading edge of the slot row in drag space
         // (centered when ≤5, scroll-offset when >5).
-        let leading = rowOriginX
-        return CGPoint(
-            x: leading + CGFloat(index) * stride + Self.cell / 2,
-            y: Self.cellH / 2
-        )
+        CGPoint(x: rowOriginX + CGFloat(index) * Self.stride + Self.cell / 2, y: Self.cellH / 2)
     }
 
     private func slotIndexAt(localX x: CGFloat) -> Int? {
         let n = slotCount
         guard n > 0 else { return nil }
-        let stride = Self.cell + Self.gap
-        let leading = rowOriginX
-        let localX = x - leading
+        let localX = x - rowOriginX
         let rowW = contentRowWidth
         guard localX >= -Self.cell * 0.5, localX <= rowW + Self.cell * 0.5 else { return nil }
-        var index = Int(floor(localX / stride))
+        var index = Int(floor(localX / Self.stride))
         index = min(max(0, index), n - 1)
         let maxFilled = max(baseOrder.count - 1, 0)
         return min(index, maxFilled)
@@ -803,7 +748,7 @@ struct GaugeClusterView: View {
         let dest = min(max(0, to), next.count)
         next.insert(item, at: dest)
         // Never skip persist for real accounts even if DEMO env is set.
-        if DemoWidgets.isForced && !AccountStore.shared.accounts.contains(where: { $0.id == id }) {
+        if DemoWidgets.isForced && AccountStore.shared.account(id) == nil {
             baseOrder = next
             onOrderCommitted?(next)
             return
@@ -820,16 +765,15 @@ struct GaugeClusterView: View {
 
     private func confirmRemove(id: AccountID) {
         // Demo / unknown id: local only, still confirm-looking snap-back is fine.
-        if !AccountStore.shared.accounts.contains(where: { $0.id == id }) {
+        guard let account = AccountStore.shared.account(id) else {
             withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
                 baseOrder.removeAll { $0 == id }
             }
             return
         }
-        let label = AccountStore.shared.accounts.first(where: { $0.id == id })?.label ?? String(localized: "this account")
         // Do not sync here — `remove` presents a deferred confirm. Cancel leaves order
         // intact; confirm updates via AccountStore → widgets → baseOrder onChange.
-        AccountChromeActions.remove(accountID: id, label: label)
+        AccountChromeActions.remove(accountID: id, label: account.label)
     }
 }
 
@@ -880,7 +824,6 @@ private struct SlotRowFrameKey: PreferenceKey {
     static func reduce(value: inout CGRect, nextValue: () -> CGRect) { value = nextValue() }
 }
 
-
 extension Notification.Name {
     static let dashIslandDragActive = Notification.Name("dashIslandDragActive")
 }
@@ -889,14 +832,13 @@ extension Notification.Name {
 
 @MainActor
 enum DemoWidgets {
-    /// Env-only flag. Prefer real accounts whenever any exist (see IslandRootView).
+    /// Env-only flag.
     static var isForced: Bool {
         ProcessInfo.processInfo.environment["DASHISLAND_DEMO"] == "1"
     }
 
-    static func isEnabled(accountsEmpty: Bool) -> Bool {
-        isForced && accountsEmpty
-    }
+    /// Real accounts always win: demo data must never mask them.
+    static var isEnabled: Bool { isForced && AccountStore.shared.accounts.isEmpty }
 
     static var count: Int {
         if let raw = ProcessInfo.processInfo.environment["DASHISLAND_DEMO_COUNT"],
@@ -909,135 +851,52 @@ enum DemoWidgets {
 
     static func make(count: Int? = nil) -> [WidgetViewModel] {
         let n = min(IslandModel.maxItems, max(1, count ?? Self.count))
-        let base = samples
-        if n <= base.count { return Array(base.prefix(n)) }
         // Extend demo pool for scroll testing (stable UUIDs).
-        var out = base
-        var i = base.count
-        while out.count < n {
-            i += 1
-            let id = UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", i))!
-            out.append(
-                WidgetViewModel(
-                    id: id,
-                    title: "demo \(i)",
-                    vendorID: "fake",
-                    tint: .neutral,
-                    primaryFraction: Double((i * 17) % 80) / 100,
-                    secondaryFraction: nil,
-                    usedPrimaryFraction: Double((i * 17) % 80) / 100,
-                    centerPercent: (i * 17) % 80,
-                    burnRatio: 0,
-                    hoverWindows: [
-                        HoverWindowLine(label: "5h", usage: "demo", resetAt: nil)
-                    ],
-                    errorCaption: nil,
-                    isAwaitingFirstSample: false,
-                    health: .ok,
-                    healthTooltip: "ok"
-                )
-            )
+        let extra = (samples.count..<max(samples.count, n)).map { i in
+            sample(i + 1, "demo \(i + 1)", "fake", Double(((i + 1) * 17) % 80) / 100, [("5h", "demo", nil)])
         }
-        return out
+        return Array((samples + extra).prefix(n))
     }
 
-    private static let samples: [WidgetViewModel] = [
+    /// `windows`: label, usage text, hours until the reset.
+    private static func sample(
+        _ number: Int, _ title: String, _ vendor: VendorID, _ used: Double,
+        secondary: Double? = nil, tertiary: Double? = nil, burn: Double = 0,
+        _ windows: [(label: String, usage: String, hours: Double?)],
+        error: String? = nil, health: AccountHealth = .ok, tooltip: String = "ok"
+    ) -> WidgetViewModel {
         WidgetViewModel(
-            id: UUID(uuidString: "00000000-0000-4000-8000-000000000001")!,
-            title: "claude · home",
-            vendorID: "claude",
-            tint: .claude,
-            primaryFraction: 0.18,
-            secondaryFraction: 0.12,
-            tertiaryFraction: 0.38,
-            usedPrimaryFraction: 0.18,
-            centerPercent: 18,
-            burnRatio: 0.0,
-            hoverWindows: [
-                HoverWindowLine(label: "5h", usage: "1.8k / 10k", resetAt: Date().addingTimeInterval(4 * 3600)),
-                HoverWindowLine(label: "wk", usage: "12k / 100k", resetAt: Date().addingTimeInterval(3 * 86_400)),
-                HoverWindowLine(label: "Fable", usage: "38%", resetAt: Date().addingTimeInterval(2 * 86_400))
-            ],
-            errorCaption: nil,
+            id: UUID(uuidString: String(format: "00000000-0000-4000-8000-%012d", number))!,
+            title: title,
+            vendorID: vendor,
+            tint: UsageOrchestrator.tint(for: vendor),
+            primaryFraction: used,
+            secondaryFraction: secondary,
+            tertiaryFraction: tertiary,
+            usedPrimaryFraction: used,
+            centerPercent: IslandGlance.percent(used),
+            burnRatio: burn,
+            hoverWindows: windows.map { window in
+                HoverWindowLine(label: window.label, usage: window.usage,
+                                resetAt: window.hours.map { Date().addingTimeInterval($0 * 3600) })
+            },
+            errorCaption: error,
             isAwaitingFirstSample: false,
-            health: .ok,
-            healthTooltip: "ok"
-        ),
-        WidgetViewModel(
-            id: UUID(uuidString: "00000000-0000-4000-8000-000000000002")!,
-            title: "codex · team",
-            vendorID: "codex",
-            tint: .codex,
-            primaryFraction: 0.41,
-            secondaryFraction: nil,
-            tertiaryFraction: 0.22,
-            usedPrimaryFraction: 0.41,
-            centerPercent: 41,
-            burnRatio: 1.0,
-            hoverWindows: [
-                HoverWindowLine(label: "wk", usage: "41%", resetAt: Date().addingTimeInterval(5 * 86_400 + 12 * 3600)),
-                HoverWindowLine(label: "Spark", usage: "22%", resetAt: Date().addingTimeInterval(6 * 86_400))
-            ],
-            errorCaption: nil,
-            isAwaitingFirstSample: false,
-            health: .ok,
-            healthTooltip: "ok"
-        ),
-        WidgetViewModel(
-            id: UUID(uuidString: "00000000-0000-4000-8000-000000000003")!,
-            title: "claude · work",
-            vendorID: "claude",
-            tint: .claude,
-            primaryFraction: 0.72,
-            secondaryFraction: 0.41,
-            usedPrimaryFraction: 0.72,
-            centerPercent: 72,
-            burnRatio: 1.8,
-            hoverWindows: [
-                HoverWindowLine(label: "5h", usage: "72%", resetAt: Date().addingTimeInterval(2 * 3600 + 15 * 60)),
-                HoverWindowLine(label: "wk", usage: "41%", resetAt: Date().addingTimeInterval(4 * 86_400))
-            ],
-            errorCaption: nil,
-            isAwaitingFirstSample: false,
-            health: .warn,
-            healthTooltip: "token expires soon"
-        ),
-        WidgetViewModel(
-            id: UUID(uuidString: "00000000-0000-4000-8000-000000000004")!,
-            title: "grok · play",
-            vendorID: "grok",
-            tint: .grok,
-            primaryFraction: 0.33,
-            secondaryFraction: 0.28,
-            usedPrimaryFraction: 0.33,
-            centerPercent: 33,
-            burnRatio: 0.4,
-            hoverWindows: [
-                HoverWindowLine(label: "wk", usage: "33%", resetAt: Date().addingTimeInterval(2 * 86_400 + 5 * 3600)),
-                HoverWindowLine(label: "mo", usage: "28k / 150k", resetAt: Date().addingTimeInterval(12 * 86_400))
-            ],
-            errorCaption: nil,
-            isAwaitingFirstSample: false,
-            health: .ok,
-            healthTooltip: "ok"
-        ),
-        WidgetViewModel(
-            id: UUID(uuidString: "00000000-0000-4000-8000-000000000005")!,
-            title: "codex · side",
-            vendorID: "codex",
-            tint: .codex,
-            primaryFraction: 0.09,
-            secondaryFraction: nil,
-            usedPrimaryFraction: 0.09,
-            centerPercent: 9,
-            burnRatio: 0.0,
-            hoverWindows: [
-                HoverWindowLine(label: "wk", usage: "9%", resetAt: Date().addingTimeInterval(6 * 86_400))
-            ],
-            errorCaption: "needs sign-in",
-            isAwaitingFirstSample: false,
-            health: .error,
-            healthTooltip: "needs sign-in"
-        ),
+            health: health,
+            healthTooltip: tooltip
+        )
+    }
+
+    private static let samples = [
+        sample(1, "claude · home", "claude", 0.18, secondary: 0.12, tertiary: 0.38,
+               [("5h", "1.8k / 10k", 4), ("wk", "12k / 100k", 72), ("Fable", "38%", 48)]),
+        sample(2, "codex · team", "codex", 0.41, tertiary: 0.22, burn: 1,
+               [("wk", "41%", 132), ("Spark", "22%", 144)]),
+        sample(3, "claude · work", "claude", 0.72, secondary: 0.41, burn: 1.8,
+               [("5h", "72%", 2.25), ("wk", "41%", 96)], health: .warn, tooltip: "token expires soon"),
+        sample(4, "grok · play", "grok", 0.33, secondary: 0.28, burn: 0.4,
+               [("wk", "33%", 53), ("mo", "28k / 150k", 288)]),
+        sample(5, "codex · side", "codex", 0.09, [("wk", "9%", 144)],
+               error: "needs sign-in", health: .error, tooltip: "needs sign-in"),
     ]
 }
