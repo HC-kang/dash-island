@@ -852,8 +852,10 @@ enum DemoWidgets {
     static func make(count: Int? = nil) -> [WidgetViewModel] {
         let n = min(IslandModel.maxItems, max(1, count ?? Self.count))
         // Extend demo pool for scroll testing (stable UUIDs).
-        let extra = (samples.count..<max(samples.count, n)).map { i in
-            sample(i + 1, "demo \(i + 1)", "fake", Double(((i + 1) * 17) % 80) / 100, [("5h", "demo", nil)])
+        let extra = (samples.count..<max(samples.count, n)).map { index -> WidgetViewModel in
+            let number = index + 1
+            let used = Double(number * 17 % 80) / 100
+            return sample(number, "demo \(number)", "fake", used, [("5h", "demo", nil)])
         }
         return Array((samples + extra).prefix(n))
     }
@@ -887,7 +889,7 @@ enum DemoWidgets {
         )
     }
 
-    private static let samples = [
+    private static let samples: [WidgetViewModel] = [
         sample(1, "claude · home", "claude", 0.18, secondary: 0.12, tertiary: 0.38,
                [("5h", "1.8k / 10k", 4), ("wk", "12k / 100k", 72), ("Fable", "38%", 48)]),
         sample(2, "codex · team", "codex", 0.41, tertiary: 0.22, burn: 1,

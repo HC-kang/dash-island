@@ -258,6 +258,8 @@ Fixes:
 
 - GitHub Actions의 macos-15 기본 환경에서 DashboardActivity.exampleEvents의 map 식을 타입 검사하지 못했다. 로컬 Swift 6.4.4에서는 통과했다. 각 항목의 토큰과 금액을 분리해 계산한다. 네 기간의 532개 입력에서 수정 전후 예시 이벤트 16,685개가 일치했다.
 - macos-26의 Swift 6.3.3도 DashboardActivity.read의 중첩 클로저에서 event의 타입을 추론하지 못했다. 계정별 이벤트를 읽는 부분은 매개변수의 타입을 명시한 지역 함수로 분리했다. 로컬과 GitHub의 macOS 버전이 같아도 Swift 버전은 다를 수 있다.
+- 2026-12-27에도 같은 문제로 PR 검사의 빌드가 실패했다. 중복을 합치면서 산술, 문자열 보간, 튜플 배열을 한 호출에 모은 식이었다. 로컬의 느린 식 측정(100ms)에는 걸리지 않았다. Swift 버전마다 추론 방식이 달라서 로컬 시간으로는 알 수 없다.
+- 푸시하기 전에 CI와 같은 Swift로 확인하는 방법: swift.org의 해당 버전 패키지를 `pkgutil --check-signature`로 확인하고 `pkgutil --expand-full`로 임시 폴더에 푼다. 그 안의 `swiftc`에 `-typecheck -enable-batch-mode -continue-building-after-errors -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`를 준다. 앱 전체가 1분 남짓 걸리고 모든 파일의 오류가 한 번에 나온다. CI는 첫 오류에서 멈춘다.
 
 ## 2026-12-18. 수집기 첫 실행
 
