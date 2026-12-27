@@ -3,8 +3,8 @@
 # Usage: scripts/verify-release.sh <asset-directory> <expected-CDHash> [developer-id|adhoc]
 # Published releases must pass developer-id, the default. PR checks package ad-hoc builds.
 set -euo pipefail
-# macOS ships bash 3.2, where a failed [[ ]] does not trip set -e. Always add || fail.
-fail() { echo "error: $*" >&2; exit 1; }
+# shellcheck source=scripts/bundle-checks.sh
+. "$(dirname "$0")/bundle-checks.sh"
 assets="$(cd "$1" && pwd)"
 hash="$2"
 signing="${3:-developer-id}"
@@ -77,20 +77,16 @@ for app in "$stage/zip/DashIsland.app" "$mount/DashIsland.app" "$installed"; do
     xcrun stapler validate -q "$app"
     spctl --assess --type execute "$app"
   fi
-  plist="$app/Contents/Info.plist"
-  [[ "$(plutil -extract CFBundleIdentifier raw "$plist")" == dev.dashisland.DashIsland ]] || fail "unexpected CFBundleIdentifier in $app"
-  [[ "$(plutil -extract CFBundleExecutable raw "$plist")" == DashIsland ]] || fail "unexpected CFBundleExecutable in $app"
-  [[ "$(plutil -extract CFBundleShortVersionString raw "$plist")" == "$version" ]] || fail "unexpected CFBundleShortVersionString in $app"
-  [[ "$(plutil -extract CFBundleVersion raw "$plist")" == "$version" ]] || fail "unexpected CFBundleVersion in $app"
-  [[ "$(plutil -extract DashIslandCommit raw "$plist")" == "$commit" ]] || fail "unexpected DashIslandCommit in $app"
-  [[ "$(plutil -extract LSMinimumSystemVersion raw "$plist")" == 13.0 ]] || fail "unexpected LSMinimumSystemVersion in $app"
+  expect_plist "$app" CFBundleIdentifier dev.dashisland.DashIsland
+  expect_plist "$app" CFBundleExecutable DashIsland
+  expect_plist "$app" CFBundleShortVersionString "$version"
+  expect_plist "$app" CFBundleVersion "$version"
+  expect_plist "$app" DashIslandCommit "$commit"
+  expect_plist "$app" LSMinimumSystemVersion 13.0
   for binary in MacOS/DashIsland Helpers/dash-island-collector; do
     file="$app/Contents/$binary"
-    [[ -x "$file" && "$(lipo -archs "$file")" == arm64 ]] || fail "not an arm64 executable: $file"
-    if LC_ALL=C grep -aFq "$HOME/" "$file"; then
-      echo "Build machine home directory embedded in $binary" >&2
-      exit 1
-    fi
+    expect_arm64 "$file"
+    if LC_ALL=C grep -aFq "$HOME/" "$file"; then fail "Build machine home directory embedded in $binary"; fi
   done
   check_signature "$app/Contents/Helpers/dash-island-collector" dev.dashisland.usage-collector
   for file in AppIcon.icns LICENSE THIRD_PARTY_NOTICES.md Collector-Licenses.txt usage-prices.json \

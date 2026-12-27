@@ -23,12 +23,26 @@ PORT = 43190
 LABEL = 'dev.dashisland.usage-collector'
 
 
+def tracking(home):
+    return home / 'Library/Application Support/DashIsland/tracking'
+
+
+def launch_agent(home):
+    return home / 'Library/LaunchAgents' / (LABEL + '.plist')
+
+
+def around_block(text):
+    """The text before and after our config block; None when the file has none."""
+    if BEGIN not in text:
+        return None
+    before, rest = text.split(BEGIN, 1)
+    if END not in rest:
+        raise ValueError('incomplete Dash Island config block')
+    return before, rest.split(END, 1)[1]
+
+
 def codex_config(text, token):
-    if BEGIN in text:
-        before, rest = text.split(BEGIN, 1)
-        if END not in rest:
-            raise ValueError('incomplete Dash Island config block')
-        text = before + rest.split(END, 1)[1]
+    text = ''.join(around_block(text) or [text])
     parsed = tomllib.loads(text)
     if 'otel' in parsed:
         raise ValueError('an existing Codex telemetry destination is configured')
@@ -55,6 +69,10 @@ def claude_env(token):
     }
 
 
+def pretty(obj):
+    return json.dumps(obj, ensure_ascii=False, indent=2) + '\n'
+
+
 def claude_config(text, token):
     obj = json.loads(text or '{}')
     env = obj.setdefault('env', {})
@@ -63,16 +81,14 @@ def claude_config(text, token):
     if endpoint and endpoint != desired['OTEL_EXPORTER_OTLP_LOGS_ENDPOINT']:
         raise ValueError('an existing Claude telemetry destination is configured')
     env.update(desired)
-    return json.dumps(obj, ensure_ascii=False, indent=2) + '\n'
+    return pretty(obj)
 
 
 def codex_disconnect(text, token, original, created):
-    if BEGIN not in text:
+    around = around_block(text)
+    if around is None:
         return text
-    before, rest = text.split(BEGIN, 1)
-    if END not in rest:
-        raise ValueError('incomplete Dash Island config block')
-    kept = [part for part in (before.rstrip(), rest.split(END, 1)[1].strip()) if part]
+    kept = [part for part in (around[0].rstrip(), around[1].strip()) if part]
     if not kept and created:
         return None
     result = '\n\n'.join(kept) + '\n' if kept else ''
@@ -104,7 +120,7 @@ def claude_disconnect(text, token, original, created):
         del obj['env']
     if not obj and created:
         return None
-    return json.dumps(obj, ensure_ascii=False, indent=2) + '\n'
+    return pretty(obj)
 
 
 def configurations(home, environ):
@@ -201,13 +217,24 @@ def apply(edits, directory):
     return backup
 
 
+def bundled_collector():
+    return Path(__file__).with_name('usage-collector.py').read_bytes()
+
+
+def domain():
+    return 'gui/%d' % os.getuid()
+
+
+def stop_collector(run):
+    run(['launchctl', 'bootout', domain() + '/' + LABEL], capture_output=True)
+
+
 def start_collector(run, plist):
-    domain = 'gui/' + str(os.getuid())
-    run(['launchctl', 'bootout', domain + '/' + LABEL], capture_output=True)
+    stop_collector(run)
     for attempt in range(3):
         if attempt:
             time.sleep(1)  # bootout can return before launchd releases the label.
-        result = run(['launchctl', 'bootstrap', domain, str(plist)], capture_output=True)
+        result = run(['launchctl', 'bootstrap', domain(), str(plist)], capture_output=True)
         if result.returncode == 0:
             return
     detail = result.stderr.decode(errors='replace').strip() or 'exit %d' % result.returncode
@@ -215,7 +242,7 @@ def start_collector(run, plist):
 
 
 def install(home, environ, run):
-    directory = home / 'Library/Application Support/DashIsland/tracking'
+    directory = tracking(home)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     token_path = directory / 'collector-token'
     token = token_path.read_text().strip() if token_path.exists() else secrets.token_hex(32)
@@ -228,7 +255,7 @@ def install(home, environ, run):
             edits.append((path, original, updated))
     atomic_write(token_path, token.encode())
     script = directory / 'usage-collector.py'
-    collector = Path(__file__).with_name('usage-collector.py').read_bytes()
+    collector = bundled_collector()
     installed = script.read_bytes() if script.exists() else b''
     ours, theirs = collector_version(collector.decode()), collector_version(installed.decode(errors='replace'))
     if theirs > ours:
@@ -239,7 +266,7 @@ def install(home, environ, run):
     source = Path(__file__).with_name('account-cli.py').read_text().split('\n', 1)[1]
     atomic_write(launcher, ('#!' + sys.executable + '\n' + source).encode())
     os.chmod(launcher, 0o700)
-    plist = home / 'Library/LaunchAgents' / (LABEL + '.plist')
+    plist = launch_agent(home)
     atomic_write(plist, plistlib.dumps({
         'Label': LABEL,
         'ProgramArguments': [sys.executable, str(script), '--directory', str(directory), '--port', str(PORT)],
@@ -260,13 +287,13 @@ def install(home, environ, run):
 def update(home, run):
     """Replace an older installed collector and restart it. Never touches CLI configs
     and never connects on its own: the app runs this automatically."""
-    directory = home / 'Library/Application Support/DashIsland/tracking'
+    directory = tracking(home)
     script = directory / 'usage-collector.py'
-    plist = home / 'Library/LaunchAgents' / (LABEL + '.plist')
+    plist = launch_agent(home)
     if not script.exists() or not plist.exists():
         print('Not connected; nothing to update.')
         return 'not-connected'
-    collector = Path(__file__).with_name('usage-collector.py').read_bytes()
+    collector = bundled_collector()
     ours = collector_version(collector.decode())
     theirs = collector_version(script.read_text(errors='replace'))
     if theirs >= ours:
@@ -279,7 +306,7 @@ def update(home, run):
 
 
 def disconnect(home, environ, run):
-    directory = home / 'Library/Application Support/DashIsland/tracking'
+    directory = tracking(home)
     token_path = directory / 'collector-token'
     token = token_path.read_text().strip() if token_path.exists() else ''
     # The earliest manifest that lists a file holds its state before Dash Island changed it.
@@ -301,8 +328,8 @@ def disconnect(home, environ, run):
         if updated is None or updated.encode() != current:
             edits.append((path, current, None if updated is None else updated.encode()))
     apply(edits, directory)
-    run(['launchctl', 'bootout', 'gui/' + str(os.getuid()) + '/' + LABEL], capture_output=True)
-    (home / 'Library/LaunchAgents' / (LABEL + '.plist')).unlink(missing_ok=True)
+    stop_collector(run)
+    launch_agent(home).unlink(missing_ok=True)
     token_path.unlink(missing_ok=True)
     print('Disconnected %d configurations and stopped the collector.' % len(edits))
     print('Kept captured usage and config backups in %s' % directory)

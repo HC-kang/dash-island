@@ -26,46 +26,53 @@ sign() {
   fi
 }
 
+MODE="${1:-}"
 BUILD_DIR="./build"
 DEPLOYMENT_TARGET="13.0"
 SWIFT_FLAGS="-O"
-EXTRA=()
-if [[ "${1:-}" == "--release" ]]; then
-  # Keep a locally running build/DashIsland.app intact while packaging.
-  BUILD_DIR="./build-release"
-  if [[ "${DASHISLAND_PYTHON_ONLY:-0}" == 1 ]]; then
-    echo "Release builds require the native collector." >&2
-    exit 1
-  fi
-elif [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
-  BUILD_DIR="./experiments/resident/out/${1#--}"
-  if ps -x -o comm= | grep -F "$PWD/${BUILD_DIR#./}/DashIsland.app/Contents/" >/dev/null; then
-    echo "Stop the staged build before rebuilding it." >&2
-    exit 1
-  fi
-  SWIFT_FLAGS="-j 6 -O -D ISLAND_RESIDENT -D ISLAND_SPLIT"
-  if [[ "$1" == "--compact" ]]; then SWIFT_FLAGS="$SWIFT_FLAGS -D ISLAND_COMPACT"; fi
-elif [[ "${1:-}" == "--resident" ]]; then
-  # Same executable identity, settings, pollers and database. Stage away from
-  # the running bundle. Only the drawing backend is experimental.
-  BUILD_DIR="./experiments/resident/out/live"
-  if ps -x -o comm= | grep -Fx "$PWD/experiments/resident/out/live/DashIsland.app/Contents/MacOS/DashIsland" >/dev/null; then
-    echo "Stop the staged build before rebuilding it." >&2
-    exit 1
-  fi
-  SWIFT_FLAGS="-j 6 -O -D ISLAND_RESIDENT"
-elif [[ "${1:-}" == "--preview" ]]; then
-  APP_NAME="DashIslandPreview"
-  DISPLAY_NAME="Dash Island Preview"
-  BUNDLE_ID="dev.dashisland.Preview"
-  BUILD_DIR="./build-preview"
-  SWIFT_FLAGS="-O -D ISLAND_PREVIEW"
-elif [[ "${1:-}" == "--dashboard" ]]; then
-  APP_NAME="DashIslandDashboard"
-  DISPLAY_NAME="Dash Island Dashboard"
-  BUNDLE_ID="dev.dashisland.Dashboard"
-  BUILD_DIR="./build-dashboard"
-  SWIFT_FLAGS="-O -D ISLAND_PREVIEW -D ISLAND_DASHBOARD"
+RELEASE=false
+SPLIT=false  # The island draws in a helper process, IslandView.app, linked with resident/session.rs.
+case "$MODE" in
+  --release)
+    # Keep a locally running build/DashIsland.app intact while packaging.
+    RELEASE=true
+    BUILD_DIR="./build-release"
+    if [[ "${DASHISLAND_PYTHON_ONLY:-0}" == 1 ]]; then
+      echo "Release builds require the native collector." >&2
+      exit 1
+    fi
+    ;;
+  --on-demand | --compact)
+    SPLIT=true
+    BUILD_DIR="./experiments/resident/out/${MODE#--}"
+    SWIFT_FLAGS="-j 6 -O -D ISLAND_RESIDENT -D ISLAND_SPLIT"
+    if [[ "$MODE" == --compact ]]; then SWIFT_FLAGS="$SWIFT_FLAGS -D ISLAND_COMPACT"; fi
+    ;;
+  --resident)
+    # Same executable identity, settings, pollers and database. Stage away from
+    # the running bundle. Only the drawing backend is experimental.
+    BUILD_DIR="./experiments/resident/out/live"
+    SWIFT_FLAGS="-j 6 -O -D ISLAND_RESIDENT"
+    ;;
+  --preview)
+    APP_NAME="DashIslandPreview"
+    DISPLAY_NAME="Dash Island Preview"
+    BUNDLE_ID="dev.dashisland.Preview"
+    BUILD_DIR="./build-preview"
+    SWIFT_FLAGS="-O -D ISLAND_PREVIEW"
+    ;;
+  --dashboard)
+    APP_NAME="DashIslandDashboard"
+    DISPLAY_NAME="Dash Island Dashboard"
+    BUNDLE_ID="dev.dashisland.Dashboard"
+    BUILD_DIR="./build-dashboard"
+    SWIFT_FLAGS="-O -D ISLAND_PREVIEW -D ISLAND_DASHBOARD"
+    ;;
+esac
+if [[ "$BUILD_DIR" == ./experiments/* ]] &&
+  ps -x -o comm= | grep -F "$PWD/${BUILD_DIR#./}/DashIsland.app/Contents/" >/dev/null; then
+  echo "Stop the staged build before rebuilding it." >&2
+  exit 1
 fi
 APP_DIR="$BUILD_DIR/$APP_NAME.app"
 CONTENTS="$APP_DIR/Contents"
@@ -94,12 +101,12 @@ if [[ "$APP_NAME" == DashIsland ]]; then
   cp scripts/usage-collector.py scripts/connect-usage.py scripts/account-cli.py scripts/collector-runtime.py "$RES_DIR/"
   if [[ "${DASHISLAND_PYTHON_ONLY:-0}" != 1 ]]; then
     mkdir -p "$CONTENTS/Helpers"
-    if [[ "${1:-}" == "--release" ]]; then
+    if $RELEASE; then
       # Cargo embeds absolute crate paths in panic messages, even after stripping.
       export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=~"$'\x1f'"--remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo"$'\x1f'"--remap-path-prefix=$PWD=."
     fi
     MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" cargo build --locked --release --manifest-path collector/Cargo.toml --target-dir collector/target
-    if [[ "${1:-}" == "--release" ]]; then
+    if $RELEASE; then
       cargo metadata --locked --offline --format-version 1 --filter-platform aarch64-apple-darwin \
         --manifest-path collector/Cargo.toml | python3 scripts/collector-notices.py > "$RES_DIR/Collector-Licenses.txt"
     fi
@@ -110,8 +117,9 @@ fi
 
 SWIFT_SOURCES=$(find Sources -name '*.swift' | sort)
 
-if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
-  MACOSX_DEPLOYMENT_TARGET=13.0 "${SESSION_RUSTC:-${RUSTC:-rustc}}" --edition 2021 --crate-type staticlib -O -C panic=abort \
+EXTRA=()
+if $SPLIT; then
+  MACOSX_DEPLOYMENT_TARGET="$DEPLOYMENT_TARGET" "${SESSION_RUSTC:-${RUSTC:-rustc}}" --edition 2021 --crate-type staticlib -O -C panic=abort \
     resident/session.rs -o "$BUILD_DIR/libsession.a"
   EXTRA=(-import-objc-header resident/session.h "$BUILD_DIR/libsession.a")
 fi
@@ -154,7 +162,7 @@ cat > "$CONTENTS/Info.plist" <<EOF
 </plist>
 EOF
 
-if [[ "${1:-}" == "--on-demand" || "${1:-}" == "--compact" ]]; then
+if $SPLIT; then
   VIEW="$CONTENTS/Helpers/IslandView.app"
   mkdir -p "$VIEW/Contents/"{MacOS,Resources}
   cp "$MACOS_DIR/$APP_NAME" "$VIEW/Contents/MacOS/IslandView"

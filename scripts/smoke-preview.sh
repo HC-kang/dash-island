@@ -2,6 +2,8 @@
 # Starts only our local preview binary, with a fresh home and no provider settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=scripts/bundle-checks.sh
+. scripts/bundle-checks.sh
 app=build-preview/DashIslandPreview.app
 home="$(mktemp -d)"
 pid=
@@ -21,8 +23,9 @@ kill -0 "$pid"
 support="$home/Library/Application Support"
 preview="$support/DashIslandPreview"
 grep -q '\[app\] launch' "$preview/logs/dashisland.log"
-[[ ! -e "$support/DashIsland" && ! -e "$preview/tracking" && ! -e "$home/.codex" ]]
-[[ "$(stat -f %Lp "$preview/status.json")" == 600 ]]
+[[ ! -e "$support/DashIsland" && ! -e "$preview/tracking" && ! -e "$home/.codex" ]] ||
+  fail "the preview wrote outside its own folder"
+[[ "$(stat -f %Lp "$preview/status.json")" == 600 ]] || fail "status.json is not owner-only"
 python3 - "$preview/status.json" <<'PY'
 import json
 import sys
@@ -50,5 +53,5 @@ for ((attempt=0; attempt<20; attempt++)); do
 done
 kill -0 "$pid"
 grep -q 'overview rows=4 services=4' "$preview/logs/dashisland.log"
-[[ "$before" == "$(shasum -a 256 "$report")" ]]
+[[ "$before" == "$(shasum -a 256 "$report")" ]] || fail "the preview changed the source status file"
 echo "Overview loaded all four services without changing the source file."

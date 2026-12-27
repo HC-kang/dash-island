@@ -2,8 +2,6 @@
 import contextlib
 import hashlib
 import uuid
-import http.client
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -17,23 +15,20 @@ import sys
 import tempfile
 import time
 
+from collector_fixtures import free_port, load, log_record, payload, post
+
 HERE = Path(__file__).resolve().parent
-spec = importlib.util.spec_from_file_location("runtime", HERE / "collector-runtime.py")
-runtime = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(runtime)
+runtime = load('collector-runtime')
 native = HERE.parent / 'collector/target/release' / runtime.NATIVE
 assert native.is_file(), 'build the Rust collector first'
 
 
 def test_session_links(root):
-    collector = runpy.run_path(str(HERE / runtime.SCRIPT))
+    collector = load('usage-collector')
     one, two = str(uuid.uuid4()), str(uuid.uuid4())
 
     def digest(session):
         return hashlib.sha256(('claude-session-v1:' + session).encode()).digest()
-
-    def attributes(fields):
-        return [{'key': k, 'value': {'stringValue': v}} for k, v in fields.items()]
 
     def call(key, session=None, account='a', **extra):
         fields = {'event.name': 'api_request', 'user.account_uuid': account, 'model': 'm',
@@ -42,22 +37,18 @@ def test_session_links(root):
             fields['request_id'] = key
         if session:
             fields['session.id'] = session
-        return {'attributes': attributes(fields), 'timeUnixNano': '1800000000000000000'}
-
-    def batch(*records, common=None):
-        resource = {'attributes': attributes({'session.id': common} if common else {})}
-        return {'resourceLogs': [{'resource': resource, 'scopeLogs': [{'logRecords': list(records)}]}]}
+        return log_record(fields, '1800000000000000000')
 
     frames = [
-        batch(call('retry'), call('conflict', one), call('bad', 'not-a-uuid'), call('old')),
-        batch(call('retry', one.upper()), call('retry', two, 'b'), call('conflict', two)),
-        batch(call('retry', one), call('conflict', one), call('resource'), call('override', two),
-              call(None, **{'client_request_id': 'client'}), common=one),
-        batch(call(None, one, **{'event.sequence': '007'}),
-              call(None, one.upper(), **{'event.sequence': '7'}),
-              call(None, one, **{'event.sequence': '-1'}),
-              call(None, 'not-a-session', **{'event.sequence': '7'})),
-        batch(call(None, one.upper(), **{'event.sequence': '7'})),
+        payload(call('retry'), call('conflict', one), call('bad', 'not-a-uuid'), call('old')),
+        payload(call('retry', one.upper()), call('retry', two, 'b'), call('conflict', two)),
+        payload(call('retry', one), call('conflict', one), call('resource'), call('override', two),
+                call(None, **{'client_request_id': 'client'}), **{'session.id': one}),
+        payload(call(None, one, **{'event.sequence': '007'}),
+                call(None, one.upper(), **{'event.sequence': '7'}),
+                call(None, one, **{'event.sequence': '-1'}),
+                call(None, 'not-a-session', **{'event.sequence': '7'})),
+        payload(call(None, one.upper(), **{'event.sequence': '7'})),
     ]
     price = root / 'empty.json'
     price.write_text('{}')
@@ -67,18 +58,18 @@ def test_session_links(root):
     assert result.stdout.splitlines() == ['ready', '4', '1', '3', '1', '0']
     with contextlib.closing(sqlite3.connect(':memory:')) as db, contextlib.closing(sqlite3.connect(path)) as rust:
         # Upgrade a populated v3 database in place.
-        db.executescript(collector['SCHEMA'].split('CREATE TABLE IF NOT EXISTS claude_sessions')[0])
+        db.executescript(collector.SCHEMA.split('CREATE TABLE IF NOT EXISTS claude_sessions')[0])
         db.execute("INSERT INTO usage_events VALUES('claude','legacy','pre-v4',100,'m',1,2,0,0,NULL)")
-        db.executescript(collector['SCHEMA'])
-        assert [collector['ingest'](db, f) for f in frames] == [4, 1, 3, 1, 0]
+        db.executescript(collector.SCHEMA)
+        assert [collector.ingest(db, f) for f in frames] == [4, 1, 3, 1, 0]
         assert db.execute("SELECT COUNT(*) FROM usage_events WHERE identity='legacy'").fetchone() == (1,)
         query = "SELECT * FROM usage_events WHERE identity!='legacy' ORDER BY identity,event_id"
         assert db.execute(query).fetchall() == rust.execute(query).fetchall()
         for conn in (db, rust):
             items = dict(((identity, key), value) for identity, key, value in conn.execute(
                 'SELECT identity,event_id,digest FROM claude_sessions'))
-            a = collector['identity']('claude', 'a')
-            b = collector['identity']('claude', 'b')
+            a = collector.identity('claude', 'a')
+            b = collector.identity('claude', 'b')
             fallback = 'session-v4:' + digest(one).hex() + ':7'
             assert items == {(a, fallback): digest(one), (a, 'retry'): digest(one), (b, 'retry'): digest(two),
                              (a, 'conflict'): b'', (a, 'client'): digest(one),
@@ -123,10 +114,10 @@ def test(home):
     token.write_text('fake-authorization')
     db = directory / 'account-usage.sqlite'
     legacy = str(uuid.uuid4())
-    owner = runpy.run_path(str(HERE / runtime.SCRIPT))['identity']('claude', 'example')
-    schema = runpy.run_path(str(HERE / runtime.SCRIPT))['SCHEMA']
+    collector = load('usage-collector')
+    owner = collector.identity('claude', 'example')
     with contextlib.closing(sqlite3.connect(db)) as seeded:
-        seeded.executescript(schema.split('CREATE TABLE IF NOT EXISTS claude_sessions')[0])
+        seeded.executescript(collector.SCHEMA.split('CREATE TABLE IF NOT EXISTS claude_sessions')[0])
         seeded.execute("INSERT INTO usage_events VALUES ('claude',?,?,?,'example',26,17,0,0,NULL)",
                        (owner, legacy.upper() + ':004', time.time()))
         seeded.commit()
@@ -135,9 +126,7 @@ def test(home):
     args = [sys.executable, str(script), '--directory', str(directory), '--port', '43190']
     config = plistlib.dumps({'Label': runtime.LABEL, 'ProgramArguments': args, 'KeepAlive': True})
     agent.write_bytes(config)
-    with socket.socket() as probe:
-        probe.bind(('127.0.0.1', 0))
-        port = probe.getsockname()[1]
+    port = free_port()
 
     child = None
     def stop():
@@ -173,13 +162,8 @@ def test(home):
         if index is None:
             del fields['request_id']
             fields.update({'session.id': legacy, 'event.sequence': '4'})
-        record = {'attributes': [{'key': k, 'value': {'stringValue': v}} for k, v in fields.items()],
-                  'timeUnixNano': str(time.time_ns())}
-        body = json.dumps({'resourceLogs': [{'scopeLogs': [{'logRecords': [record]}]}]})
-        with contextlib.closing(http.client.HTTPConnection('127.0.0.1', port, timeout=9)) as client:
-            client.request("POST", "/v1/logs", body, {'Authorization': 'Bearer fake-authorization'})
-            reply = client.getresponse()
-            assert reply.status == 200 and reply.read() == b'{}'
+        body = json.dumps(payload(log_record(fields, str(time.time_ns()))))
+        assert post(port, 'fake-authorization', body) == (200, b'{}')
 
     try:
         reboot()

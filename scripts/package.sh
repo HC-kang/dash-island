@@ -4,20 +4,16 @@
 # signature, then notarize and staple the app and the DMG. Without them (PR checks), stay ad hoc.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-
-# macOS ships bash 3.2, where a failed [[ ]] does not trip set -e. Always add || fail.
-fail() { echo "error: $*" >&2; exit 1; }
+# shellcheck source=scripts/bundle-checks.sh
+. scripts/bundle-checks.sh
 
 version="$(cat VERSION)"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "VERSION must be X.Y.Z"
 name="DashIsland-$version"
 app="build-release/DashIsland.app"
-plist="$app/Contents/Info.plist"
 commit="$(git rev-parse --short HEAD)"
-[[ "$(plutil -extract DashIslandCommit raw "$plist")" == "$commit" ]] || {
-  echo "Rebuild from a clean checkout at $commit." >&2
-  exit 1
-}
+# "+dirty" or another commit: rebuild from a clean checkout.
+expect_plist "$app" DashIslandCommit "$commit"
 codesign --verify --deep --strict "$app"
 hash="$(codesign -dvvv "$app" 2>&1 | sed -n 's/^CDHash=//p')"
 [[ "$hash" =~ ^[0-9a-f]{40}$ ]] || fail "no CDHash in $app"
@@ -68,7 +64,7 @@ scripts/verify-release.sh "$stage" "$hash" "$signing"
 # Match the exact heading, independent of dots in the version and any release date.
 awk -v heading="[$version]" '$1 == "##" {emit = ($2 == heading); next} emit {print}' \
   CHANGELOG.md > "$stage/notes.md"
-grep -q '[^[:space:]]' "$stage/notes.md" || { echo "Missing changelog for $version" >&2; exit 1; }
+grep -q '[^[:space:]]' "$stage/notes.md" || fail "Missing changelog for $version"
 sed -e "s|@VERSION@|$version|g" -e "s|@CDHASH@|$hash|g" \
   -e "s|@REPO@|${GITHUB_REPOSITORY:-HC-kang/dash-island}|g" \
   .github/release-install.md >> "$stage/notes.md"

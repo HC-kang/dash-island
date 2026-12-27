@@ -96,6 +96,10 @@ struct Probe: View {
             }
             host.cacheDisplay(in: host.bounds, to: bitmap)
         }
+        func fail(_ message: String) -> Never {
+            print("FAIL: " + message)
+            exit(1)
+        }
         settle(0.025)
         // Reorder and receive fresh usage during the initial 80ms reveal delay.
         samples.widgets = samples.expected
@@ -103,25 +107,31 @@ struct Probe: View {
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { fatalError("No bitmap") }
         capture(bitmap)
         let scale = Double(bitmap.pixelsWide) / 324
-        var difference = 0.0, samplesRead = 0, bright = 0
-        for y in Int(6 * scale)..<Int(86 * scale) {
-            for x in Int(10 * scale)..<Int(90 * scale) {
-                let a = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
-                let b = bitmap.colorAt(x: x, y: y + Int(120 * scale))!.usingColorSpace(.deviceRGB)!
-                difference += abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
-                samplesRead += 3
-                if min(b.redComponent, b.greenComponent, b.blueComponent) > 0.7 { bright += 1 }
+        /// Mean color difference between the live row and the reference row below it,
+        /// and how many reference pixels are bright enough to be text.
+        func compareRows(x: Range<Int>, y: Range<Int>) -> (difference: Double, bright: Int) {
+            var difference = 0.0, bright = 0
+            for y in y {
+                for x in x {
+                    let a = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
+                    let b = bitmap.colorAt(x: x, y: y + Int(120 * scale))!.usingColorSpace(.deviceRGB)!
+                    difference += abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
+                    if min(b.redComponent, b.greenComponent, b.blueComponent) > 0.7 { bright += 1 }
+                }
             }
+            return (difference / Double(x.count * y.count * 3), bright)
         }
-        let error = difference / Double(samplesRead)
-        print("Gauge render difference: \(error); visible text pixels: \(bright)")
-        guard bright > 20, error < 0.004 else {
-            // Keep the render only on failure, at a path no parallel run shares.
+        /// Keeps the render only on failure, at a path no parallel run shares.
+        func failWithRender(_ message: String) -> Never {
             let output = FileManager.default.temporaryDirectory
                 .appendingPathComponent("dash-widget-render-\(UUID().uuidString).png")
             try! bitmap.representation(using: .png, properties: [:])!.write(to: output)
-            print("FAIL: reordered/updated gauge differs from the current-value reference; \(output.path)")
-            exit(1)
+            fail("\(message); \(output.path)")
+        }
+        let gauge = compareRows(x: Int(10 * scale)..<Int(90 * scale), y: Int(6 * scale)..<Int(86 * scale))
+        print("Gauge render difference: \(gauge.difference); visible text pixels: \(gauge.bright)")
+        guard gauge.bright > 20, gauge.difference < 0.004 else {
+            failWithRender("reordered/updated gauge differs from the current-value reference")
         }
         print("PASS: reorder and fresh usage during reveal display the current account and values")
 
@@ -137,106 +147,77 @@ struct Probe: View {
             NSApp.postEvent(event, atStart: false)
             settle(0.03)
         }
-        mouse(.leftMouseDown, x: 50)
-        mouse(.leftMouseDragged, x: 65)
-        mouse(.leftMouseDragged, x: 80)
-        guard dragging else { print("FAIL: native drag did not begin"); exit(1) }
+        func startDrag(_ name: String, through points: [CGFloat] = [50, 65, 80]) {
+            mouse(.leftMouseDown, x: points[0])
+            for x in points.dropFirst() { mouse(.leftMouseDragged, x: x) }
+            guard dragging else { fail("\(name) did not begin") }
+        }
+        /// The gesture must let go of the mouse, or the island stays stuck open.
+        func expectReleased(after action: String) {
+            guard !dragging else { fail("\(action) retained mouse capture") }
+        }
+        func addWidgets(_ titles: [String]) {
+            for title in titles {
+                var added = samples.widgets[2]
+                added.id = UUID()
+                added.title = title
+                samples.widgets.append(added)
+            }
+        }
+        startDrag("native drag")
         var replacement = samples.widgets[2]
         replacement.id = UUID()
         replacement.title = "D"
         samples.widgets[2] = replacement // membership changes while the gesture is active
         // Cross the centered-row / scrolling-row boundary during the same drag.
-        for title in ["E", "F", "G"] {
-            var added = replacement
-            added.id = UUID()
-            added.title = title
-            samples.widgets.append(added)
-        }
+        addWidgets(["E", "F", "G"])
         settle(0.03)
         mouse(.leftMouseDragged, x: 162)
         mouse(.leftMouseUp, x: 162)
-        guard !dragging else { print("FAIL: drop retained mouse capture"); exit(1) }
+        expectReleased(after: "drop")
         samples.expected = [samples.widgets[1], samples.widgets[0]] + samples.widgets.dropFirst(2)
-        guard samples.committed == samples.expected.map(\.id) else {
-            print("FAIL: committed order lost concurrent changes")
-            exit(1)
-        }
+        guard samples.committed == samples.expected.map(\.id) else { fail("committed order lost concurrent changes") }
         settle(0.35)
         capture(bitmap)
-        var rowDifference = 0.0
-        for y in 0..<Int(120 * scale) {
-            for x in 0..<bitmap.pixelsWide {
-                let a = bitmap.colorAt(x: x, y: y)!.usingColorSpace(.deviceRGB)!
-                let b = bitmap.colorAt(x: x, y: y + Int(120 * scale))!.usingColorSpace(.deviceRGB)!
-                rowDifference += abs(a.redComponent - b.redComponent) + abs(a.greenComponent - b.greenComponent) + abs(a.blueComponent - b.blueComponent)
-            }
-        }
-        rowDifference /= Double(Int(120 * scale) * bitmap.pixelsWide * 3)
-        print("Dropped row render difference: \(rowDifference)")
-        guard rowDifference < 0.004 else {
-            let output = FileManager.default.temporaryDirectory
-                .appendingPathComponent("dash-widget-drop-\(UUID().uuidString).png")
-            try! bitmap.representation(using: .png, properties: [:])!.write(to: output)
-            print("FAIL: drop lost concurrent changes; \(output.path)")
-            exit(1)
-        }
-        mouse(.leftMouseDown, x: 50)
-        mouse(.leftMouseDragged, x: 65)
-        mouse(.leftMouseDragged, x: 80)
-        guard dragging else { print("FAIL: second drag did not begin"); exit(1) }
+        let row = compareRows(x: 0..<bitmap.pixelsWide, y: 0..<Int(120 * scale)).difference
+        print("Dropped row render difference: \(row)")
+        guard row < 0.004 else { failWithRender("drop lost concurrent changes") }
+        startDrag("second drag")
         let removedID = samples.expected[0].id
         samples.widgets.removeAll { $0.id == removedID }
         settle(0.05)
-        guard !dragging else { print("FAIL: removing dragged account retained mouse capture"); exit(1) }
+        expectReleased(after: "removing dragged account")
         mouse(.leftMouseUp, x: 80)
-        mouse(.leftMouseDown, x: 50)
-        mouse(.leftMouseDragged, x: 65)
-        mouse(.leftMouseDragged, x: 80)
-        guard dragging else { print("FAIL: third drag did not begin"); exit(1) }
+        startDrag("third drag")
         samples.visible = false
         settle(0.05)
-        guard !dragging else { print("FAIL: teardown retained mouse capture"); exit(1) }
+        expectReleased(after: "teardown")
         print("PASS: native drag retains concurrent changes; account removal and teardown release mouse capture")
 
         // Auto-scroll: park the dragged widget at a viewport edge; the row must scroll
         // under it so a single drag can reach slots that start off-screen.
-        for title in ["H", "I"] {
-            var added = replacement
-            added.id = UUID()
-            added.title = title
-            samples.widgets.append(added)
-        }
+        addWidgets(["H", "I"])
         samples.visible = true
         settle(0.3)
         let before = samples.widgets.map(\.id)
         precondition(before.count == 7)
-        mouse(.leftMouseDown, x: 50)
-        mouse(.leftMouseDragged, x: 65)
-        mouse(.leftMouseDragged, x: 80)
-        guard dragging else { print("FAIL: auto-scroll drag did not begin"); exit(1) }
-        mouse(.leftMouseDragged, x: 310)
-        settle(1.6)
-        mouse(.leftMouseUp, x: 310)
-        settle(0.1)
-        guard !dragging else { print("FAIL: auto-scroll drop retained mouse capture"); exit(1) }
-        guard samples.committed == Array(before.dropFirst()) + [before[0]] else {
-            print("FAIL: right-edge hold did not scroll to the last slot; got \(samples.committed.map { id in samples.widgets.first { $0.id == id }?.title ?? "?" })")
-            exit(1)
+        /// Holds the drag at `edge`, drops there and compares the committed order.
+        func holdAndDrop(at edge: CGFloat, _ side: String, expected: [AccountID], _ failure: String) {
+            mouse(.leftMouseDragged, x: edge)
+            settle(1.6)
+            mouse(.leftMouseUp, x: edge)
+            settle(0.1)
+            expectReleased(after: "\(side) auto-scroll drop")
+            guard samples.committed == expected else {
+                let titles = samples.committed.map { id in samples.widgets.first { $0.id == id }?.title ?? "?" }
+                fail("\(side)-edge hold \(failure); got \(titles)")
+            }
         }
+        startDrag("right auto-scroll drag")
+        holdAndDrop(at: 310, "right", expected: Array(before.dropFirst()) + [before[0]], "did not scroll to the last slot")
         // Row is now scrolled to the end; the moved widget sits in the last visible cell.
-        mouse(.leftMouseDown, x: 272)
-        mouse(.leftMouseDragged, x: 260)
-        mouse(.leftMouseDragged, x: 245)
-        guard dragging else { print("FAIL: left auto-scroll drag did not begin"); exit(1) }
-        mouse(.leftMouseDragged, x: 10)
-        settle(1.6)
-        mouse(.leftMouseUp, x: 10)
-        settle(0.1)
-        guard !dragging else { print("FAIL: left auto-scroll drop retained mouse capture"); exit(1) }
-        guard samples.committed == before else {
-            print("FAIL: left-edge hold did not scroll back to the first slot; got \(samples.committed.map { id in samples.widgets.first { $0.id == id }?.title ?? "?" })")
-            exit(1)
-        }
+        startDrag("left auto-scroll drag", through: [272, 260, 245])
+        holdAndDrop(at: 10, "left", expected: before, "did not scroll back to the first slot")
         window.orderOut(nil)
         print("PASS: holding a dragged widget at either viewport edge auto-scrolls the row")
     }
