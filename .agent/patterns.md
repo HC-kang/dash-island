@@ -171,7 +171,7 @@ Branch `feat/v1-implementation` — plan tasks 1–10 landed via subagent-driven
 - Guards, all deliberate: every API sample re-anchors and drops the drawing; a projection is never persisted to last-good and never feeds burn; it only adds; `maxProjectedGain` 0.25 bounds a bad fit; `minLearnableDelta` 0.02 refuses to divide by one quantum of integer-% noise; window reset clears the rate; pairs older than 2h are not fitted.
 - `AccountUsageReader.capturedDollars(provider:identity:from:to:)` — single SUM, served by the `(provider, identity, event_id)` primary-key index. 15k rows total, a few hundred per identity; no extra index needed.
 - Only `claude` and `codex` project. Grok and Antigravity have folder scopes, not per-account identities — never project from those.
-- Known under-counts, all in the same direction (the projection lags, it cannot overshoot): processes started before telemetry was installed, claude.ai web/mobile use, rows stored without a price. Live check found 0 null-price rows in 6h of Claude data.
+- Known under-counts, all in the same direction (the projection lags, it cannot overshoot; corrected 2026-12-27: it does overshoot, see context.md 「중복 정리」): processes started before telemetry was installed, claude.ai web/mobile use, rows stored without a price. Live check found 0 null-price rows in 6h of Claude data.
 - Display rule is in decisions.md "Projection display".
 - Pre-existing flake fixed on the way: `ClaudeRefreshGate` dates round-trip through UserDefaults as doubles, so exact `Date` equality in `runGate` failed about one run in three. Compare with tolerance.
 
@@ -290,3 +290,21 @@ Branch `feat/v1-implementation` — plan tasks 1–10 landed via subagent-driven
 - Session order: `waitidle` → `ctl_begin` → actions → `restore` → `ctl_end`. Never click a reset's Use button in a test.
 - On this Mac a small SwiftUI Canvas still incurred a large temporary graphics allocation during notch transitions, even via ImageRenderer. With the same synthetic cards, omitting the drawings reduced the peak from 287 MiB to 33 MiB. Core Graphics bitmaps for the face and hand measured 40 MiB. Keep the hand transform outside face drawing. Check actual angular coverage, including late data, rather than counting the area of the older thick ring.
 - Darwin FSEvents can report /private/var where Foundation returns /var. Use realpath on the root parent and compare canonical paths before trusting a changed log. Keeping a dirty bit per root alone made busy Claude accounts rescan the entire tree every minute. Bound pending file paths and recover from overflow, root changes and directory moves with a physical walk.
+
+## 공용 코드의 위치 (2026-12-26, 중복 정리)
+
+새 코드를 쓰기 전에 아래에 같은 일을 하는 코드가 있는지 먼저 본다.
+
+- **어댑터**: `VendorCLI`(CLI 찾기, 로그인 실행, 안내 문구), `VendorSession`(계정 추가, 재로그인, 세션 파일 찾기), `VendorUsage`(사용량 응답 분류, 초기화 요청), `TokenHost`(토큰 갱신).
+- **파일과 형식**: `Domain/JSONValues.swift`, `Domain/CSVReport.swift`, `Infra/SQLiteReader.swift`, `CredentialStore.writeOwnerOnly`.
+- **화면**: 대시보드는 `Island/DeskStyle.swift`(카드, 막대, 검색창, 시간과 단위 선택, 더 보기)와 `Island/CSVExport.swift`, 노치는 `Island/IslandSignals.swift`와 `IslandGeometry.compactBody`를 쓴다. 알림 요청은 `AppCore/LocalNotice.swift`에 있다.
+- **테스트**: `Tests/TestSupport.swift`에 임시 폴더, 로그인 파일, 호출 DB, 설정, 가짜 HTTP가 있다. 임시 폴더를 쓰는 검사는 `checkInTempDir`로 시작한다. 디스크에 남는 파일 이름(`account-usage.sqlite`, `auth.json.prior`)은 앱의 상수를 쓰지 않고 테스트에 직접 적는다. 상수를 쓰면 앱이 이름을 잘못 바꿔도 테스트가 통과한다.
+- **스크립트**: 화면 검사는 `scripts/check-build.sh`, 번들 검사는 `scripts/bundle-checks.sh`, 수집기 테스트는 `scripts/collector_fixtures.py`를 쓴다. 앱에 들어가는 파이썬 파일 4개는 한 파일씩 설치되므로 공용 모듈로 묶지 않는다.
+- 위 core-16에 남은 일로 적은 `formatResetRemaining` 이동은 끝났다. `IslandGlance.resetText` 하나만 쓴다.
+
+## 화면을 바꾸지 않는 리팩터링 확인법 (2026-12-26)
+
+- 옛 트리와 새 트리에서 `PreviewCheck`를 각각 빌드하고 만든 PNG를 모두 비교한다. `dials`와 `preview`는 바늘이 움직여서 같은 빌드끼리도 다르다. 다른 그림이 다르면 각각 세 번 그려서 매번 다른지 본다.
+- 폭을 고정한 segmented `Picker`는 화면에 따라 170pt나 171pt로 그려진다. 같은 코드에서도 두 값이 모두 나왔으므로 1픽셀 차이만으로 회귀라고 판단하지 않는다.
+- `build.sh`는 PATH 앞에 기록만 하는 `swiftc`, `cargo`, `rustc`, `codesign`을 두고 옛 스크립트와 새 스크립트의 명령, 파일, 출력을 비교하면 몇 초 만에 모든 방식을 확인할 수 있다.
+- `@MainActor` 함수 안의 지역 함수를 `check` 클로저 안의 다른 지역 함수에서 부르면 격리 오류가 난다. 안쪽 지역 함수에도 `@MainActor`를 붙인다.

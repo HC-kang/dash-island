@@ -153,3 +153,19 @@ Entry point. Read this first, then open the topic file you need.
 - 확인하지 못한 것: 다른 Mac에서 브라우저로 받아 여는 과정, 서명이 바뀐 뒤 알림 허용 유지, 실제 로그인 때의 로그인 항목 동작.
 - release.sh에 남은 작은 일: lsof를 /usr/sbin/lsof로 부르기. PATH에 /usr/sbin이 없으면 멈춘 릴리스의 컴파일러를 찾지 못한다.
 - GitHub의 macos-26 러너가 부족하면 PR 검사가 15분을 기다리다 「The job was not acquired by Runner」로 실패한다. 코드 문제가 아니므로 gh run rerun으로 다시 돌린다. 병합하면 README의 DMG 링크가 새 판을 가리키므로, main 검사가 밀리면 공개할 때까지 링크가 열리지 않는다.
+
+## 중복 정리 (2026-12-26, refactor/dedupe)
+
+- 앱, 테스트, 스크립트의 중복을 합쳤다. 공용 코드의 위치와 확인 방법은 patterns.md의 「공용 코드의 위치」와 「화면을 바꾸지 않는 리팩터링 확인법」에 있다. 테스트 559개, 배포용 빌드와 포장, 화면 검사, PR #27과 합친 테스트 565개를 통과했다. 새 `verify-release.sh`는 공개된 v0.2.2 서명판으로 확인했다.
+- `AgyAdapter`는 PR #27이 고치는 파일이라 그 PR이 부르는 함수 이름(`parseResetTime` 등)을 남겼다. 이 파일의 `probeUsage`에 남은 응답 분류 사본은 PR #27을 병합한 뒤 `VendorUsage.swift`의 `usageBody`로 합칠 수 있다. 이때 제한 시간이 12초에서 20초로 바뀌지 않게 한다.
+- 벤더 응답의 숫자와 시각은 `JSONNumber`와 `JSONDate`만 쓴다. 문자열 숫자와 밀리초 시각도 읽으므로, 정수로 바꿀 때 `Int(...)` 대신 범위를 확인하는 `JSONNumber.int64`나 `JSONDate.milliseconds`를 쓴다. 큰 값에 `Int(...)`를 쓰면 앱이 죽는다.
+- 2026-12-27 사용자 결정으로 같은 PR에 세 가지를 따로 커밋했다.
+  - `UsageProjection`은 `DashboardTrend.sameReset`으로 같은 주기인지 본다. 전에는 초기화 시각이 정확히 같아야 해서, 1초만 어긋나도 배운 속도를 버렸다.
+  - `scripts/check-detail-toggle.sh`는 세부 창이 흐려지며 사라질 때까지 기다린다. 닫는 효과를 넣은 0d6a63b 뒤로 실패하던 검사다.
+  - `scripts/run-tests.sh`는 `-j 6`으로 컴파일한다. 이 Mac에서 6-7분 걸리던 테스트가 1분 안팎에 끝난다.
+- 초기화 시각이 1-2초 어긋나는 일은 이제 Codex에서만 보인다. 12월 18일부터 27일까지 저장한 주간 기록에서 Codex는 약 12%, Claude는 0건이다. Claude는 12월 17일까지 1초 미만의 차이가 자주 있었다. 앱의 해석 코드는 그대로였으므로 응답이 바뀐 것으로 보인다.
+- 고치지 않은 문제:
+  - `UsageOrchestrator`의 `lastPrimaryDelta`는 아직 초기화 시각이 정확히 같아야 사용률 변화를 센다. 어긋나면 변화가 없다고 본다. 그래서 로컬 호출 기록에 없는 사용(웹 등)은 60초 대신 15분 간격으로 조회할 때가 있다. 고치면 벤더 조회가 늘어나므로 사용자가 정해야 한다.
+  - `UsageProjection`의 추정은 실제보다 높다. 사용률이 2%포인트 이상 오른 구간에서만 속도를 배우기 때문이다. 저장된 주간 기록(약 15분 간격)으로 다시 계산하면 평균 오차가 Claude 1.5, Codex 2.6%포인트이고, 추정을 하지 않을 때의 1.2%포인트보다 크다. 모든 구간의 사용률 합과 금액 합을 최근 구간에 무게를 두고 나누면 두 벤더 모두 0.7%포인트로 줄었다.
+  - `ResetPass`를 만들 때마다 새 id가 생겨서 `OrcaGuardCenter.observe`의 비교가 Codex 크레딧이 있는 계정에서 항상 다르다고 나온다.
+  - 입력 검토 화면의 호출당 비용은 원화를 골라도 달러로 나온다.

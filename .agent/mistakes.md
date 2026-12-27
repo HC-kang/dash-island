@@ -265,7 +265,7 @@ Fixes:
 
 ## Release scripts on macOS bash 3.2 (2026-12-23)
 
-- `/bin/bash` is 3.2 on macOS. A failed `[[ ]]` statement does not trip `set -e` there, so bare checks in `verify-release.sh` never stopped it. Releases now run on the maintainer's Mac, so every check ends with `|| fail`. `verify-preview.sh` and `smoke-preview.sh` still have bare checks.
+- `/bin/bash` is 3.2 on macOS. A failed `[[ ]]` statement does not trip `set -e` there, so bare checks in `verify-release.sh` never stopped it. Releases now run on the maintainer's Mac, so every check ends with `|| fail`. `verify-preview.sh` and `smoke-preview.sh` had bare checks until 2026-12-26; both now use `scripts/bundle-checks.sh`.
 - `${VAR:?}` with an EXIT trap also exits 0 in 3.2. Use `[[ -n "${VAR:-}" ]] || fail`.
 - `git status --untracked-files=no` misses new files, but `build.sh` compiles everything `find Sources` returns. Checking harder with `git status` failed review again (`status.showUntrackedFiles=no` hides them), so `release.sh` builds from a fresh clone of the commit.
 - Do not run release steps in the background. An EXIT trap kills only the background shells, so `cargo` and `swiftc` outlived `release.sh` and recreated the deleted clone. Steps run one at a time, and `trap 'exit 1' HUP INT TERM` makes bash wait for the current step before the cleanup.
