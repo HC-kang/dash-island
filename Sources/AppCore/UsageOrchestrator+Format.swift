@@ -16,13 +16,7 @@ extension UsageOrchestrator {
     }
 
     nonisolated static func tint(for vendorID: VendorID) -> VendorTint {
-        switch vendorID {
-        case "claude": return .claude
-        case "codex": return .codex
-        case "grok": return .grok
-        case "agy": return .agy
-        default: return .neutral
-        }
+        VendorTint(rawValue: vendorID) ?? .neutral
     }
 
     /// Short under-widget line (truncated by the cell).
@@ -53,9 +47,9 @@ extension UsageOrchestrator {
     /// The one command that signs this account in again from a terminal.
     nonisolated static func loginCommand(vendorID: VendorID, home: String) -> String {
         switch vendorID {
-        case "claude": return "CLAUDE_CONFIG_DIR='\(home)' claude auth login --claudeai"
-        case "codex": return "CODEX_HOME='\(home)' codex login"
-        case "grok": return "GROK_HOME='\(home)' grok login --oauth"
+        case "claude": return ClaudeAdapter.cli.loginCommand(home: home)
+        case "codex": return CodexAdapter.cli.loginCommand(home: home)
+        case "grok": return GrokAdapter.cli.loginCommand(home: home)
         case "agy": return "HOME='\(home)' agy"
         default: return ""
         }
@@ -156,19 +150,6 @@ extension UsageOrchestrator {
         return String(localized: "\(mins)m ago")
     }
 
-    /// Compact age for under-widget captions: `3m`, `2h`, `1d`.
-    nonisolated static func formatCompactAge(since date: Date, now: Date = Date()) -> String {
-        let seconds = max(0, now.timeIntervalSince(date))
-        let total = Int(seconds.rounded(.down))
-        if total < 60 { return String(localized: "<1m") }
-        let days = total / 86_400
-        let hours = (total % 86_400) / 3_600
-        let mins = (total % 3_600) / 60
-        if days > 0 { return String(localized: "\(days)d") }
-        if hours > 0 { return String(localized: "\(hours)h") }
-        return String(localized: "\(mins)m")
-    }
-
     /// Freshness line for a healthy widget. Without this a 14-minute-old ring and
     /// a one-second-old ring look identical, which is what made the numbers feel
     /// wrong long before the poll interval was the suspect.
@@ -197,10 +178,8 @@ extension UsageOrchestrator {
         if let checked = lastCheckedAt {
             lines.append(String(localized: "checked \(formatAgeAgo(since: checked, now: now))"))
         }
-        if let retry = retryAt, retry > now,
-           let remaining = formatResetRemaining(until: retry, now: now)
-        {
-            lines.append(String(localized: "retry in \(remaining)"))
+        if let retry = retryAt, retry > now {
+            lines.append(String(localized: "retry in \(IslandGlance.resetText(retry, now: now))"))
         } else if lastCheckedAt != nil, retryAt == nil {
             lines.append(String(localized: "retry on next poll"))
         }
@@ -215,19 +194,7 @@ extension UsageOrchestrator {
         snapshot: UsageSnapshot?,
         mode: PreferencesStore.DisplayMode
     ) -> [HoverWindowLine] {
-        guard let snapshot else { return [] }
-        var lines: [HoverWindowLine] = []
-        lines.append(windowLine(window: snapshot.primary, mode: mode))
-        if let secondary = snapshot.secondary {
-            lines.append(windowLine(window: secondary, mode: mode))
-        }
-        if let tertiary = snapshot.tertiary {
-            lines.append(windowLine(window: tertiary, mode: mode))
-        }
-        for extra in snapshot.extras {
-            lines.append(windowLine(window: extra, mode: mode))
-        }
-        return lines
+        (snapshot?.allWindows ?? []).map { windowLine(window: $0, mode: mode) }
     }
 
     nonisolated private static func windowLine(
@@ -246,27 +213,6 @@ extension UsageOrchestrator {
         return HoverWindowLine(label: label, usage: usage, resetAt: window.resetAt)
     }
 
-    /// Compact remaining time until reset: `1d 5h`, `5h 12m`, `42m`, `<1m`.
-    nonisolated static func formatResetRemaining(
-        until resetAt: Date,
-        now: Date = Date()
-    ) -> String? {
-        let seconds = resetAt.timeIntervalSince(now)
-        if seconds <= 0 { return String(localized: "now") }
-        let total = Int(seconds.rounded(.down))
-        let days = total / 86_400
-        let hours = (total % 86_400) / 3_600
-        let mins = (total % 3_600) / 60
-        if days > 0 {
-            return hours > 0 ? String(localized: "\(days)d \(hours)h") : String(localized: "\(days)d")
-        }
-        if hours > 0 {
-            return mins > 0 ? String(localized: "\(hours)h \(mins)m") : String(localized: "\(hours)h")
-        }
-        if mins > 0 { return String(localized: "\(mins)m") }
-        return String(localized: "<1m")
-    }
-
     /// Compact token count for hover (k / m).
     nonisolated static func formatTokens(_ n: Int64) -> String {
         let v = Double(n)
@@ -283,5 +229,12 @@ extension UsageOrchestrator {
             return String(format: "%.1fm", v / 1_000_000)
         }
         return String(format: "%.0fm", v / 1_000_000)
+    }
+}
+
+extension WidgetViewModel {
+    func timingLines(now: Date) -> [String] {
+        UsageOrchestrator.formatErrorTimingLines(lastCheckedAt: lastCheckedAt, lastSuccessAt: lastSuccessAt,
+                                                 retryAt: retryAt, now: now)
     }
 }

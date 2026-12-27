@@ -82,7 +82,13 @@ struct IslandGroupNeighbors: Equatable {
 
 extension DashboardBook {
     func folderID(for widget: WidgetViewModel) -> UUID? {
-        profiles[widget.vendorID + "/" + widget.id.short]?.folder
+        profiles[widget.dashboardID]?.folder
+    }
+
+    /// Accounts of one group, or all of them without a group.
+    func widgets(_ all: [WidgetViewModel], in group: UUID?) -> [WidgetViewModel] {
+        guard let group else { return all }
+        return all.filter { folderID(for: $0) == group }
     }
 
     fileprivate func occupiedGroups(_ widgets: [WidgetViewModel]) -> [Folder] {

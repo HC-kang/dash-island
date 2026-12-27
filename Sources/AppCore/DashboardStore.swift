@@ -4,11 +4,14 @@ import UserNotifications
 
 @MainActor
 final class DashboardStore: ObservableObject {
-    static let shared = DashboardStore(url: CredentialStore.appSupportURL.deletingLastPathComponent()
-        .appendingPathComponent("DashIslandDashboard/groups.json"))
+    /// Every build reads and writes the same groups.
+    static var fileURL: URL { CredentialStore.supportRootURL.appendingPathComponent("DashIslandDashboard/groups.json") }
+    static let shared = DashboardStore(url: fileURL)
     @Published private(set) var book = DashboardBook()
     @Published var focus: UUID?
     @Published private(set) var readError = false
+    /// The last good groups, or none while the file cannot be read.
+    var readableBook: DashboardBook { readError ? DashboardBook() : book }
     private let url: URL
     private var hadFile = false
 
@@ -27,7 +30,7 @@ final class DashboardStore: ObservableObject {
             let value = try JSONDecoder().decode(DashboardBook.self, from: Data(contentsOf: url))
             guard Set(value.folders.map(\.id)).count == value.folders.count else { throw CocoaError(.fileReadCorruptFile) }
             if value != book { book = value }
-            if let focus, !value.folders.contains(where: { $0.id == focus }) { self.focus = nil }
+            dropMissingFocus()
             if readError { readError = false }
         } catch { readError = true }
     }
@@ -35,15 +38,15 @@ final class DashboardStore: ObservableObject {
     func save(_ draft: DashboardBook, replacing original: DashboardBook) throws {
         reload()
         guard !readError, book == original else { throw CocoaError(.fileWriteFileExists) }
-        let root = url.deletingLastPathComponent()
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        let data = try JSONEncoder().encode(draft)
-        try data.write(to: url, options: .atomic)
-        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        try CredentialStore.createOwnerOnlyFolder(url.deletingLastPathComponent())
+        try CredentialStore.writeOwnerOnly(JSONEncoder().encode(draft), to: url)
         hadFile = true
         book = draft
-        if let focus, !draft.folders.contains(where: { $0.id == focus }) { self.focus = nil }
+        dropMissingFocus()
+    }
+
+    private func dropMissingFocus() {
+        if let focus, book.folder(focus) == nil { self.focus = nil }
     }
 }
 
@@ -89,8 +92,7 @@ final class GlobalResetFeed: ObservableObject {
         failed = false
         guard value else { return }
         poller = Task {
-            let center = UNUserNotificationCenter.current()
-            denied = (try? await center.requestAuthorization(options: [.alert, .sound])) != true
+            denied = (try? await LocalNotice.authorize()) != true
             let config = URLSessionConfiguration.ephemeral
             config.httpCookieStorage = nil
             config.urlCredentialStorage = nil
@@ -111,12 +113,10 @@ final class GlobalResetFeed: ObservableObject {
                     failed = false
                     UserDefaults.standard.set(date, forKey: cache)
                     if changed && !denied {
-                        let content = UNMutableNotificationContent()
-                        content.title = "Dash Island"
-                        content.body = String(localized: "Codex Reset reported a global reset. Check your own limits.")
-                        content.sound = .default
-                        content.userInfo = ["globalReset": true]
-                        try await center.add(UNNotificationRequest(identifier: "global-reset", content: content, trigger: nil))
+                        try await UNUserNotificationCenter.current().add(LocalNotice.request(
+                            "global-reset",
+                            body: String(localized: "Codex Reset reported a global reset. Check your own limits."),
+                            sound: true, info: [LocalNotice.Key.globalReset: true]))
                     }
                 } catch { if !Task.isCancelled { failed = true } }
                 do { try await Task.sleep(for: .seconds(900)) } catch { return }
@@ -128,10 +128,7 @@ final class GlobalResetFeed: ObservableObject {
         guard data.count <= 1_000_000, let html = String(data: data, encoding: .utf8),
               let tag = html.range(of: #"<time\s+id="reset-since-abs"\s+datetime="[^"]+""#, options: .regularExpression),
               let stamp = html[tag].split(separator: "\"").last else { return nil }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions.insert(.withFractionalSeconds)
-        guard let date = formatter.date(from: String(stamp)) ?? ISO8601DateFormatter().date(from: String(stamp)),
-              date <= now, date.timeIntervalSince1970 > 0 else { return nil }
+        guard let date = JSONDate().iso(String(stamp)), date <= now, date.timeIntervalSince1970 > 0 else { return nil }
         return date
     }
 }

@@ -84,6 +84,7 @@ final class PreferencesStore: ObservableObject {
         static let alertNotifications = "DashIsland.alertNotifications"
         static let glanceTotalVendors = "DashIsland.glanceTotalVendors"
         static let displayCurrency = "DashIsland.displayCurrency"
+        static let comparison = "DashIsland.comparison"
     }
 
     /// Writes go back to the store they were read from (a test suite stays out of `.standard`).
@@ -127,7 +128,7 @@ final class PreferencesStore: ObservableObject {
     }
 
     @Published var comparisonIDs: Set<AccountID> {
-        didSet { defaults.set(comparisonIDs.map(\.uuidString), forKey: "DashIsland.comparison") }
+        didSet { defaults.set(comparisonIDs.map(\.uuidString), forKey: Keys.comparison) }
     }
 
     /// Selected vendors for availability counts.
@@ -142,21 +143,16 @@ final class PreferencesStore: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        comparisonIDs = Set((defaults.stringArray(forKey: "DashIsland.comparison") ?? []).compactMap(UUID.init(uuidString:)))
+        comparisonIDs = Set((defaults.stringArray(forKey: Keys.comparison) ?? []).compactMap(UUID.init(uuidString:)))
         self.glanceRim = defaults.object(forKey: Keys.glanceRim) as? Bool ?? true
-        if let raw = defaults.string(forKey: Keys.glanceEarsMode), let mode = IslandGlance.EarsMode(rawValue: raw) {
-            self.glanceEarsMode = mode
-        } else {
-            // Someone who turned the old toggle off keeps them off; everyone else gets Auto.
-            self.glanceEarsMode = (defaults.object(forKey: Keys.glanceEars) as? Bool) == false ? .never : .auto
-        }
+        // Someone who turned the old toggle off keeps them off; everyone else gets Auto.
+        self.glanceEarsMode = defaults.choice(Keys.glanceEarsMode)
+            ?? ((defaults.object(forKey: Keys.glanceEars) as? Bool) == false ? .never : .auto)
         self.planningAlerts = defaults.bool(forKey: Keys.planningAlerts)
         self.alertNotifications = defaults.object(forKey: Keys.alertNotifications) as? Bool ?? false
         self.glanceTotalVendors = defaults.stringArray(forKey: Keys.glanceTotalVendors) ?? []
-        self.displayCurrency = defaults.string(forKey: Keys.displayCurrency)
-            .flatMap(CurrencyDisplay.Currency.init(rawValue:)) ?? .usd
-        let rawMode = defaults.string(forKey: Keys.displayMode) ?? ""
-        self.displayMode = DisplayMode(rawValue: rawMode) ?? .used
+        self.displayCurrency = defaults.choice(Keys.displayCurrency) ?? .usd
+        self.displayMode = defaults.choice(Keys.displayMode) ?? .used
 
         #if ISLAND_DASHBOARD
         // The standalone dashboard reads the island's colors, never its other settings.
@@ -165,18 +161,9 @@ final class PreferencesStore: ObservableObject {
         #else
         let colors = defaults
         #endif
-        self.baseTone = colors.string(forKey: Keys.baseTone).flatMap(BaseTone.init(rawValue:)) ?? .graphite
-        if let raw = colors.string(forKey: Keys.rimAccent),
-           let accent = RimAccent(rawValue: raw)
-        {
-            self.rimAccent = accent
-        } else if let legacy = colors.string(forKey: Keys.compactRim),
-                  let mapped = Self.migrateLegacyRim(legacy)
-        {
-            self.rimAccent = mapped
-        } else {
-            self.rimAccent = .electric
-        }
+        self.baseTone = colors.choice(Keys.baseTone) ?? .graphite
+        self.rimAccent = colors.choice(Keys.rimAccent)
+            ?? colors.string(forKey: Keys.compactRim).flatMap(Self.migrateLegacyRim) ?? .electric
     }
 
     /// Map old silver/teal-style names if someone had prefs from the brief dual-rim build.
@@ -190,5 +177,20 @@ final class PreferencesStore: ObservableObject {
         case "amber": return .solar
         default: return RimAccent(rawValue: raw)
         }
+    }
+}
+
+extension UserDefaults {
+    /// A saved choice, or nil when it is missing or no longer offered.
+    func choice<Value: RawRepresentable>(_ key: String) -> Value? where Value.RawValue == String {
+        string(forKey: key).flatMap(Value.init(rawValue:))
+    }
+
+    func json<Value: Decodable>(_ key: String) -> Value? {
+        data(forKey: key).flatMap { try? JSONDecoder().decode(Value.self, from: $0) }
+    }
+
+    func setJSON(_ value: some Encodable, forKey key: String) {
+        if let data = try? JSONEncoder().encode(value) { set(data, forKey: key) }
     }
 }

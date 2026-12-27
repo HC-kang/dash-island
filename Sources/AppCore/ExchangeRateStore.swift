@@ -19,6 +19,10 @@ final class ExchangeRateStore: ObservableObject {
         krwPerUSD = cached > 0 ? cached : nil
     }
 
+    func refreshIfSelected() {
+        if PreferencesStore.shared.displayCurrency == .krw { refreshIfNeeded() }
+    }
+
     func refreshIfNeeded(now: Date = Date()) {
         let fetchedAt = defaults.object(forKey: Self.dateKey) as? Date
         guard task == nil, krwPerUSD == nil || fetchedAt.map({ now.timeIntervalSince($0) > 86_400 }) ?? true else { return }

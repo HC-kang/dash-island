@@ -15,21 +15,12 @@ enum AccountHoverTips {
     static let tipGap: CGFloat = CGFloat(IslandClusterLayout.defaultTipGap)
     static let captionTipWidth: CGFloat = 268
 
-    static func formatHoverRow(_ row: HoverWindowLine, now: Date) -> String {
-        if let resetAt = row.resetAt,
-           let reset = UsageOrchestrator.formatResetRemaining(until: resetAt, now: now)
-        {
-            return "\(row.label)  \(row.usage)  ·  \(reset)"
-        }
-        return "\(row.label)  \(row.usage)"
-    }
-
     @ViewBuilder
     static func usageCard(model: WidgetViewModel) -> some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(Array(model.hoverWindows.enumerated()), id: \.offset) { _, row in
-                    Text(formatHoverRow(row, now: context.date))
+                    Text(row.text(now: context.date))
                         .font(.system(size: 10, weight: .regular, design: .monospaced))
                         .foregroundStyle(Color(white: 0.90))
                 }
@@ -50,7 +41,7 @@ enum AccountHoverTips {
                         .foregroundStyle(Color.white.opacity(0.55))
                         .padding(.top, 2)
                 }
-                if let at = model.recentCallAt, (0..<180).contains(context.date.timeIntervalSince(at)) {
+                if let at = model.recentCallAt, DialActivity.isRecent(at, at: context.date) {
                     Label("Recent call at \(UsagePace.clock(at, now: context.date))", systemImage: "waveform")
                         .font(.system(size: 10, weight: .medium))
                         .modifier(ActivityInk())
@@ -78,18 +69,9 @@ enum AccountHoverTips {
     static func captionCard(model: WidgetViewModel) -> some View {
         let isError = model.errorCaption != nil
         TimelineView(.periodic(from: .now, by: 15)) { context in
-            let body = model.detailCaption
-                ?? model.errorCaption
-                ?? model.noticeCaption
-                ?? ""
-            let timing = UsageOrchestrator.formatErrorTimingLines(
-                lastCheckedAt: model.lastCheckedAt,
-                lastSuccessAt: model.lastSuccessAt,
-                retryAt: model.retryAt,
-                now: context.date
-            )
+            let timing = model.timingLines(now: context.date)
             VStack(alignment: .leading, spacing: 6) {
-                if !body.isEmpty {
+                if let body = model.captionBody {
                     Text(body)
                         .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(
@@ -101,13 +83,7 @@ enum AccountHoverTips {
                         .lineSpacing(2)
                 }
                 if !timing.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(timing.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.system(size: 10, weight: .regular, design: .monospaced))
-                                .foregroundStyle(Color(white: 0.72))
-                        }
-                    }
+                    VStack(alignment: .leading, spacing: 2) { timingLines(timing) }
                 }
             }
             .frame(width: captionTipWidth, alignment: .leading)
@@ -120,10 +96,20 @@ enum AccountHoverTips {
         .fixedSize(horizontal: true, vertical: true)
     }
 
+    static func timingLines(_ lines: [String]) -> some View {
+        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+            Text(line)
+                .font(.system(size: 10, weight: .regular, design: .monospaced))
+                .foregroundStyle(Color(white: 0.72))
+        }
+    }
+
+    private static let tipFill = Color(red: 0.08, green: 0.08, blue: 0.09)
+
     /// Shared by every tip (usage, caption, status) so they read as one family.
     static func tipBackground(corner: CGFloat = 8) -> some View {
         RoundedRectangle(cornerRadius: corner, style: .continuous)
-            .fill(Color(red: 0.08, green: 0.08, blue: 0.09))
+            .fill(tipFill)
             .overlay(
                 RoundedRectangle(cornerRadius: corner, style: .continuous)
                     .strokeBorder(Color.white.opacity(0.12), lineWidth: 1)
@@ -135,10 +121,10 @@ enum AccountHoverTips {
     /// the caret; the two slanted edges carry the same hairline as the card.
     private static func tipCaret() -> some View {
         ZStack(alignment: .top) {
-            TipTriangle()
-                .fill(Color(red: 0.08, green: 0.08, blue: 0.09))
+            TipCaret()
+                .fill(tipFill)
                 .frame(width: 10, height: 6)
-            TipCaretEdges()
+            TipCaret()
                 .stroke(Color.white.opacity(0.12), lineWidth: 1)
                 .frame(width: 10, height: 5)
         }
@@ -146,25 +132,14 @@ enum AccountHoverTips {
     }
 }
 
-/// The two slanted edges of the caret (no base), for its hairline.
-struct TipCaretEdges: Shape {
+/// Two slanted edges, open at the base: a stroke draws the hairline without it,
+/// and a fill closes the triangle.
+private struct TipCaret: Shape {
     func path(in rect: CGRect) -> Path {
         var p = Path()
         p.move(to: CGPoint(x: rect.minX, y: rect.maxY))
         p.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
         p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        return p
-    }
-}
-
-/// Upward caret for hang-below tooltips.
-struct TipTriangle: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        p.move(to: CGPoint(x: rect.midX, y: rect.minY))
-        p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
-        p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
-        p.closeSubpath()
         return p
     }
 }
@@ -194,7 +169,7 @@ private struct ResetCountLine: View {
         }
         .onAppear {
             guard model.vendorID != "codex",
-                  let account = AccountStore.shared.accounts.first(where: { $0.id == model.id })
+                  let account = AccountStore.shared.account(model.id)
             else { return }
             resets.load(account, maxAge: 10 * 60)
         }

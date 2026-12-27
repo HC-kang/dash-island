@@ -104,7 +104,7 @@ extension UsageOrchestrator {
         let byShortID = Dictionary(grouping: accounts, by: { $0.id.short })
         return Set(accounts.compactMap { account in
             guard byShortID[account.id.short]?.count == 1,
-                  scope.contains(account.vendorID + "/" + account.id.short) else { return nil }
+                  scope.contains(account.dashboardID) else { return nil }
             if !manual, let at = attempts[account.id], now.timeIntervalSince(at) < WorkForecast.maxAge - 30 {
                 return nil
             }

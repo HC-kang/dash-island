@@ -16,8 +16,7 @@ struct WorkWatch: Equatable {
 
     private mutating func newWarning(_ name: String, reset: Date, vendor: String, at now: Date) -> Bool {
         if warned.contains(where: {
-            $0.window == name && DashboardTrend.sameReset($0.reset, reset, vendor: vendor, label: name,
-                                                         observed: now, tolerance: vendor == "claude" ? 1 : 0)
+            $0.window == name && DashboardTrend.sameReset($0.reset, reset, vendor: vendor, label: name, observed: now)
         }) { return false }
         return warned.insert(Warning(window: name, reset: reset)).inserted
     }
@@ -98,8 +97,7 @@ final class WorkMonitor: ObservableObject {
         events[id] = nil
         watches[id] = WorkWatch(id: id, end: end, minutes: minutes, model: model, waitingUntil: waiting, resetOnly: waiting != nil)
         Task {
-            let center = UNUserNotificationCenter.current()
-            denied = (try? await center.requestAuthorization(options: [.alert, .sound])) != true
+            denied = (try? await LocalNotice.authorize()) != true
         }
     }
 
@@ -127,12 +125,11 @@ final class WorkMonitor: ObservableObject {
             guard let event else { continue }
             if event == .recovered && watch.resetOnly { watches[id] = nil }
             events[id] = Notice(event: event, minutes: watch.minutes, model: watch.model, date: now)
-            let content = UNMutableNotificationContent()
-            content.userInfo = ["account": id.uuidString]
-            content.title = "Dash Island"
-            content.body = event == .danger ? String(localized: "A limit may interrupt your task.") :
-                String(localized: "Usage is below the limit again.")
-            let request = UNNotificationRequest(identifier: id.uuidString, content: content, trigger: nil)
+            let request = LocalNotice.request(
+                id.uuidString,
+                body: event == .danger ? String(localized: "A limit may interrupt your task.")
+                    : String(localized: "Usage is below the limit again."),
+                info: [LocalNotice.Key.account: id.uuidString])
             UNUserNotificationCenter.current().add(request) { error in
                 if error != nil { Log.app.warn("work notification delivery failed") }
             }

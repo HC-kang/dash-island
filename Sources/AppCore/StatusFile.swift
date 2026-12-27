@@ -20,8 +20,7 @@ final class StatusFile {
         else { return }
         do {
             try FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try data.write(to: Self.url, options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: Self.url.path)
+            try CredentialStore.writeOwnerOnly(data, to: Self.url)
         } catch {
             Log.app.warn("status.json write failed error=\(error.localizedDescription)")
         }
