@@ -933,7 +933,9 @@ final class UsageOrchestrator: ObservableObject {
         projection.anchor(
             fraction: snapshot.primary.usedFraction,
             resetAt: snapshot.primary.resetAt,
-            at: now
+            at: now,
+            vendor: account.vendorID,
+            label: snapshot.primary.displayLabel
         )
         projectionByAccount[accountID] = projection
     }

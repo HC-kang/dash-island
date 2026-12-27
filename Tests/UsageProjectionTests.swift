@@ -83,6 +83,44 @@ enum UsageProjectionSuite {
             try assertTrue(p.rate == nil)
         }
 
+        /// Learns 0.02/$ from two samples whose reset moved by `shift`, then samples once more.
+        func moved(_ shift: TimeInterval, _ vendor: VendorID, _ label: String) -> UsageProjection {
+            var p = UsageProjection()
+            for (i, used) in [0.10, 0.20, 0.21].enumerated() {
+                p.anchor(fraction: used, resetAt: reset.addingTimeInterval(i == 1 ? shift : 0),
+                         at: t0.addingTimeInterval(Double(i) * 300), vendor: vendor, label: label)
+                p.learn(dollarsBetween: 5)
+            }
+            return p
+        }
+
+        failures += check("a reset that moves by a second or two keeps the learned rate") {
+            for (shift, vendor, label) in [(0.4, "claude", "5h"), (-1, "claude", "wk"), (1, "codex", "5h"), (-2, "codex", "wk")] {
+                let p = moved(shift, vendor, label)
+                try assertEqual(p.rate, 0.02, accuracy: 1e-9)
+                try assertEqual(
+                    p.projectedFraction(spentSinceAnchor: 2.5, now: t0.addingTimeInterval(700)), 0.26, accuracy: 1e-9
+                )
+            }
+        }
+
+        failures += check("a reset that moves further belongs to another window") {
+            // An unused Codex session starts over on every poll, at least a minute later.
+            for (shift, vendor, label) in [(1.5, "claude", "5h"), (2, "codex", "5h"), (3, "codex", "wk"), (60, "codex", "5h")] {
+                try assertTrue(moved(shift, vendor, label).rate == nil, "\(vendor) \(label) \(shift)")
+            }
+        }
+
+        failures += check("samples without a reset time stay in one window until one appears") {
+            var p = UsageProjection()
+            p.anchor(fraction: 0.10, resetAt: nil, at: t0)
+            p.anchor(fraction: 0.20, resetAt: nil, at: t0.addingTimeInterval(300))
+            p.learn(dollarsBetween: 5)
+            try assertEqual(p.rate, 0.02, accuracy: 1e-9)
+            p.anchor(fraction: 0.21, resetAt: reset, at: t0.addingTimeInterval(600))
+            try assertTrue(p.rate == nil)
+        }
+
         failures += check("an anchor past its own reset projects nothing") {
             let p = projection()
             try assertTrue(
@@ -171,5 +209,12 @@ enum UsageProjectionSuite {
         }
 
         return failures
+    }
+}
+
+private extension UsageProjection {
+    /// Checks that are not about the vendor's reset times sample a Claude session.
+    mutating func anchor(fraction: Double, resetAt: Date?, at date: Date) {
+        anchor(fraction: fraction, resetAt: resetAt, at: date, vendor: "claude", label: "5h")
     }
 }

@@ -100,8 +100,10 @@ struct DashboardTrend {
     // expired windows, even if the next reported timestamp is very close.
     // Claude countdowns drift by fractions of a second, so it gets one second
     // by default and the others none. Pass `tolerance` only to override that.
-    static func sameReset(_ previous: Date, _ reset: Date, vendor: String?, label: String,
+    // Two readings without a reset time count as one window.
+    static func sameReset(_ previous: Date?, _ reset: Date?, vendor: String?, label: String,
                           observed: Date, tolerance: TimeInterval? = nil) -> Bool {
+        guard let previous, let reset else { return previous == reset }
         let usual: TimeInterval = vendor == "claude" ? 1 : 0
         let allowed = vendor == "codex" && label == "wk" ? 2 : tolerance ?? usual
         return previous > observed && reset > observed && abs(previous.timeIntervalSince(reset)) <= allowed
