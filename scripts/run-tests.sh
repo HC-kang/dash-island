@@ -22,6 +22,7 @@ swiftc \
   -target "arm64-apple-macos13.0" \
   -parse-as-library \
   -O \
+  -j 6 \
   -framework Combine \
   -framework Security \
   -framework ServiceManagement \
