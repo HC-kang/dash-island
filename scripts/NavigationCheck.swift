@@ -208,7 +208,35 @@ enum NavigationCheck {
         window.close()
         precondition(nav.settings == nil && window.contentViewController == nil)
         try islandScroll()
+        signInWindow()
         print("PASS: notch dashboard and settings, excluded account detail, one window, six pages, protected draft, detail click, exact account, missing account, close")
+    }
+
+    /// Cancel stays in reach while the browser with the sign-in page is in front.
+    static func signInWindow() {
+        let dialogs = IslandDialogController.shared
+        var cancelled = 0
+        dialogs.showProgress(title: "Sign in again", message: "Sample", vendorID: "codex") { cancelled += 1 }
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .islandDialog }),
+              let area = NotchInfo.preferredScreen()?.visibleFrame else { fatalError("Missing sign-in window") }
+        window.alphaValue = 0.01
+        window.ignoresMouseEvents = true
+        settle()
+        func browserComesForward() {
+            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: NSApp)
+            settle()
+        }
+        let form = window.frame
+        browserComesForward()
+        precondition(window.isVisible && !window.hidesOnDeactivate, "Cancel must not leave with the app")
+        precondition(window.collectionBehavior.contains(.canJoinAllSpaces), "The browser may be on another Space")
+        precondition(!window.frame.intersects(form) && area.contains(window.frame), "The sign-in form must stay clear")
+        window.setFrameOrigin(form.origin)
+        browserComesForward()
+        precondition(window.frame == form, "A window the user moved must stay there")
+        click(window, at: NSPoint(x: window.frame.width - 43, y: 33))
+        precondition(cancelled == 1 && !dialogs.isProgressOpen && !window.isVisible, "Cancel must end the login once")
+        print("PASS: sign-in window stays beside the browser, Cancel ends the login")
     }
 
     /// Exercise the real island in the disposable home, without posting system events.
