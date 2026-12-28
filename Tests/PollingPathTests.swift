@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// Poll-path policy that is not part of the due/interval math.
 enum PollingPathSuite {
@@ -144,20 +145,19 @@ enum PollingPathSuite {
         private(set) var running = 0
         private(set) var peak = 0
         func enter() { running += 1; peak = max(peak, running) }
-        private(set) var done = 0
-        func leave() { running -= 1; done += 1 }
+        func leave() { running -= 1 }
     }
 
     static func runAsync() async -> Int {
         var failures = 0
 
-        // Item 0 is slow: it ends only after the other four (5 s cap). Fixed
-        // pairs made items 2…4 wait for it; a sliding window keeps the other
-        // slot busy and hands results over on arrival. A signal, not a fixed
-        // sleep, so a slow CI runner cannot reorder the finishes.
+        // Item 0 is slow: it ends only after the other four results arrived (5 s cap).
+        // Fixed pairs made items 2…4 wait for it; a sliding window keeps the other
+        // slot busy and hands results over on arrival. It watches the results, not
+        // the finished work: item 4 can be done and still arrive after item 0.
         let gauge = Gauge()
         var started: [Int] = []
-        var finished: [Int] = []
+        let finished = OSAllocatedUnfairLock(initialState: [Int]())
         await UsageOrchestrator.forEachBounded(
             Array(0..<5),
             limit: 2,
@@ -168,7 +168,7 @@ enum PollingPathSuite {
             work: { item -> Int in
                 await gauge.enter()
                 if item == 0 {
-                    for _ in 0..<500 where await gauge.done < 4 {
+                    for _ in 0..<500 where finished.withLock({ $0.count }) < 4 {
                         try? await Task.sleep(nanoseconds: 10_000_000)
                     }
                 } else {
@@ -177,13 +177,13 @@ enum PollingPathSuite {
                 await gauge.leave()
                 return item
             },
-            finish: { _, result in finished.append(result) }
+            finish: { _, result in finished.withLock { $0.append(result) } }
         )
         let peak = await gauge.peak
         failures += check("bounded fetch: a slow account holds one slot, not the batch") {
             try assertEqual(started, [0, 1, 2, 3, 4])
             try assertEqual(peak, 2)
-            try assertEqual(finished, [1, 2, 3, 4, 0])
+            try assertEqual(finished.withLock { $0 }, [1, 2, 3, 4, 0])
         }
 
         // `start` returning nil skips the item without spending a slot.
