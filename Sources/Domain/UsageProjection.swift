@@ -8,6 +8,11 @@ import Foundation
 /// identity, so we learn how far one captured dollar moves the primary window,
 /// then extend the ring by that much until the next real sample lands.
 ///
+/// The rate is window movement over captured dollars, each summed over every
+/// interval with captured calls. An active account is polled every minute or two,
+/// so most intervals end on the same whole percent. They count too: learning from
+/// the big steps alone set the rate several times too high.
+///
 /// Rules that keep this honest — the projection is a hint, never a reading:
 /// - Every API sample re-anchors, so a projection never outlives one interval.
 /// - It is never written to last-good and never feeds the burn smoother.
@@ -15,12 +20,14 @@ import Foundation
 /// - A window reset drops the anchor; the new window starts from the API value.
 /// - `maxProjectedGain` bounds a wrong rate, so a bad fit cannot run to 100%.
 ///
-/// Known under-counts (all in the same direction — the projection lags, it never
-/// overshoots): calls from processes started before telemetry was installed, use
-/// from claude.ai web or mobile, and rows the collector stored without a price.
+/// Not captured: calls from processes started before telemetry was installed, use
+/// from claude.ai web or mobile, and rows stored without a price. The projection
+/// misses them. If they move the window while captured calls run, the learned rate
+/// is too high until later intervals outweigh it.
 struct UsageProjection: Equatable, Sendable {
-    /// Learned primary-window fraction per captured dollar. Nil until we fit one.
-    var rate: Double?
+    /// Primary-window movement and captured dollars of the learned intervals.
+    private(set) var learnedMove: Double = 0
+    private(set) var learnedDollars: Double = 0
     /// Last API sample: its used fraction and the instant we read it.
     var anchorFraction: Double = 0
     var anchorAt: Date = .distantPast
@@ -36,33 +43,22 @@ struct UsageProjection: Equatable, Sendable {
     /// need frequent reads while the number is actually moving.
     var spentSinceAnchor: Double = 0
 
-    /// Smallest API movement worth dividing by. The API reports whole percent,
-    /// so a 1% step is one quantum of noise and a terrible denominator.
-    static let minLearnableDelta = 0.02
-    /// EWMA weight for a new fit. Low, because the model mix shifts constantly.
-    static let smoothing = 0.3
+    /// Movement a rate needs: more than one step. The API reports whole percent,
+    /// so a single step can stand for almost nothing or for nearly two points.
+    static let minLearnedMove = 0.015
+    /// Further movement after which an interval counts half, because the model mix
+    /// shifts constantly. Movement, not time or polls, so the rate does not depend
+    /// on how often we ask or on how long the account rests.
+    static let halfLife = 0.05
     /// Hard ceiling on how far a projection may run past its anchor.
     static let maxProjectedGain = 0.25
     /// Ignore a fit from a gap this long — the anchor pair is too coarse to trust.
     static let maxLearnableGap: TimeInterval = 2 * 60 * 60
 
-    /// Rate implied by two consecutive API samples of the same window.
-    static func learnedRate(
-        previousFraction: Double,
-        currentFraction: Double,
-        dollarsBetween: Double
-    ) -> Double? {
-        let delta = currentFraction - previousFraction
-        guard delta >= minLearnableDelta, dollarsBetween > 0 else { return nil }
-        let rate = delta / dollarsBetween
-        guard rate.isFinite, rate > 0 else { return nil }
-        return rate
-    }
-
-    /// Fold a fresh fit into the EWMA.
-    func blending(_ candidate: Double) -> Double {
-        guard let rate else { return candidate }
-        return rate * (1 - Self.smoothing) + candidate * Self.smoothing
+    /// Learned primary-window fraction per captured dollar. Nil until the window moved enough.
+    var rate: Double? {
+        guard learnedMove >= Self.minLearnedMove, learnedDollars > 0 else { return nil }
+        return learnedMove / learnedDollars
     }
 
     /// Where to draw the projected end of the primary ring, if anywhere.
@@ -90,7 +86,10 @@ struct UsageProjection: Equatable, Sendable {
             // New window (or first ever sample): nothing comparable to fit.
             pendingPreviousFraction = nil
             pendingPreviousAt = nil
-            if !sameWindow { rate = nil }
+            if !sameWindow {
+                learnedMove = 0
+                learnedDollars = 0
+            }
         }
         anchorFraction = fraction
         anchorAt = date
@@ -121,16 +120,15 @@ struct UsageProjection: Equatable, Sendable {
     /// Consume a pending pair once the caller has summed the spend across it.
     mutating func learn(dollarsBetween: Double) {
         guard let previous = pendingPreviousFraction, let since = pendingPreviousAt else { return }
-        defer {
-            pendingPreviousFraction = nil
-            pendingPreviousAt = nil
-        }
-        guard anchorAt.timeIntervalSince(since) <= Self.maxLearnableGap else { return }
-        guard let candidate = Self.learnedRate(
-            previousFraction: previous,
-            currentFraction: anchorFraction,
-            dollarsBetween: dollarsBetween
-        ) else { return }
-        rate = blending(candidate)
+        pendingPreviousFraction = nil
+        pendingPreviousAt = nil
+        // Skip what says nothing about a call: a full window cannot move, a drop is a reset
+        // that kept its time, and movement without a captured call came from elsewhere.
+        guard anchorAt.timeIntervalSince(since) <= Self.maxLearnableGap,
+              previous < 1, anchorFraction >= previous, dollarsBetween > 0 else { return }
+        let move = anchorFraction - previous
+        let kept = pow(0.5, move / Self.halfLife)
+        learnedMove = learnedMove * kept + move
+        learnedDollars = learnedDollars * kept + dollarsBetween
     }
 }
