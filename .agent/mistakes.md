@@ -274,3 +274,8 @@ Fixes:
 - `swiftc` starts `swift-frontend` in its own process group. A signal to the script's group misses it, and `ps`/`pgrep -g` checks do not see it either. Find leftovers by parent PID or working directory. `release.sh` kills whatever still works in the clone, and ignores further signals during the cleanup.
 - `spctl --assess --verbose=2` omits `origin=`; `spctl -a -vv` prints it. Run a documented command before writing down its expected output.
 - `smoke-preview.sh` fails when another window covers the preview: the dashboard loads data only while its window is visible.
+
+## 2026-12-28. 순서를 보는 테스트가 드물게 실패
+
+- `bounded fetch: a slow account holds one slot, not the batch`가 CI에서 한 번 실패했다. 느린 항목은 다른 네 항목의 일이 끝난 수를 보고 끝났다. 네 번째 일이 끝나고 그 결과가 넘어가기 전에 느린 항목의 결과가 먼저 넘어갈 수 있었다. 지금은 넘어온 결과의 수를 본다.
+- 순서를 확인하는 테스트의 신호는 확인하려는 값 자체로 둔다. 기다리는 간격(10ms)을 없애고 4,000번 돌리면 드문 경쟁이 드러난다. 고치기 전에는 99번 어긋났고 고친 뒤에는 0번이었다.

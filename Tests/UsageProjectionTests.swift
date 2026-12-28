@@ -27,6 +27,49 @@ enum UsageProjectionSuite {
             p.anchor(fraction: 0.11, resetAt: reset, at: t0.addingTimeInterval(120))
             p.learn(dollarsBetween: 2.0)
             try assertTrue(p.rate == nil)
+            // The second step says enough, even though no single step was larger.
+            p.anchor(fraction: 0.12, resetAt: reset, at: t0.addingTimeInterval(240))
+            p.learn(dollarsBetween: 2.0)
+            try assertEqual(p.rate, 0.005, accuracy: 1e-9)
+        }
+
+        /// Burns $1 a minute at a real rate of 0.0023/$ and samples whole percents every `minutes`.
+        func burned(every minutes: Int, for total: Int) -> UsageProjection {
+            var p = UsageProjection()
+            for minute in stride(from: 0, through: total, by: minutes) {
+                let used = 0.10 + 0.0023 * Double(minute)
+                p.anchor(fraction: (used * 100).rounded(.down) / 100, resetAt: t0.addingTimeInterval(7 * 86_400),
+                         at: t0.addingTimeInterval(Double(minute) * 60))
+                p.learn(dollarsBetween: Double(minutes))
+            }
+            return p
+        }
+
+        failures += check("polls that end on the same whole percent count, however often we ask") {
+            // At one or two minutes no poll ever sees two points, at fifteen most see three or four.
+            for minutes in [1, 2, 5, 15] {
+                try assertEqual(burned(every: minutes, for: 300).rate, 0.0023, accuracy: 0.0023 * 0.1)
+            }
+        }
+
+        failures += check("a burst does not set the rate for the quiet polls around it") {
+            var p = burned(every: 1, for: 120)
+            // One poll jumps three points for the same dollar, then the account goes on as before.
+            p.anchor(fraction: p.anchorFraction + 0.03, resetAt: p.windowResetAt, at: p.anchorAt.addingTimeInterval(60))
+            p.learn(dollarsBetween: 1)
+            try assertTrue((p.rate ?? 1) < 0.0023 * 2, "\(p.rate ?? 0)")
+        }
+
+        failures += check("a poll that says nothing about a call teaches nothing") {
+            let known = projection()                                  // 0.02/$
+            // Movement without a captured call, a reset that kept its time, spend while the window is full.
+            for (from, to, dollars) in [(0.20, 0.35, 0.0), (0.20, 0.0, 5.0), (1.0, 1.0, 5.0)] {
+                var p = known
+                p.anchor(fraction: from, resetAt: reset, at: t0.addingTimeInterval(600))
+                p.anchor(fraction: to, resetAt: reset, at: t0.addingTimeInterval(900))
+                p.learn(dollarsBetween: dollars)
+                try assertEqual(p.rate, 0.02, accuracy: 1e-9)
+            }
         }
 
         failures += check("rate fits from a real move and projects forward") {
@@ -83,13 +126,13 @@ enum UsageProjectionSuite {
             try assertTrue(p.rate == nil)
         }
 
-        /// Learns 0.02/$ from two samples whose reset moved by `shift`, then samples once more.
+        /// Learns 0.02/$ from three samples. The reset of the second moved by `shift`.
         func moved(_ shift: TimeInterval, _ vendor: VendorID, _ label: String) -> UsageProjection {
             var p = UsageProjection()
             for (i, used) in [0.10, 0.20, 0.21].enumerated() {
                 p.anchor(fraction: used, resetAt: reset.addingTimeInterval(i == 1 ? shift : 0),
                          at: t0.addingTimeInterval(Double(i) * 300), vendor: vendor, label: label)
-                p.learn(dollarsBetween: 5)
+                p.learn(dollarsBetween: i == 1 ? 5 : 0.5)
             }
             return p
         }
@@ -135,13 +178,12 @@ enum UsageProjectionSuite {
             )
         }
 
-        failures += check("rate blends instead of jumping to the newest fit") {
-            var p = projection()                          // 0.02/$
-            p.anchor(fraction: 0.40, resetAt: reset, at: t0.addingTimeInterval(600))
-            p.learn(dollarsBetween: 2.0)                  // candidate 0.10/$
-            let expected = 0.02 * (1 - UsageProjection.smoothing)
-                + 0.10 * UsageProjection.smoothing
-            try assertEqual(p.rate, expected, accuracy: 1e-9)
+        failures += check("an interval counts half once the window moved five more points") {
+            var p = projection()                          // 10 points for $5
+            p.anchor(fraction: 0.25, resetAt: reset, at: t0.addingTimeInterval(600))
+            p.learn(dollarsBetween: 5)                    // 5 points for $5
+            // Half of the first interval plus the second: 5 + 5 points for $2.50 + $5.
+            try assertEqual(p.rate, 0.10 / 7.5, accuracy: 1e-9)
         }
 
         failures += check("a stale sample pair is not fitted") {
