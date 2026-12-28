@@ -24,14 +24,16 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
     private var outcome: Outcome = .cancelled
     private var progressCancel: (() -> Void)?
     private var progressPanel: NSPanel?
+    /// Made room for the browser. From then on the window stays where the user drags it.
+    private var progressAside = false
 
     private init() {
         let panel = Self.makePanel()
         super.init(window: panel)
         adopt(panel)
-        // Dialog panels hide while the app is inactive (e.g. during browser login)
-        // and come back on activation. Release the island meanwhile; a hidden
-        // panel must not hold it expanded over the other app.
+        // Modal dialogs hide while the app is inactive and come back on activation.
+        // The sign-in window stays, but out of the browser's way. Release the island
+        // for both; nothing may hold it expanded over the other app.
         let center = NotificationCenter.default
         for (name, visible) in [
             (NSApplication.didResignActiveNotification, false),
@@ -41,6 +43,7 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
                 Task { @MainActor in
                     let dialogs = IslandDialogController.shared
                     guard dialogs.isOpen || dialogs.isProgressOpen else { return }
+                    if !visible { dialogs.moveProgressAside() }
                     center.post(.dashIslandDialogOpenChanged, visible)
                 }
             }
@@ -155,6 +158,8 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
     }
 
     /// Non-modal progress while CLI login runs. Cancel invokes `onCancel` once.
+    /// The login happens in a browser or Terminal, maybe on another Space, so the
+    /// window stays up there too.
     func showProgress(
         title: String,
         message: String,
@@ -182,16 +187,28 @@ final class IslandDialogController: NSWindowController, NSWindowDelegate {
             defer: false
         )
         Self.applyChrome(to: panel)
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.contentViewController = Self.host(view)
         panel.setContentSize(NSSize(width: Self.width, height: vendorID == nil ? 180 : 200))
         Self.place(panel, raisedBy: 40)
 
         progressPanel = panel
+        progressAside = false
         isProgressOpen = true
         NotificationCenter.default.post(.dashIslandDialogOpenChanged, true)
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
         panel.orderFrontRegardless()
+    }
+
+    /// Bottom right, once per login. The page has its form in the middle, and
+    /// password managers open from the browser's toolbar at the top right.
+    private func moveProgressAside() {
+        guard let panel = progressPanel, !progressAside,
+              let area = NotchInfo.preferredScreen()?.visibleFrame else { return }
+        progressAside = true
+        panel.setFrameOrigin(NSPoint(x: area.maxX - panel.frame.width - 16, y: area.minY + 16))
     }
 
     func hideProgress() {
