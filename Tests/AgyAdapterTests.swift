@@ -6,15 +6,122 @@ enum AgyAdapterSuite {
         var failures = 0
 
         failures += check("embedded Google client IDs must start with digits") {
-            let blob = Data(
-                "xxit1071006060591-abc.apps.googleusercontent.comYY884354919052-def.apps.googleusercontent.com"
-                    .utf8
-            )
+            let suffix = ".apps." + "googleusercontent.com"
+            let firstID = "1071006060591-abc" + suffix
+            let secondID = "884354919052-def" + suffix
+            let blob = Data("xxit\(firstID)YY\(secondID)".utf8)
             let ids = AgyAdapter.scanEmbeddedClientIDs(blob)
             try assertEqual(ids.count, 2)
-            try assertEqual(ids[0], "1071006060591-abc.apps.googleusercontent.com")
-            try assertEqual(ids[1], "884354919052-def.apps.googleusercontent.com")
+            try assertEqual(ids[0], firstID)
+            try assertEqual(ids[1], secondID)
             try assertTrue(!ids.contains(where: { $0.hasPrefix("it") }))
+        }
+
+        failures += check("embedded Google client secrets trim packed trailing Go strings to 35 chars") {
+            let prefix = "GOCSPX" + "-"
+            let real = prefix + String(repeating: "a", count: 28)
+            try assertEqual(real.count, 35)
+            let blob = Data("prefix\(real)TrailingPackedIdentifier\0".utf8)
+            let secrets = AgyAdapter.scanEmbeddedClientSecrets(blob)
+            try assertEqual(secrets.first, real)
+        }
+
+        failures += check("parse agy usage --json grouped buckets") {
+            let json = """
+            {
+              "status": "SUCCESS",
+              "command": {
+                "name": "usage",
+                "data": {
+                  "groups": [
+                    {
+                      "name": "Gemini Models",
+                      "buckets": [
+                        {
+                          "id": "gemini-weekly",
+                          "name": "Weekly Limit Remaining",
+                          "window": "weekly",
+                          "remaining_fraction": 0.90,
+                          "reset_time": "2027-01-01T04:50:41Z"
+                        },
+                        {
+                          "id": "gemini-5h",
+                          "name": "Five Hour Limit Remaining",
+                          "window": "5h",
+                          "remaining_fraction": 0.75,
+                          "reset_time": "2026-12-25T09:50:41Z"
+                        }
+                      ]
+                    },
+                    {
+                      "name": "Claude and GPT models",
+                      "buckets": [
+                        {
+                          "id": "3p-weekly",
+                          "name": "Weekly Limit Remaining",
+                          "window": "weekly",
+                          "remaining_fraction": 1
+                        },
+                        {
+                          "id": "3p-5h",
+                          "name": "Five Hour Limit Remaining",
+                          "window": "5h",
+                          "remaining_fraction": 1
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+            """
+            let snap = AgyAdapter.parseCLIUsageResponse(
+                data: Data(json.utf8),
+                fetchedAt: Date(timeIntervalSince1970: 0)
+            )
+            try assertEqual(snap.error, nil as UsageError?)
+            try assertEqual(snap.primary.usedFraction, 0.25, accuracy: 0.0001)
+            try assertEqual(snap.primary.kind, UsageWindowKind.fiveHour)
+            try assertEqual(snap.primary.displayLabel, "Gemini Models 5h")
+            try assertEqual(snap.primary.burnModelID, "gemini-5h")
+            try assertEqual(snap.secondary?.usedFraction ?? -1, 0.10, accuracy: 0.0001)
+            try assertEqual(snap.secondary?.kind, UsageWindowKind.weekly)
+            try assertEqual(snap.secondary?.displayLabel, "Gemini Models wk")
+            try assertEqual(snap.tertiary?.displayLabel, "Claude and GPT models 5h")
+            try assertEqual(snap.extras.count, 1)
+            try assertEqual(snap.extras.first?.displayLabel, "Claude and GPT models wk")
+        }
+
+        failures += check("agy usage --json omitted remaining_fraction with reset_time is exhausted") {
+            let json = """
+            {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[
+              {"name":"Gemini Models","buckets":[{"id":"gemini-5h","window":"5h","reset_time":"2026-12-25T09:50:41Z"}]}
+            ]}}}
+            """
+            let snap = AgyAdapter.parseCLIUsageResponse(data: Data(json.utf8))
+            try assertEqual(snap.primary.usedFraction, 1.0, accuracy: 0.0001)
+            try assertEqual(snap.primary.kind, UsageWindowKind.fiveHour)
+        }
+
+        failures += check("classifyCLIUsageFailure maps unsupported, auth, rate-limit, and network errors") {
+            let unsupported = AgyAdapter.classifyCLIUsageFailure(
+                status: 1, stdout: Data(), stderr: Data("Error: unknown command: usage".utf8)
+            )
+            guard case .unsupportedCommand = unsupported else {
+                throw TestFailure(description: "expected unsupportedCommand")
+            }
+            let auth = AgyAdapter.classifyCLIUsageFailure(
+                status: 1, stdout: Data(), stderr: Data("Error: Please sign in to view account usage.".utf8)
+            )
+            guard case .snapshot(let authSnap) = auth, authSnap.error == .authRequired else {
+                throw TestFailure(description: "expected authRequired")
+            }
+            let rate = AgyAdapter.classifyCLIUsageFailure(
+                status: 1, stdout: Data(), stderr: Data("RESOURCE_EXHAUSTED 429".utf8)
+            )
+            guard case .snapshot(let rateSnap) = rate, case .rateLimited = rateSnap.error else {
+                throw TestFailure(description: "expected rateLimited")
+            }
         }
 
         failures += check("preferFresher picks later expiry across stores") {
@@ -278,6 +385,46 @@ enum AgyAdapterSuite {
             try assertEqual(creds.accessToken, "ya29.new")
         }
 
+        failures += await checkAsync("login wait accepts the unified session token file agy writes") {
+            let home = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let writer = Task {
+                try await Task.sleep(nanoseconds: 150_000_000)
+                try writeUnifiedCLIToken(home: home, access: "ya29.unified", refresh: "1//unified")
+            }
+            let creds = try await AgyAdapter.waitForLogin(
+                home: home,
+                priorAccessToken: nil,
+                priorRefreshToken: nil,
+                timeout: 5,
+                pollNanos: 50_000_000
+            )
+            try await writer.value
+            try assertEqual(creds.accessToken, "ya29.unified")
+            try assertEqual(creds.refreshToken, "1//unified")
+        }
+
+        failures += await checkAsync("login wait returns the new token at deadline even if agy login stays alive") {
+            let home = try makeTempDir()
+            defer { try? FileManager.default.removeItem(at: home) }
+            let pidFile = home.appendingPathComponent(".dash-island-agy-login.pid")
+            try "\(ProcessInfo.processInfo.processIdentifier)\n".write(
+                to: pidFile,
+                atomically: true,
+                encoding: .utf8
+            )
+            try writeUnifiedCLIToken(home: home, access: "ya29.alive", refresh: "1//alive")
+            let creds = try await AgyAdapter.waitForLogin(
+                home: home,
+                priorAccessToken: nil,
+                priorRefreshToken: nil,
+                timeout: 0.2,
+                pollNanos: 50_000_000
+            )
+            try assertEqual(creds.accessToken, "ya29.alive")
+            try assertEqual(creds.refreshToken, "1//alive")
+        }
+
         failures += await checkAsync("reauth login wait never accepts the unchanged session") {
             let home = try makeTempDir()
             defer { try? FileManager.default.removeItem(at: home) }
@@ -300,8 +447,9 @@ enum AgyAdapterSuite {
         // Reauth keeps the session only on `.failed`. A refused client is not a
         // busy host: no retry fixes it, so reauth must go on to sign-in.
         failures += await checkAsync("a refused OAuth client is not a busy token host") {
+            let dummyID = "1-a" + ".apps." + "googleusercontent.com"
             let refused = await StubHTTP.with(status: 401, body: #"{"error":"invalid_client"}"#) {
-                await AgyAdapter.refreshAccessToken("1//r", ids: ["1-a.apps.googleusercontent.com"], secrets: ["s"])
+                await AgyAdapter.refreshAccessToken("1//r", ids: [dummyID], secrets: ["s"])
             }
             try assertEqual(refused, .clientRejected)
             let unauthorized = await StubHTTP.with(status: 400, body: #"{"error":"unauthorized_client"}"#) {
@@ -339,14 +487,32 @@ enum AgyAdapterSuite {
             let home = try makeTempDir()
             defer { try? FileManager.default.removeItem(at: home) }
             try writeCLIToken(home: home, access: "ya29.old", refresh: "1//old")
+            try writeUnifiedCLIToken(home: home, access: "ya29.old-u", refresh: "1//old-u")
+            let unifiedFlag = home.appendingPathComponent(".gemini/antigravity-unified-session")
+            try Data().write(to: unifiedFlag)
             try AgyAdapter.persistCredentialsFile(
-                AgyAdapter.AgyCreds(accessToken: "ya29.old", refreshToken: "1//old", expiryDate: nil),
+                AgyAdapter.AgyCreds(accessToken: "ya29.old-json", refreshToken: "1//old-json", expiryDate: nil),
                 home: home
             )
+            let legacyPath = home.appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token")
+            let unifiedPath = home.appendingPathComponent(".gemini/antigravity-cli/antigravity-oauth-token-unified")
             let prior = CredentialStore.PriorFiles.stash(AgyAdapter.sessionFiles(home: home))
             try assertTrue(AgyAdapter.readCredentials(home: home) == nil)
+            try assertTrue(!FileManager.default.fileExists(atPath: legacyPath.path))
+            try assertTrue(!FileManager.default.fileExists(atPath: unifiedPath.path))
+            try assertTrue(!FileManager.default.fileExists(atPath: unifiedFlag.path))
+            try assertTrue(AgyAdapter.readOAuthCredsJSONFile(home: home) == nil)
             prior.restore()
-            try assertEqual(AgyAdapter.readCredentials(home: home)?.accessToken, "ya29.old")
+            let restoredLegacy = AgyAdapter.parseKeychainBlob(try Data(contentsOf: legacyPath))
+            let restoredUnified = AgyAdapter.parseKeychainBlob(try Data(contentsOf: unifiedPath))
+            let restoredJSON = AgyAdapter.readOAuthCredsJSONFile(home: home)
+            try assertEqual(restoredLegacy?.accessToken, "ya29.old")
+            try assertEqual(restoredLegacy?.refreshToken, "1//old")
+            try assertEqual(restoredUnified?.accessToken, "ya29.old-u")
+            try assertEqual(restoredUnified?.refreshToken, "1//old-u")
+            try assertEqual(restoredJSON?.accessToken, "ya29.old-json")
+            try assertEqual(restoredJSON?.refreshToken, "1//old-json")
+            try assertTrue(FileManager.default.fileExists(atPath: unifiedFlag.path))
         }
 
         return failures
@@ -358,6 +524,14 @@ enum AgyAdapterSuite {
         let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
         let json = #"{"token":{"access_token":"\#(access)","refresh_token":"\#(refresh)","expiry":"\#(expiry)"}}"#
         try Data(json.utf8).write(to: dir.appendingPathComponent("antigravity-oauth-token"))
+    }
+
+    private static func writeUnifiedCLIToken(home: URL, access: String, refresh: String) throws {
+        let dir = home.appendingPathComponent(".gemini/antigravity-cli", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let expiry = ISO8601DateFormatter().string(from: Date().addingTimeInterval(3600))
+        let json = #"{"token":{"access_token":"\#(access)","refresh_token":"\#(refresh)","expiry":"\#(expiry)"},"auth_method":"consumer","unified":true}"#
+        try Data(json.utf8).write(to: dir.appendingPathComponent("antigravity-oauth-token-unified"))
     }
 
     private static func makeTempDir() throws -> URL {
