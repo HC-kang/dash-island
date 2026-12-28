@@ -1,7 +1,7 @@
 import Foundation
 
 /// One usage sample for burn estimation (usually `preferredBurnWindow`).
-struct BurnSample: Equatable, Sendable {
+struct BurnSample: Equatable, Sendable, UsageCounters {
     var usedFraction: Double
     var at: Date
     var resetAt: Date?
@@ -10,13 +10,6 @@ struct BurnSample: Equatable, Sendable {
     var usedTokens: Int64? = nil
     var limitTokens: Int64? = nil
     var model: String? = nil
-
-    var hasAbsoluteCounters: Bool {
-        guard let usedTokens, let limitTokens, limitTokens > 0, usedTokens >= 0 else {
-            return false
-        }
-        return true
-    }
 }
 
 /// Burn vs cruise — **rate over time**, not total used.
@@ -186,17 +179,7 @@ struct BurnSmoother: Equatable, Sendable {
     mutating func push(_ sample: BurnSample, tau: TimeInterval = BurnRate.defaultTau) -> BurnRate {
         // Period rollover: large absolute drop, or same-kind reset jump.
         // Do NOT wipe when switching weekly% → monthly counters (different resetAt).
-        if shouldReset(for: sample) {
-            samples.removeAll()
-            shortRatio = 0
-            longRatio = 0
-            lastUpdateAt = nil
-            lastPositiveAt = nil
-            lastIncreaseAt = nil
-            lastSampleAt = nil
-            seeded = false
-            lastQuantized = false
-        }
+        if shouldReset(for: sample) { clearWindow() }
 
         // Once we have absolute-counter history, ignore coarse %-only samples
         // (weekly integer %). They use a different reset and would zero the needle.
@@ -280,19 +263,25 @@ struct BurnSmoother: Equatable, Sendable {
     }
 
     mutating func reset() {
+        clearWindow()
+        lastLocalCallAt = nil
+    }
+
+    // MARK: Private
+
+    /// Forget the samples of a window that rolled over. A local call is not
+    /// one of them: it still marks the account as recently used.
+    private mutating func clearWindow() {
         samples.removeAll()
         shortRatio = 0
         longRatio = 0
         lastUpdateAt = nil
         lastPositiveAt = nil
         lastIncreaseAt = nil
-        lastLocalCallAt = nil
         lastSampleAt = nil
         seeded = false
         lastQuantized = false
     }
-
-    // MARK: Private
 
     /// Last sample that differs enough for a signal, within 45 minutes.
     private func baselineSample(for current: BurnSample) -> BurnSample? {
@@ -318,8 +307,13 @@ struct BurnSmoother: Equatable, Sendable {
         longDt: TimeInterval,
         tau: TimeInterval
     ) {
-        let longTau = tau
-        let shortTau = BurnRate.shortTau
+        /// Move both averages toward `instant`. `slow` stretches the time constants.
+        func ease(toward instant: Double, slow: (short: Double, long: Double) = (1, 1)) {
+            shortRatio = BurnRate.ewmaStep(previous: shortRatio, instant: instant,
+                                           dt: max(shortDt, 1), tau: BurnRate.shortTau * slow.short)
+            longRatio = BurnRate.ewmaStep(previous: longRatio, instant: instant,
+                                          dt: max(longDt, 1), tau: tau * slow.long)
+        }
         if let rInst {
             if rInst > 0 {
                 lastPositiveAt = at
@@ -329,52 +323,19 @@ struct BurnSmoother: Equatable, Sendable {
                     longRatio = min(capped, 1.5) // don't seed long at redline from one tick
                     seeded = true
                 } else {
-                    shortRatio = BurnRate.ewmaStep(
-                        previous: shortRatio,
-                        instant: capped,
-                        dt: max(shortDt, 1),
-                        tau: shortTau
-                    )
-                    longRatio = BurnRate.ewmaStep(
-                        previous: longRatio,
-                        instant: capped,
-                        dt: max(longDt, 1),
-                        tau: longTau
-                    )
+                    ease(toward: capped)
                 }
             } else if seeded {
                 // Explicit drop in usage — ease toward rest.
                 lastPositiveAt = nil
-                shortRatio = BurnRate.ewmaStep(
-                    previous: shortRatio,
-                    instant: 0,
-                    dt: max(shortDt, 1),
-                    tau: shortTau
-                )
-                longRatio = BurnRate.ewmaStep(
-                    previous: longRatio,
-                    instant: 0,
-                    dt: max(longDt, 1),
-                    tau: longTau
-                )
+                ease(toward: 0)
             }
         } else if seeded {
             // Flat: HOLD the needle. Only decay after prolonged idle.
             if let lastPositiveAt,
                at.timeIntervalSince(lastPositiveAt) >= Self.idleBeforeDecay
             {
-                shortRatio = BurnRate.ewmaStep(
-                    previous: shortRatio,
-                    instant: 0,
-                    dt: max(shortDt, 1),
-                    tau: shortTau * 2
-                )
-                longRatio = BurnRate.ewmaStep(
-                    previous: longRatio,
-                    instant: 0,
-                    dt: max(longDt, 1),
-                    tau: longTau * 3
-                )
+                ease(toward: 0, slow: (2, 3))
             }
         }
     }

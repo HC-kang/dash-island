@@ -81,13 +81,22 @@ struct WindowUsage: Codable, Equatable, Sendable {
         return kind.shortLabel
     }
 
+}
+
+/// Absolute token counters, when the vendor sends them.
+protocol UsageCounters {
+    var usedTokens: Int64? { get }
+    var limitTokens: Int64? { get }
+}
+
+extension UsageCounters {
     var hasAbsoluteCounters: Bool {
-        guard let usedTokens, let limitTokens, limitTokens > 0, usedTokens >= 0 else {
-            return false
-        }
-        return true
+        guard let usedTokens, let limitTokens else { return false }
+        return limitTokens > 0 && usedTokens >= 0
     }
 }
+
+extension WindowUsage: UsageCounters {}
 
 struct UsageSnapshot: Codable, Equatable, Sendable {
     var primary: WindowUsage
@@ -137,20 +146,8 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     /// a monthly `used`/`limit` secondary exists (rings still show both).
     /// `tertiary` / `extras` never participate.
     var preferredBurnWindow: WindowUsage {
-        let windows: [WindowUsage] = {
-            var list = [primary]
-            if let secondary { list.append(secondary) }
-            return list
-        }()
-
-        func first(_ kind: UsageWindowKind) -> WindowUsage? {
-            windows.first { $0.kind == kind }
-        }
-
-        if let fiveHour = first(.fiveHour) { return fiveHour }
-        if let weekly = first(.weekly) { return weekly }
-        if let monthly = first(.monthly) { return monthly }
-        return primary
+        let kinds: [UsageWindowKind] = [.fiveHour, .weekly, .monthly]
+        return kinds.lazy.compactMap { kind in ownWindows.first { $0.kind == kind } }.first ?? primary
     }
 }
 
@@ -225,6 +222,11 @@ enum BurnSignalSource: String, Equatable, Sendable {
     case local
     case both
 
+    func merged(with other: Self) -> Self {
+        if self == .none || self == other { return other }
+        return other == .none ? self : .both
+    }
+
     var hoverHint: String? {
         switch self {
         case .none: return nil
@@ -246,4 +248,18 @@ enum UsageError: Codable, Equatable, Sendable {
     case parse(String)
     /// Soft / vendor-unavailable with caption.
     case unavailable(String)
+}
+
+extension UsageError: Error {}
+
+extension UsageSnapshot {
+    /// A poll that read no window: the reason over an empty ring.
+    init(failed error: UsageError, fetchedAt: Date, retryAt: Date? = nil) {
+        self.init(
+            primary: WindowUsage(usedFraction: 0, kind: .unknown),
+            fetchedAt: fetchedAt,
+            error: error,
+            retryAt: retryAt
+        )
+    }
 }

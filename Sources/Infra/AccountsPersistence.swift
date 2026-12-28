@@ -24,9 +24,7 @@ struct AccountsPersistence: Sendable {
             return []
         }
         do {
-            let decoder = JSONDecoder()
-            decoder.dateDecodingStrategy = .iso8601
-            let rows = try decoder.decode([LossyRow].self, from: data)
+            let rows = try JSONDecoder.iso8601.decode([LossyRow].self, from: data)
             let accounts = rows.compactMap(\.account)
             let skipped = rows.count - accounts.count
             if skipped > 0 {

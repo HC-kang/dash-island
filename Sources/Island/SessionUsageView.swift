@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 struct SessionUsageView: View {
     let report: SessionUsage
@@ -27,14 +26,11 @@ struct SessionUsageView: View {
                 Spacer()
                 if !projects.isEmpty {
                     Button(action: export) {
-                        Label("Export project CSV", systemImage: "square.and.arrow.up")
-                            .padding(.horizontal, 9).frame(height: 24).background(DeskColor.rule, in: Capsule())
+                        Label("Export project CSV", systemImage: "square.and.arrow.up").pill(DeskColor.rule, height: 24)
                     }.buttonStyle(.plain).help("Project CSV privacy")
                 }
                 Button(action: reload) {
-                    Label("Refresh sessions", systemImage: "arrow.clockwise")
-                        .padding(.horizontal, 9).frame(height: 24)
-                        .background(DeskColor.rule, in: Capsule())
+                    Label("Refresh sessions", systemImage: "arrow.clockwise").pill(DeskColor.rule, height: 24)
                 }.buttonStyle(.plain)
             }.font(.caption)
             if saveFailed { Text("Unable to save project usage.").foregroundStyle(IslandColor.warning) }
@@ -46,10 +42,7 @@ struct SessionUsageView: View {
                 Spacer()
                 amounts(report.linked)
             }.font(.system(size: 13, weight: .semibold))
-            GeometryReader { geo in
-                Capsule().fill(DeskColor.rule)
-                Capsule().fill(theme.accent.ink).frame(width: geo.size.width * min(1, max(0, ratio)))
-            }.frame(height: 4).accessibilityHidden(true)
+            MeterBar(share: min(1, max(0, ratio)), fill: theme.accent.ink, height: 4)
             if report.unlinked.hasData || !report.coverage.services.isEmpty {
                 DisclosureGroup(isExpanded: $showCoverage) {
                     if showCoverage {
@@ -72,7 +65,7 @@ struct SessionUsageView: View {
             } else if projects.isEmpty {
                 Text("No sessions matched").foregroundStyle(DeskColor.muted)
             }
-            Text("Session coverage note").font(.caption).foregroundStyle(DeskColor.muted)
+            Text("Session coverage note").mutedCaption()
                 .fixedSize(horizontal: false, vertical: true)
             InputReviewList(report: report, rows: rows, example: example, partial: data.partial || report.unlinked.hasData)
             ForEach(projects.prefix(limit)) { project in
@@ -85,7 +78,7 @@ struct SessionUsageView: View {
                         Image(systemName: open == project.id ? "chevron.down" : "chevron.right")
                             .font(.system(size: 10, weight: .semibold)).frame(width: 10)
                         Image(systemName: "folder").foregroundStyle(theme.accent.ink)
-                        Text(project.name).fontWeight(.semibold).lineLimit(1).truncationMode(.middle).help(project.name)
+                        Text(project.name).fontWeight(.semibold).clippedName(project.name)
                         Spacer(minLength: 4)
                         amounts(project.total)
                     }.frame(minHeight: 24).contentShape(Rectangle())
@@ -94,30 +87,20 @@ struct SessionUsageView: View {
                     ForEach(project.sessions.prefix(sessionLimit)) { entry in
                         session(entry, number: project.numbers[entry.id] ?? 0)
                     }
-                    if sessionLimit < project.sessions.count {
-                        Button("More sessions") { sessionLimit += 10 }.buttonStyle(.plain).foregroundStyle(theme.accent.ink)
-                    }
+                    MoreButton(title: "More sessions", shown: $sessionLimit, total: project.sessions.count)
                 }
             }
-            if limit < projects.count {
-                Button("More projects") { limit += 10 }.buttonStyle(.plain).foregroundStyle(theme.accent.ink)
-            }
+            MoreButton(title: "More projects", shown: $limit, total: projects.count)
         }.font(.system(size: 12)).foregroundStyle(.white)
-            .padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
+            .deskCard()
     }
 
     private func export() {
-        guard let window = UsageOverviewWindow.shared.window else { return }
         saveFailed = false
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.nameFieldStringValue = example ? "Example-Projects.csv" : "Dash-Island-Projects.csv"
-        panel.message = String(localized: "Project CSV privacy")
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do { try report.csv(data: data, example: example, interval: interval).write(to: url, options: .atomic) }
-            catch { saveFailed = true }
-        }
+        CSVExport.save(named: example ? "Example-Projects.csv" : "Dash-Island-Projects.csv",
+                       message: String(localized: "Project CSV privacy")) {
+            report.csv(data: data, example: example, interval: interval)
+        } failed: { saveFailed = true }
     }
 
     private func amounts(_ bin: DashboardActivity.Bin) -> some View {
@@ -138,7 +121,7 @@ struct SessionUsageView: View {
                     Text(row.label).fontWeight(.semibold).lineLimit(1).truncationMode(.middle)
                 }
                 Text(entry.last, format: .dateTime.month().day().hour().minute())
-                    .font(.caption).foregroundStyle(DeskColor.muted).help("Last captured call")
+                    .mutedCaption().help("Last captured call")
                 Spacer(minLength: 4)
                 amounts(entry.amount)
                 if let row, let session = entry.id.ref.providerSession {
@@ -150,23 +133,19 @@ struct SessionUsageView: View {
                     let share = Double(bin.tokens) / Double(max(1, entry.amount.tokens))
                     HStack(spacing: 8) {
                         Text(name.isEmpty ? String(localized: "Other models") : name)
-                            .lineLimit(1).truncationMode(.middle).help(name)
+                            .clippedName(name)
                         Spacer(minLength: 6)
-                        GeometryReader { geo in
-                            Capsule().fill(DeskColor.rule)
-                            Capsule().fill(theme.accent.ink).frame(width: geo.size.width * share)
-                        }.frame(width: 64, height: 4).accessibilityHidden(true)
+                        MeterBar(share: share, fill: theme.accent.ink, height: 4).frame(width: 64)
                         Text(share, format: .percent.precision(.fractionLength(0))).monospacedDigit()
                             .frame(width: 38, alignment: .trailing)
                         Text(ActivityFormat.cost(bin)).monospacedDigit().frame(minWidth: 64, alignment: .trailing)
-                    }.font(.caption).foregroundStyle(DeskColor.muted)
+                    }.mutedCaption()
                 }
             }
             if data.accounts[entry.id.member]?.notice == nil, let i = entry.spike(money: money, missing: report.missing[entry.id.member] ?? []) {
-                let start = data.at.addingTimeInterval(-data.range.seconds * Double(data.range.bins - i) / Double(data.range.bins))
-                let stamp = start.formatted(.dateTime.month().day().hour().minute())
+                let stamp = data.start(of: i).formatted(.dateTime.month().day().hour().minute())
                 Label(money ? "API estimate doubled from \(stamp)" : "Tokens doubled from \(stamp)", systemImage: "chart.line.uptrend.xyaxis")
-                    .font(.caption).foregroundStyle(IslandColor.warning)
+                    .warningCaption()
             }
         }.padding(12).background(Color.black.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
     }

@@ -39,9 +39,8 @@ final class OrcaGuardCenter: ObservableObject {
         guard source == nil else { return }
         let folder = Self.directory
         do {
-            guard folder.resolvingSymlinksInPath().standardizedFileURL.path == folder.standardizedFileURL.path else { return }
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
+            guard folder.isFreeOfSymlinks else { return }
+            try CredentialStore.createOwnerOnlyFolder(folder)
             let attrs = try FileManager.default.attributesOfItem(atPath: folder.path)
             guard (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
                   let mode = attrs[.posixPermissions] as? NSNumber, mode.intValue & 0o077 == 0 else { return }
@@ -53,55 +52,52 @@ final class OrcaGuardCenter: ObservableObject {
         watch.setCancelHandler { close(descriptor) }
         source = watch
         watch.resume()
-        let nc = NSWorkspace.shared.notificationCenter
-        nc.publisher(for: NSWorkspace.didActivateApplicationNotification)
-            .receive(on: RunLoop.main).sink { [weak self] note in
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                if app?.bundleIdentifier == Self.bundle { self?.check() }
-            }.store(in: &subscriptions)
-        nc.publisher(for: NSWorkspace.didTerminateApplicationNotification)
-            .receive(on: RunLoop.main).sink { [weak self] note in
-                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-                if app?.bundleIdentifier == Self.bundle {
-                    self?.latest = nil
-                    self?.starts = [:]
-                    self?.lastCheck = .distantPast
-                    self?.render()
-                }
-            }.store(in: &subscriptions)
+        onOrca(NSWorkspace.didActivateApplicationNotification) { $0.check() }
+        onOrca(NSWorkspace.didTerminateApplicationNotification) {
+            $0.lastCheck = .distantPast
+            $0.dropAdvice()
+        }
         UsageOrchestrator.shared.$widgets.throttle(for: .seconds(1), scheduler: RunLoop.main, latest: true)
             .sink { [weak self] in self?.observe($0) }.store(in: &subscriptions)
-        AccountStore.shared.$accounts.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.invalidate()
-        }.store(in: &subscriptions)
-        DashboardStore.shared.$book.dropFirst().receive(on: RunLoop.main).sink { [weak self] _ in
-            self?.invalidate()
-        }.store(in: &subscriptions)
+        AccountStore.shared.$accounts.dropFirst().map { _ in }
+            .merge(with: DashboardStore.shared.$book.dropFirst().map { _ in })
+            .receive(on: RunLoop.main).sink { [weak self] in self?.invalidate() }.store(in: &subscriptions)
         receive(startup: true)
         if !busy && running { check() }
     }
 
-    private func invalidate() {
+    private func onOrca(_ name: Notification.Name, _ act: @escaping (OrcaGuardCenter) -> Void) {
+        NSWorkspace.shared.notificationCenter.publisher(for: name)
+            .receive(on: RunLoop.main).sink { [weak self] note in
+                let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+                if let self, app?.bundleIdentifier == Self.bundle { act(self) }
+            }.store(in: &subscriptions)
+    }
+
+    /// Withdraw the launch advice. A live quota risk stays on display.
+    private func dropAdvice() {
         latest = nil
         starts.removeAll()
-        risks.removeAll()
         render()
+    }
+
+    private func invalidate() {
+        risks.removeAll()
+        dropAdvice()
         if running { check(force: true) }
     }
 
     private func receive(startup: Bool = false) {
         let file = Self.directory.appendingPathComponent("request.json")
-        guard file.resolvingSymlinksInPath().standardizedFileURL.path == file.standardizedFileURL.path,
+        guard file.isFreeOfSymlinks,
               let info = try? file.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey]),
               info.isRegularFile == true, (info.fileSize ?? 1025) <= 1024,
               let data = try? Data(contentsOf: file), let request = try? JSONDecoder().decode(Request.self, from: data),
               request.nonce != requestID, startup || (0...30).contains(Date().timeIntervalSince1970 - request.at / 1000),
               request.agent == "all" || OrcaPreflight.services.contains(request.agent) else { return }
         requestID = request.nonce
-        starts.removeAll()
-        latest = nil
         focus = request.agent
-        render()
+        dropAdvice()
         check(force: true)
     }
 
@@ -109,19 +105,15 @@ final class OrcaGuardCenter: ObservableObject {
         let widgets = UsageOrchestrator.shared.widgets
         let store = DashboardStore.shared
         store.reload()
-        return ActiveQuotaRisk.resolve(widgets, book: store.readError ? DashboardBook() : store.book,
-                                       now: Date()).first { $0.id == id }
+        return ActiveQuotaRisk.resolve(widgets, book: store.readableBook, now: Date()).first { $0.id == id }
     }
 
     private func observe(_ widgets: [WidgetViewModel]) {
         let now = Date()
-        let store = DashboardStore.shared
-        let book = store.readError ? DashboardBook() : store.book
-        let issues = ActiveQuotaRisk.resolve(widgets, book: book, now: now)
-        let current = Set(widgets.compactMap { w -> AccountID? in
-            guard let at = w.verifiedCallAt, (0..<180).contains(now.timeIntervalSince(at)) else { return nil }
-            return w.id
-        })
+        let issues = ActiveQuotaRisk.resolve(widgets, book: DashboardStore.shared.readableBook, now: now)
+        let current = Set(widgets.filter { w in
+            w.verifiedCallAt.map { DialActivity.isRecent($0, at: now) } ?? false
+        }.map(\.id))
         let began = !current.subtracting(active).isEmpty
         active = current
         let riskChanged = issues != risks
@@ -137,9 +129,7 @@ final class OrcaGuardCenter: ObservableObject {
                    !DashboardStore.shared.readError {
                     update(fresh, book: DashboardStore.shared.book)
                 } else {
-                    self.latest = nil
-                    starts.removeAll()
-                    render()
+                    dropAdvice()
                 }
             }
         }
@@ -169,9 +159,7 @@ final class OrcaGuardCenter: ObservableObject {
                     return
                 }
             }
-            starts.removeAll()
-            latest = nil
-            render()
+            dropAdvice()
         }
     }
 
@@ -179,7 +167,7 @@ final class OrcaGuardCenter: ObservableObject {
         let now = Date()
         if let latest, fresh.checked < latest.checked { return }
         latest = fresh
-        session.update(fresh.readings.report, accounts: fresh.readings.accounts)
+        session.update(fresh.readings)
         starts.removeAll()
         for vendor in OrcaPreflight.services {
             guard let advice = fresh.advice(vendor: vendor, book: book, minutes: 90, fable: false,
@@ -226,11 +214,10 @@ final class OrcaGuardCenter: ObservableObject {
         next?.nonce = requestID.uuidString.lowercased()
         guard next != lastWritten || next == nil else { return }
         let url = Self.directory.appendingPathComponent("summary.json")
-        guard url.resolvingSymlinksInPath().standardizedFileURL.path == url.standardizedFileURL.path else { return }
+        guard url.isFreeOfSymlinks else { return }
         do {
             if let next {
-                try JSONEncoder().encode(next).write(to: url, options: .atomic)
-                try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+                try CredentialStore.writeOwnerOnly(JSONEncoder().encode(next), to: url)
             } else { _ = unlink(url.path) }
             lastWritten = next
         } catch { Log.app.warn("Orca summary unavailable") }

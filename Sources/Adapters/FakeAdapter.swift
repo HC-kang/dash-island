@@ -10,17 +10,10 @@ struct FakeAdapter: VendorAdapter {
     let minPollSeconds = 300
 
     func beginAdd() async throws -> AddAccountResult {
-        let accountID = UUID()
-        let ref = accountID.uuidString
-        let dir = try CredentialStore.createDirectory(for: ref)
-        let tokenURL = dir.appendingPathComponent("token", isDirectory: false)
-        try Data("fake-token".utf8).write(to: tokenURL, options: .atomic)
-        let short = String(ref.prefix(8))
-        return AddAccountResult(
-            vendorID: id,
-            label: "Fake \(short)",
-            credentialRef: ref
-        )
+        try await addAccount { dir, short in
+            try Self.writeToken("fake-token", in: dir)
+            return "Fake \(short)"
+        }
     }
 
     func fetchUsage(_ ref: CredentialRef) async -> UsageSnapshot {
@@ -49,10 +42,12 @@ struct FakeAdapter: VendorAdapter {
     }
 
     func reauthenticate(_ ref: CredentialRef) async throws -> CredentialRef {
-        let dir = try CredentialStore.createDirectory(for: ref)
-        let tokenURL = dir.appendingPathComponent("token", isDirectory: false)
-        try Data("fake-token-reauth".utf8).write(to: tokenURL, options: .atomic)
+        try Self.writeToken("fake-token-reauth", in: CredentialStore.createDirectory(for: ref))
         return ref
+    }
+
+    private static func writeToken(_ token: String, in folder: URL) throws {
+        try Data(token.utf8).write(to: folder.appendingPathComponent("token", isDirectory: false), options: .atomic)
     }
 
     /// Stable FNV-1a style fraction in `0..<1` from an opaque string.

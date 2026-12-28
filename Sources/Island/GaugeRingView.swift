@@ -175,9 +175,9 @@ struct GaugeRingView: View, Animatable {
             let start = point(center: center, angleDeg: angle, radius: (large ? 39.5 : 41.5) * scale)
             let end = point(center: center, angleDeg: angle, radius: 43.5 * scale)
             if angle == Self.cruiseAngle {
-                strokeTick(context: context, center: center, angleDeg: angle,
-                           innerR: 38.5 * scale, outerR: 44 * scale,
-                           color: .white.opacity(0.9), width: 1.55 * scale)
+                context.line(from: point(center: center, angleDeg: angle, radius: 38.5 * scale),
+                             to: point(center: center, angleDeg: angle, radius: 44 * scale),
+                             color: .white.opacity(0.9), width: 1.55 * scale, cap: .round)
             } else if large {
                 major.move(to: start)
                 major.addLine(to: end)
@@ -241,24 +241,21 @@ struct GaugeRingView: View, Animatable {
 
         if lit {
             context.stroke(path, color: red.opacity(0.12), width: 3 * scale)
-            context.fill(Path(ellipseIn: CGRect(x: tip.x - 2 * scale, y: tip.y - 2 * scale,
-                                                width: 4 * scale, height: 4 * scale)), color: red)
+            context.dot(tip, radius: 2 * scale, color: red)
         }
         context.stroke(path, color: .black.opacity(0.76), width: 1.35 * scale)
         context.fill(path, colors: [red, red, burnRatio < 0.05 ? .white.opacity(0.78) : Color(red: 1, green: 0.67, blue: 0.54)],
             from: center, to: tip)
 
         // A machined cap sits over the wide end of the hand.
-        func disc(_ radius: CGFloat) -> Path {
-            let r = radius * scale
-            return Path(ellipseIn: CGRect(x: center.x - r, y: center.y - r, width: 2 * r, height: 2 * r))
-        }
-        context.fill(disc(4.0), color: .black.opacity(0.72))
-        context.fill(disc(3.3), colors: [Color(white: 0.84), Color(white: 0.31)],
+        context.dot(center, radius: 4.0 * scale, color: .black.opacity(0.72))
+        let cap = 3.3 * scale
+        context.fill(Path(ellipseIn: CGRect(x: center.x - cap, y: center.y - cap, width: 2 * cap, height: 2 * cap)),
+            colors: [Color(white: 0.84), Color(white: 0.31)],
             from: CGPoint(x: center.x, y: center.y - 3.6 * scale),
             to: CGPoint(x: center.x, y: center.y + 3.6 * scale))
-        context.fill(disc(2.5), color: Color(white: 0.10))
-        context.fill(disc(1.5), color: red)
+        context.dot(center, radius: 2.5 * scale, color: Color(white: 0.10))
+        context.dot(center, radius: 1.5 * scale, color: red)
     }
 
     // MARK: - Helpers
@@ -294,21 +291,6 @@ struct GaugeRingView: View, Animatable {
             clockwise: false
         )
         context.stroke(path, color: color, width: lineWidth, cap: cap)
-    }
-
-    private func strokeTick(
-        context: CGContext,
-        center: CGPoint,
-        angleDeg: Double,
-        innerR: CGFloat,
-        outerR: CGFloat,
-        color: Color,
-        width: CGFloat
-    ) {
-        var path = Path()
-        path.move(to: point(center: center, angleDeg: angleDeg, radius: innerR))
-        path.addLine(to: point(center: center, angleDeg: angleDeg, radius: outerR))
-        context.stroke(path, color: color, width: width, cap: .round)
     }
 
     private func point(center: CGPoint, angleDeg: Double, radius: CGFloat) -> CGPoint {

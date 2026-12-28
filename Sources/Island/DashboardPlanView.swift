@@ -47,6 +47,7 @@ struct DashboardRail: View {
         let index = row.windows.firstIndex { $0.label == label }
         let top = index.map { row.windows[$0] }
         let (state, _) = row.dashboardState(label: label, current: current(row), now: now)
+        // Unlike `usable(at:)`, a dial without a reset time still counts as measured.
         let fresh = current(row) && top?.cached != true && top?.blocked != true &&
             (top?.resetAt.map { $0 > now } ?? true)
         let burn = row.dialBurn(current: fresh, now: now)
@@ -162,16 +163,14 @@ struct DashboardPlanView: View {
             HStack {
                 Text("Task").foregroundStyle(DeskColor.muted)
                 Spacer()
-                Picker("Task", selection: $minutes) {
-                    ForEach(WorkForecast.durations, id: \.self) { Text("\($0) min").tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 163)
+                DurationPicker(title: "Task", minutes: $minutes).controlSize(.small).frame(width: 163)
             }
             VStack(alignment: .leading, spacing: 7) {
                 verdict(entry, end: end, tint: tint)
                 if entry.fit.isLikely, row.vendor == "claude", label != "Fable",
                    row.dashboardState(label: "Fable", current: row.current(at: now, generated: export.generatedAt), now: now)
                     .1.contains(where: { $0.label == "Fable" }) {
-                    Text("Fable limit reached").font(.caption).foregroundStyle(IslandColor.warning)
+                    Text("Fable limit reached").warningCaption()
                 }
             }
             if let alternative {
@@ -179,26 +178,25 @@ struct DashboardPlanView: View {
                     HStack(spacing: 9) {
                         Image(systemName: "arrow.triangle.branch").foregroundStyle(theme.accent.ink)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Alternative for \(minutes) min").font(.caption).foregroundStyle(DeskColor.muted)
+                            Text("Alternative for \(minutes) min").mutedCaption()
                             Text(verbatim: peerName(alternative.row)).font(.system(size: 15, weight: .semibold))
-                                .lineLimit(1).truncationMode(.middle).help(peerName(alternative.row))
+                                .clippedName(peerName(alternative.row))
                         }
                         Spacer(minLength: 0)
                         if let usage = alternative.window?.usedPercent {
-                            Text("\(usage)% used").font(.caption).foregroundStyle(DeskColor.muted).fixedSize()
+                            Text("\(usage)% used").mutedCaption().fixedSize()
                         }
                         Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(theme.accent.ink)
                     }.padding(10).background(theme.accent.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 10))
                         .contentShape(Rectangle())
-                }.buttonStyle(.plain).help("View account in dashboard")
+                }.opensAccount()
             } else if entry.state == .full || entry.fit.atRisk {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("No confirmed alternative").font(.caption).foregroundStyle(DeskColor.muted)
+                    Text("No confirmed alternative").mutedCaption()
                     if let peer = plan.nextInterruption(excluding: entry.id) {
                         HStack(spacing: 6) {
                             Image(systemName: "exclamationmark.triangle.fill").font(.caption)
-                            Text(verbatim: peerName(peer.entry.row)).lineLimit(1).truncationMode(.middle)
-                                .help(peerName(peer.entry.row))
+                            Text(verbatim: peerName(peer.entry.row)).clippedName(peerName(peer.entry.row))
                             Spacer(minLength: 0)
                             Text("Expected depletion at \(UsagePace.clock(peer.date, now: now))").fixedSize()
                         }.foregroundStyle(IslandColor.warning)
@@ -207,13 +205,12 @@ struct DashboardPlanView: View {
                         Button { select(peer.id) } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: "questionmark.circle")
-                                Text(verbatim: peerName(peer.row)).lineLimit(1).truncationMode(.middle)
-                                    .help(peerName(peer.row))
+                                Text(verbatim: peerName(peer.row)).clippedName(peerName(peer.row))
                                 Spacer(minLength: 0)
                                 Text("Check status").fixedSize()
                                 Image(systemName: "chevron.right").font(.caption)
                             }.foregroundStyle(DeskColor.muted).contentShape(Rectangle())
-                        }.buttonStyle(.plain).help("View account in dashboard")
+                        }.opensAccount()
                     }
                 }
             }
@@ -232,10 +229,9 @@ struct DashboardPlanView: View {
 
     @ViewBuilder private func verdict(_ entry: DashboardPlan.Entry, end: Date, tint: Color) -> some View {
         if entry.state == .full {
-            let blocks = entry.blocked.sorted().map(WorkForecast.windowName).joined(separator: ", ")
-            headline("\(blocks) limit reached", "pause.circle.fill", tint)
+            headline("\(entry.blockedNames) limit reached", "pause.circle.fill", tint)
             if let reset = entry.deadline {
-                Text("Recheck at \(date(reset))").foregroundStyle(DeskColor.muted)
+                Text("Recheck at \(UsagePace.stamp(reset))").foregroundStyle(DeskColor.muted)
             }
         } else {
             switch entry.fit {
@@ -275,10 +271,9 @@ struct DashboardPlanView: View {
             Text("Recheck at \(UsagePace.clock(at, now: now))").foregroundStyle(DeskColor.muted)
         } else if case .measured(let margin) = comparison {
             let w = margin.window
-            let span = Int(margin.peak.end.timeIntervalSince(margin.peak.start) / 60)
             let tint = margin.remaining > 0 ? DeskColor.muted : IslandColor.warning
             headline("\(WorkForecast.windowName(w.label))  \(100 - w.usedPercent)% left", "clock.arrow.circlepath", tint)
-            Text("7-day high over \(span) min / +\(margin.peak.points) pp").foregroundStyle(DeskColor.muted)
+            Text("7-day high over \(margin.peak.minutes) min / +\(margin.peak.points) pp").foregroundStyle(DeskColor.muted)
             Group {
                 if margin.remaining > 0 {
                     Text("Same usage and limit: \(margin.remaining)% left")
@@ -316,9 +311,6 @@ struct DashboardPlanView: View {
     }
 
     private var label: String { plan.label }
-    private func date(_ value: Date) -> String {
-        value.formatted(.dateTime.month(.abbreviated).day().locale(.ui)) + " " + UsagePace.clock(value, now: value)
-    }
     var body: some View {
         DashboardScroll(surface: theme.base.sidebar) {
             VStack(alignment: .leading, spacing: 12) {
@@ -361,9 +353,9 @@ struct DashboardPlanView: View {
                             statusIcon(e)
                             VStack(alignment: .leading, spacing: 5) {
                                 HStack {
-                                    Text(e.row.label).lineLimit(1).truncationMode(.middle).help(e.row.label)
+                                    Text(e.row.label).clippedName(e.row.label)
                                     Text(book.tier(e.row) ?? String(localized: "Tier unknown"))
-                                        .font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1)
+                                        .mutedCaption().lineLimit(1)
                                     Spacer(minLength: 0)
                                     if let w = e.window { Text("\(w.usedPercent)%").monospacedDigit() }
                                     if plan.basis == .relative, let capacity = e.capacity {
@@ -373,9 +365,9 @@ struct DashboardPlanView: View {
                                 Group {
                                     if e.state == .incomplete { issue(e) }
                                     else if e.state == .full, let deadline = e.deadline {
-                                        Text("Blocked until \(date(deadline))").foregroundStyle(IslandColor.critical)
+                                        Text("Blocked until \(UsagePace.stamp(deadline))").foregroundStyle(IslandColor.critical)
                                     } else if e.fit == .unknown, let reset = e.deadline {
-                                        Text("Resets \(date(reset))").foregroundStyle(DeskColor.muted)
+                                        Text("Resets \(UsagePace.stamp(reset))").foregroundStyle(DeskColor.muted)
                                     } else { fitLabel(e.fit) }
                                 }.font(.system(size: 12))
                             }
@@ -392,7 +384,7 @@ struct DashboardPlanView: View {
                             Label("Reset passes", systemImage: "ticket").font(.system(size: 13, weight: .medium))
                             Spacer()
                             if let expiry = passes.compactMap(\.pass.expiry).first(where: { $0 > now }) {
-                                Text("Expires \(date(expiry))").font(.caption)
+                                Text("Expires \(UsagePace.stamp(expiry))").font(.caption)
                                     .foregroundStyle(expiry.timeIntervalSince(now) <= 86400 ? IslandColor.warning : DeskColor.muted)
                             }
                         }
@@ -412,7 +404,7 @@ struct DashboardPlanView: View {
                         Spacer()
                         if item.manual { Text("Manual").font(.caption).foregroundStyle(.secondary) }
                     }
-                    Text([item.entry.row.label, item.pass.expiry.map { String(localized: "Expires \(date($0))") } ?? String(localized: "Expiry unknown")].joined(separator: " / "))
+                    Text([item.entry.row.label, item.pass.expiry.map { String(localized: "Expires \(UsagePace.stamp($0))") } ?? String(localized: "Expiry unknown")].joined(separator: " / "))
                         .foregroundStyle(DeskColor.muted)
                     Text(plan.advice(item)).foregroundStyle(IslandColor.warning)
                 }

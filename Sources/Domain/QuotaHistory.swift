@@ -21,6 +21,8 @@ struct QuotaHistory: Codable, Equatable, Sendable {
     }
 
     static let bucket: TimeInterval = 15 * 60
+    /// Two buckets. A longer gap between samples breaks the record.
+    static let maxGap: TimeInterval = 2 * bucket
     static let retention: TimeInterval = 31 * 86_400
 
     var samples: [String: [Sample]] = [:]
@@ -29,14 +31,10 @@ struct QuotaHistory: Codable, Equatable, Sendable {
         var list = samples[window] ?? []
         guard used.isFinite, list.last.map({ $0.at <= at }) ?? true else { return }
         var sample = Sample(at: at, used: min(max(used, 0), 1), resetAt: resetAt, basis: basis, scope: scope)
-        func sameCycle(_ prior: Date?) -> Bool {
-            guard let prior, let resetAt else { return prior == resetAt }
-            return DashboardTrend.sameReset(prior, resetAt, vendor: vendor, label: window,
-                                            observed: at, tolerance: vendor == "claude" ? 1 : 0)
-        }
         if let last = list.last,
            at.timeIntervalSince(last.bucketStart ?? last.at) < Self.bucket,
-           last.basis == basis, sameCycle(last.resetAt), sample.used >= last.used {
+           last.basis == basis, sample.used >= last.used,
+           DashboardTrend.sameReset(last.resetAt, resetAt, vendor: vendor, label: window, observed: at) {
             sample.bucketStart = last.bucketStart ?? last.at
             list[list.count - 1] = sample
         } else {
@@ -67,7 +65,7 @@ struct QuotaHistory: Codable, Equatable, Sendable {
 
     /// The sample closest to `date`, or nil when none lies within `tolerance`
     /// (a gap in the record reads as no value, not as a guess).
-    static func nearest(_ samples: [Sample], to date: Date, within tolerance: TimeInterval = 2 * bucket) -> Sample? {
+    static func nearest(_ samples: [Sample], to date: Date, within tolerance: TimeInterval = maxGap) -> Sample? {
         guard let best = samples.min(by: { abs($0.at.timeIntervalSince(date)) < abs($1.at.timeIntervalSince(date)) }),
               abs(best.at.timeIntervalSince(date)) <= tolerance
         else { return nil }

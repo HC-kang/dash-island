@@ -3,6 +3,12 @@ import Foundation
 enum ChartRange: Int, CaseIterable, Sendable {
     case hour = 1, day = 24, week = 168, month = 720
     var seconds: TimeInterval { Double(rawValue) * 3600 }
+    /// Length of one interval.
+    var step: TimeInterval { seconds / Double(bins) }
+    /// Start of an interval on a chart that ends at `end`. `bins` gives the end itself.
+    func start(of index: Int, endingAt end: Date) -> Date {
+        end.addingTimeInterval(-seconds).addingTimeInterval(Double(index) * step)
+    }
     var bins: Int {
         switch self {
         case .hour: return 12
@@ -56,6 +62,22 @@ struct DashboardHistory {
         }
         self.resets = resets.sorted()
         self.drops = drops
+    }
+
+    /// One limit of an account, or its example curve.
+    init(row: StatusExport.Account, window: StatusExport.Window, archive: [Sample], live: [Sample],
+         now: Date, range: ChartRange, example: Bool) {
+        self.init(example ? Self.example(window, now: now) : archive,
+                  live: example ? DashboardTrend.example(window, now: now) : live,
+                  window: window, latest: example ? now : row.lastSuccessAt, now: now, range: range)
+    }
+
+    /// Samples to draw as one line each, split at gaps and resets.
+    var runs: [[Sample]] {
+        samples.reduce(into: []) { runs, sample in
+            if let last = runs.last?.last, Self.connects(last, sample) { runs[runs.count - 1].append(sample) }
+            else { runs.append([sample]) }
+        }
     }
 
     static func connects(_ a: Sample, _ b: Sample) -> Bool {
@@ -116,6 +138,13 @@ struct DashboardActivity: Sendable {
         }
 
         var hasData: Bool { tokens > 0 || usd != nil || unpriced }
+        /// Fixed words for exports, never shown in the app.
+        var priceCoverage: String { usd == nil ? "unpriced" : unpriced ? "partial" : "complete" }
+
+        /// At least double, by an amount worth a look: $1 or 100,000 tokens.
+        static func isMaterialRise(from before: Double, to value: Double, money: Bool) -> Bool {
+            value >= 2 * before && value - before >= (money ? 1 : 100_000)
+        }
 
         mutating func add(_ count: Int64, _ cost: Double?) {
             tokens += count
@@ -141,15 +170,11 @@ struct DashboardActivity: Sendable {
     mutating func record(_ event: LocalUsageEvent, catalog: UsagePriceCatalog?, now: Date, range: ChartRange) -> (cost: Double?, index: Int)? {
         let start = now.addingTimeInterval(-range.seconds)
         guard event.date >= start, event.date <= now, event.tokens.valid else { return nil }
-        let raw = event.reportedDollars ?? catalog?.price(for: event.model, at: event.date)?.estimate(event.tokens)
-        let cost = raw.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
+        let cost = event.dollars(catalog)
         let index = min(bins.count - 1, Int(event.date.timeIntervalSince(start) / range.seconds * Double(bins.count)))
         bins[index].add(event.tokens.total, cost)
         total.add(event.tokens.total, cost)
-        // Bound memory for malformed or high-cardinality local model names.
-        let key = event.model.utf8.count <= 160 && (models.count < 64 || models[event.model] != nil)
-            ? event.model : ""
-        models[key, default: .init()].record(event.tokens, cost: cost, index: index)
+        models[models.boundedKey(event.model, limit: 64), default: .init()].record(event.tokens, cost: cost, index: index)
         return (cost, index)
     }
 
@@ -191,6 +216,10 @@ struct GroupActivity: Sendable {
     var combined: DashboardActivity
     var reporting = 0
     var partial = false
+    /// Services with a member account, in the usual order.
+    var activeServices: [String] { UsageOverview.services.filter { services[$0] != nil } }
+    /// Start of one bar. The bar count gives the end of the chart.
+    func start(of bin: Int) -> Date { range.start(of: bin, endingAt: at) }
 
     init(members: [String: String], readings: [String: DashboardActivity], at: Date, range: ChartRange) {
         self.at = at
@@ -210,5 +239,20 @@ struct GroupActivity: Sendable {
                 services[provider]?.bins[i].merge(activity.bins[i])
             }
         }
+    }
+}
+
+extension DashboardActivity.Bin {
+    init(tokens: Int64, cost: Double?) {
+        self.init()
+        add(tokens, cost)
+    }
+}
+
+extension Dictionary where Key == String {
+    /// `model` while there is room for it, else "". Bounds memory for malformed
+    /// or high-cardinality local model names.
+    func boundedKey(_ model: String, limit: Int) -> String {
+        model.utf8.count <= 160 && (count < limit || self[model] != nil) ? model : ""
     }
 }

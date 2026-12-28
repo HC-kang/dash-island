@@ -82,7 +82,7 @@ struct TrendCard: View {
                     .font(.system(size: 11)).foregroundStyle(IslandColor.warning)
             } else if projection != nil {
                 Text("Estimated from the last \(trend.span) min. Selected limit only.")
-                    .font(.caption).foregroundStyle(DeskColor.muted)
+                    .mutedCaption()
             }
         }.padding(16)
             .background(LinearGradient(colors: [tint.opacity(0.075), .white.opacity(0.026)],
@@ -107,9 +107,9 @@ private struct HistoryPlot: View {
 
     private func tick(_ date: Date) -> String {
         if history.range == .day || history.range == .hour {
-            return UsagePace.clock(date, now: date)
+            return UsagePace.time(date)
         }
-        return date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).locale(.ui))
+        return UsagePace.numericDay(date)
     }
     private func value(_ used: Double) -> Double { remaining ? 1 - used : used }
 
@@ -128,13 +128,7 @@ private struct HistoryPlot: View {
                 ctx.label(string, at: point, anchor: anchor, color: color)
             }
             func rule(_ start: CGPoint, _ stop: CGPoint, color: Color, dash: [CGFloat] = []) {
-                var path = Path()
-                path.move(to: start)
-                path.addLine(to: stop)
-                ctx.stroke(path, color: color, width: 1, dash: dash)
-            }
-            func dot(_ point: CGPoint, _ radius: CGFloat) {
-                ctx.fill(Path(ellipseIn: CGRect(x: point.x-radius, y: point.y-radius, width: 2*radius, height: 2*radius)), color: tint)
+                ctx.line(from: start, to: stop, color: color, width: 1, dash: dash)
             }
             for n in 0...2 {
                 let pos = bottom - height * CGFloat(n) / 2
@@ -155,25 +149,14 @@ private struct HistoryPlot: View {
             }
             var line = Path()
             var area = Path()
-            var priorPoint: CGPoint?
-            var previous: QuotaHistory.Sample?
-            for sample in history.samples {
-                let point = CGPoint(x: x(sample.at),y: y(sample.used))
-                if let previous, DashboardHistory.connects(previous, sample) {
-                    line.addLine(to: point)
-                    if let priorPoint {
-                        area.move(to: CGPoint(x: priorPoint.x,y: bottom))
-                        area.addLine(to: priorPoint)
-                        area.addLine(to: point)
-                        area.addLine(to: CGPoint(x: point.x,y: bottom))
-                        area.closeSubpath()
-                    }
-                } else {
-                    line.move(to: point)
-                    dot(point, 1.7)
+            for run in history.runs {
+                let points = run.map { CGPoint(x: x($0.at), y: y($0.used)) }
+                line.addLines(points)
+                ctx.dot(points[0], radius: 1.7, color: tint)
+                for (a, b) in zip(points, points.dropFirst()) {
+                    area.addLines([CGPoint(x: a.x, y: bottom), a, b, CGPoint(x: b.x, y: bottom)])
+                    area.closeSubpath()
                 }
-                previous = sample
-                priorPoint = point
             }
             ctx.fill(area, colors: [tint.opacity(0.23), tint.opacity(0.015)],
                      from: CGPoint(x: left, y: top), to: CGPoint(x: left, y: bottom))
@@ -190,16 +173,13 @@ private struct HistoryPlot: View {
             }
             if let last = history.samples.last {
                 let point = CGPoint(x: x(last.at),y: y(last.used))
-                dot(point, 3.6)
+                ctx.dot(point, radius: 3.6, color: tint)
                 if let p = projection {
                     ctx.fill(Path(CGRect(x: end, y: top, width: right-end, height: height)), color: tint.opacity(0.07))
                     let next = CGPoint(x: right, y: y(p.endPercent/100))
                     text(String(localized: "Forecast"), at: .init(x: (end+right)/2, y: top+7), color: tint)
                     rule(.init(x: end,y: top), .init(x: end,y: bottom), color: tint.opacity(0.6))
-                    var path = Path()
-                    path.move(to: point)
-                    path.addLine(to: next)
-                    ctx.stroke(path, color: tint, width: 2, dash: [4, 4])
+                    ctx.line(from: point, to: next, color: tint, width: 2, dash: [4, 4])
                     ctx.stroke(Path(ellipseIn: CGRect(x: right-3,y: next.y-3,width: 6,height: 6)), color: tint, width: 2)
                     text(String(localized: "+\(max(1,Int(p.stop.rounded()))) min"), at: .init(x: right,y: bottom+16), anchor: .trailing, color: tint)
                 }
@@ -211,12 +191,11 @@ private struct HistoryPlot: View {
                 let stamp = hit?.at ?? date
                 let position = x(stamp)
                 rule(.init(x: position,y: top), .init(x: position,y: bottom), color: .white.opacity(0.6))
-                if let hit { dot(.init(x: position, y: y(hit.used)), 4.5) }
-                let label = stamp.formatted(.dateTime.month(.twoDigits).day(.twoDigits).locale(.ui)) + " " + UsagePace.clock(stamp, now: stamp)
+                if let hit { ctx.dot(.init(x: position, y: y(hit.used)), radius: 4.5, color: tint) }
                 let reading = hit.map { "\(IslandGlance.percent(value($0.used)))%" } ?? "—"
                 let rect = CGRect(x: min(max(position - 84, left), right-168), y: top, width: 168, height: 24)
                 ctx.fill(Path(roundedRect: rect, cornerRadius: 7), color: .black.opacity(0.9))
-                text(label + "   " + reading, at: .init(x: rect.midX,y: rect.midY),color: .white)
+                text(UsagePace.numericStamp(stamp) + "   " + reading, at: .init(x: rect.midX,y: rect.midY),color: .white)
             }
         }
         .onContinuousHover { phase in
@@ -225,7 +204,6 @@ private struct HistoryPlot: View {
         .accessibilityLabel("Usage trend")
     }
 }
-
 
 struct ChartRangePicker: View {
     @Binding var range: ChartRange

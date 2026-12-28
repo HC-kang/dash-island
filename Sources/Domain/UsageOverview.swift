@@ -15,9 +15,7 @@ enum UsageOverview {
     }
 
     static func read(_ data: Data) throws -> StatusExport {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        let result = try decoder.decode(StatusExport.self, from: data)
+        let result = try JSONDecoder.iso8601.decode(StatusExport.self, from: data)
         let rows = result.accounts
         guard result.version == 1, rows.count <= 20, Set(rows.map(\.id)).count == rows.count,
               rows.allSatisfy({ !$0.id.isEmpty && services.contains($0.vendor) &&
@@ -57,6 +55,13 @@ enum UsageOverview {
     }
 }
 
+extension StatusExport {
+    /// Accounts in `scope` whose reading is current.
+    func freshCount(in scope: Set<String>, at now: Date = Date()) -> Int {
+        accounts.filter { scope.contains($0.dashboardID) && $0.current(at: now, generated: generatedAt) }.count
+    }
+}
+
 extension StatusExport.Account {
     var peak: StatusExport.Window? { windows.max { $0.usedPercent < $1.usedPercent } }
 
@@ -64,7 +69,7 @@ extension StatusExport.Account {
     /// health and timestamps independently when displaying its output.
     func current(at now: Date, generated: Date) -> Bool {
         guard accessDenied != true, !stale, health == "ok", let date = lastSuccessAt, !windows.isEmpty else { return false }
-        return [date, generated].allSatisfy { (0...WorkForecast.maxAge).contains(now.timeIntervalSince($0)) }
+        return [date, generated].allSatisfy { WorkForecast.isFresh($0, at: now) }
     }
 }
 

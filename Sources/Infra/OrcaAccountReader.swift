@@ -9,8 +9,8 @@ enum OrcaAccountReader {
         try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let root = CredentialStore.appSupportURL.deletingLastPathComponent()
-                    let dash = root.appendingPathComponent("DashIsland")
+                    let root = CredentialStore.supportRootURL
+                    let dash = CredentialStore.islandURL
                     let activity = includeAgents ? (try? query(["agent", "list", "--environment", "local"])).flatMap(counts) : nil
                     let bytes = try query(["account", "list"])
                     guard let readings = DashboardReadings.load(root: dash) else { throw Failure.missingData }
@@ -22,8 +22,7 @@ enum OrcaAccountReader {
     }
 
     static func counts(_ data: Data) -> [String: OrcaPreflight.Activity]? {
-        guard let response = try? JSONSerialization.jsonObject(with: data) as? Object,
-              let result = response["result"] as? Object, result["truncated"] as? Bool == false,
+        guard let result = data.jsonObject?["result"] as? Object, result["truncated"] as? Bool == false,
               let agents = result["agents"] as? [Object] else { return nil }
         var counts = [String: OrcaPreflight.Activity]()
         for item in agents {
@@ -91,9 +90,7 @@ enum OrcaAccountReader {
               file.resolvingSymlinksInPath().path == file.path,
               let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
               values.isRegularFile == true, let size = values.fileSize, size <= 2_000_000,
-              let data = try? Data(contentsOf: file),
-              let profile = try? JSONSerialization.jsonObject(with: data) as? Object,
-              let oauth = profile["oauthAccount"] as? Object,
+              let oauth = (try? Data(contentsOf: file))?.jsonObject?["oauthAccount"] as? Object,
               let account = oauth["accountUuid"] as? String, UUID(uuidString: account) != nil,
               oauth["organizationUuid"] as? String == org,
               let email = item["email"] as? String, !email.isEmpty,
@@ -103,8 +100,7 @@ enum OrcaAccountReader {
 
     static func join(_ data: Data, accounts: [String: Account], dash: URL, support: URL) throws
         -> [String: OrcaPreflight.Link] {
-        guard let response = try JSONSerialization.jsonObject(with: data) as? Object,
-              let result = response["result"] as? Object else { throw Failure.unavailable }
+        guard let result = data.jsonObject?["result"] as? Object else { throw Failure.unavailable }
         var links = [String: OrcaPreflight.Link]()
         for vendor in OrcaPreflight.services {
             guard let service = result[vendor] as? Object,
@@ -112,10 +108,8 @@ enum OrcaAccountReader {
                   let items = service["accounts"] as? [Object], items.count <= 100,
                   items.filter({ $0["id"] as? String == host }).count == 1 else { continue }
             let candidates = accounts.compactMap { key, account -> (String, Account, Data)? in
-                guard account.vendorID == vendor, UUID(uuidString: account.credentialRef) != nil else { return nil }
-                let file = dash.appendingPathComponent("accounts/\(account.credentialRef)/usage-match")
-                guard file.resolvingSymlinksInPath().path == file.path,
-                      let digest = DashboardActivity.currentMatch(file, for: account) else { return nil }
+                guard account.vendorID == vendor,
+                      let digest = DashboardActivity.currentMatch(for: account, root: dash) else { return nil }
                 return (key, account, digest)
             }
             var selected: String?

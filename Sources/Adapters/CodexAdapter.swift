@@ -1,45 +1,5 @@
 import Foundation
 
-// MARK: - Errors
-
-enum CodexAdapterError: Error, Equatable, LocalizedError {
-    case codexBinaryNotFound
-    case spawnFailed(String)
-    case loginTimeout(codexHome: String)
-    case credentialsMissing(codexHome: String)
-    case reauthFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .codexBinaryNotFound:
-            return """
-            Could not find the Codex CLI (`codex`). Install it, then either retry \
-            or run login manually with CODEX_HOME pointed at the managed account folder.
-            """
-        case .spawnFailed(let message):
-            return "Failed to start Codex login: \(message)"
-        case .loginTimeout(let codexHome):
-            return """
-            Codex login timed out. Complete browser sign-in, or run manually:
-
-              CODEX_HOME='\(codexHome)' codex login
-
-            Then choose Sign in again (or remove and re-add).
-            """
-        case .credentialsMissing(let codexHome):
-            return """
-            Codex login finished but no auth.json was found. Run:
-
-              CODEX_HOME='\(codexHome)' codex login
-            """
-        case .reauthFailed(let message):
-            return message
-        }
-    }
-}
-
-// MARK: - Adapter
-
 /// OpenAI Codex / ChatGPT usage via `/backend-api/wham/usage`.
 ///
 /// **Credentials:** per-account folder under Application Support
@@ -57,26 +17,27 @@ struct CodexAdapter: VendorAdapter {
     private static let oauthTokenURL = URL(string: "https://auth.openai.com/oauth/token")!
     /// Public Codex / ChatGPT app client id (from id_token `aud`).
     private static let oauthClientID = "app_EMoamEEZ73f0CkXaXp7hrann"
-    private static let authFileName = "auth.json"
-    private static let loginTimeout: TimeInterval = 180
-    private static let pollNanos: UInt64 = 1_000_000_000
+
+    static let cli = VendorCLI(
+        name: "Codex",
+        product: "Codex CLI",
+        binary: "codex",
+        folders: ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "~/.npm-global/bin", "~/.bun/bin"],
+        // Codex resolves config + auth under CODEX_HOME (default ~/.codex).
+        homeVariable: "CODEX_HOME",
+        loginArguments: ["login"],
+        // Env API keys bypass the file-based ChatGPT OAuth login.
+        blockedKeys: ["OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"],
+        noSessionCopy: "Codex login finished but no auth.json was found. Run:"
+    )
 
     // MARK: VendorAdapter
 
     func beginAdd() async throws -> AddAccountResult {
-        let accountID = UUID()
-        let ref = accountID.uuidString
-        do {
-            let dir = try CredentialStore.createDirectory(for: ref)
+        try await addAccount { dir, short in
             try await runLogin(codexHome: dir)
-            _ = try Self.requireCredentials(codexHome: dir)
             // Plan lives on the usage endpoint, not auth.json — label is vendor + short ref.
-            let short = String(ref.prefix(8))
-            let label = Self.suggestedLabel(plan: nil, short: short)
-            return AddAccountResult(vendorID: id, label: label, credentialRef: ref)
-        } catch {
-            try? CredentialStore.removeDirectory(for: ref)
-            throw error
+            return "Codex \(short)"
         }
     }
 
@@ -87,23 +48,13 @@ struct CodexAdapter: VendorAdapter {
     func signInAgain(_ ref: CredentialRef, expectedIdentity: String?) async throws -> CredentialRef {
         let dir = try CredentialStore.createDirectory(for: ref)
         let priorToken = Self.readCredentials(codexHome: dir)?.accessToken
-        // Move auth.json aside, never delete it: Cancel or a failed login used
-        // to leave a healthy account with no refresh token at all.
-        let prior = CredentialStore.PriorFiles.stash(Self.authFiles(codexHome: dir))
-        do {
+        try await replaceSession(files: Self.authFiles(codexHome: dir)) {
             try await runLogin(codexHome: dir, priorToken: priorToken)
-            _ = try Self.requireCredentials(codexHome: dir)
             if let expectedIdentity, CodexAppServer.localID(dir) != expectedIdentity {
                 throw CodexAppServer.Failure.identity
             }
-            prior.discard()
-            return ref
-        } catch {
-            prior.restore()
-            if error is CancellationError { throw error }
-            if let error = error as? CodexAdapterError { throw error }
-            throw CodexAdapterError.reauthFailed(error.localizedDescription)
         }
+        return ref
     }
 
     func fetchUsage(_ ref: CredentialRef) async -> UsageSnapshot {
@@ -124,7 +75,7 @@ struct CodexAdapter: VendorAdapter {
         switch await Self.refreshManagedCredentials(codexHome: dir, knownRefreshToken: creds.refreshToken) {
         case .success(let refreshed):
             if refreshed.accessToken != creds.accessToken {
-                Log.auth.info("refresh vendor=codex outcome=ok ref=\(String(ref.prefix(8)))")
+                Log.auth.info("refresh vendor=codex outcome=ok ref=\(ref.short)")
             }
             creds = refreshed
         case .unavailable(let message, let retryAt):
@@ -152,7 +103,7 @@ struct CodexAdapter: VendorAdapter {
                 fetchedAt: Date()
             )
             if snap.error == nil {
-                Log.auth.info("refresh vendor=codex outcome=ok trigger=reactive ref=\(String(ref.prefix(8)))")
+                Log.auth.info("refresh vendor=codex outcome=ok trigger=reactive ref=\(ref.short)")
             }
         case .unavailable(let message, let retryAt):
             snap = TokenHostFailure.quietSnapshot(message: message, retryAt: retryAt, fetchedAt: Date())
@@ -166,102 +117,27 @@ struct CodexAdapter: VendorAdapter {
 
     /// `$CODEX_HOME/auth.json`, plus the nested copy a HOME-isolated login writes.
     static func authFiles(codexHome: URL) -> [URL] {
-        [
-            codexHome.appendingPathComponent(authFileName, isDirectory: false),
-            codexHome
-                .appendingPathComponent(".codex", isDirectory: true)
-                .appendingPathComponent(authFileName, isDirectory: false),
-        ]
+        CredentialStore.authFiles(in: codexHome, nested: ".codex")
     }
 
     static func clearManagedCredentials(codexHome: URL) {
-        let fm = FileManager.default
-        for path in authFiles(codexHome: codexHome) where fm.fileExists(atPath: path.path) {
-            try? fm.removeItem(at: path)
-        }
-        Log.auth.info("clearCreds vendor=codex ref=\(String(codexHome.lastPathComponent.prefix(8)))")
+        CredentialStore.removeSession(authFiles(codexHome: codexHome), in: codexHome, vendor: "codex")
     }
 
     /// `priorToken` is never accepted as the new login's result.
     private func runLogin(codexHome: URL, priorToken: String? = nil) async throws {
-        guard let binary = Self.locateCodexBinary() else {
-            throw CodexAdapterError.codexBinaryNotFound
-        }
-
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: binary)
-        task.arguments = ["login"]
-        var env = ProcessInfo.processInfo.environment
-        // Codex resolves config + auth under CODEX_HOME (default ~/.codex).
-        env["CODEX_HOME"] = codexHome.path
-        // Avoid env API keys bypassing file-based ChatGPT OAuth login.
-        env.removeValue(forKey: "OPENAI_API_KEY")
-        env.removeValue(forKey: "CODEX_API_KEY")
-        env.removeValue(forKey: "CODEX_ACCESS_TOKEN")
         #if ISLAND_PREVIEW
-        task.environment = CodexAppServer.environment(home: codexHome)
-        task.currentDirectoryURL = codexHome
+        let environment = CodexAppServer.environment(home: codexHome)
+        let folder: URL? = codexHome
         #else
-        task.environment = env
+        let environment = Self.cli.environment(home: codexHome)
+        let folder: URL? = nil
         #endif
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-        // Keep stdin open so the CLI does not see immediate EOF.
-        task.standardInput = Pipe()
-
-        // Cancelled while we got here: do not open a browser login nobody waits for.
-        try Task.checkCancellation()
-        do {
-            try task.run()
-        } catch {
-            throw CodexAdapterError.spawnFailed(error.localizedDescription)
+        try await Self.cli.signIn(home: codexHome, environment: environment, currentDirectory: folder) { _ in
+            guard let creds = Self.readCredentials(codexHome: codexHome) else { return false }
+            return Self.isAcceptableLogin(creds, priorAccessToken: priorToken)
         }
-
-        let deadline = Date().addingTimeInterval(Self.loginTimeout)
-
-        func isAcceptable(_ creds: CodexCreds) -> Bool {
-            if let priorToken, creds.accessToken == priorToken { return false }
-            return !creds.accessToken.isEmpty
-        }
-
-        // Cancel ends `codex login` too, so no orphan keeps the callback port.
-        try await LoginProcess.supervise(task) {
-            while Date() < deadline {
-                try Task.checkCancellation()
-                if let creds = Self.readCredentials(codexHome: codexHome), isAcceptable(creds) {
-                    try? await Task.sleep(nanoseconds: 400_000_000)
-                    return
-                }
-                if !task.isRunning {
-                    try await Task.sleep(nanoseconds: 500_000_000)
-                    if let creds = Self.readCredentials(codexHome: codexHome), isAcceptable(creds) {
-                        return
-                    }
-                    throw CodexAdapterError.credentialsMissing(codexHome: codexHome.path)
-                }
-                try await Task.sleep(nanoseconds: Self.pollNanos)
-            }
-
-            LoginProcess.terminate(task)
-            if let creds = Self.readCredentials(codexHome: codexHome), isAcceptable(creds) {
-                return
-            }
-            throw CodexAdapterError.loginTimeout(codexHome: codexHome.path)
-        }
-    }
-
-    private static func requireCredentials(codexHome: URL) throws -> CodexCreds {
-        if let creds = readCredentials(codexHome: codexHome) {
-            return creds
-        }
-        throw CodexAdapterError.credentialsMissing(codexHome: codexHome.path)
-    }
-
-    private static func suggestedLabel(plan: String?, short: String) -> String {
-        if let plan, !plan.isEmpty {
-            return "Codex \(plan) \(short)"
-        }
-        return "Codex \(short)"
+        _ = try Self.cli.require(Self.readCredentials(codexHome: codexHome), home: codexHome)
     }
 
     // MARK: - Credential read
@@ -277,27 +153,12 @@ struct CodexAdapter: VendorAdapter {
     /// Prefer `$CODEX_HOME/auth.json`; fall back to nested `.codex/auth.json`
     /// if login was done with HOME=managed instead of CODEX_HOME.
     static func readCredentials(codexHome: URL) -> CodexCreds? {
-        let candidates = [
-            codexHome.appendingPathComponent(authFileName, isDirectory: false),
-            codexHome
-                .appendingPathComponent(".codex", isDirectory: true)
-                .appendingPathComponent(authFileName, isDirectory: false),
-        ]
-        for path in candidates {
-            if let data = try? Data(contentsOf: path),
-               var creds = parseAuthJSON(data)
-            {
-                creds.filePath = path
-                return creds
-            }
-        }
-        return nil
+        firstSession(in: authFiles(codexHome: codexHome), parse: parseAuthJSON, file: \.filePath)
     }
 
     /// Decode Codex `auth.json` (`tokens.access_token`, optional `tokens.account_id`).
     static func parseAuthJSON(_ data: Data) -> CodexCreds? {
-        guard let blob = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let tokens = blob["tokens"] as? [String: Any],
+        guard let tokens = data.jsonObject?["tokens"] as? [String: Any],
               let access = tokens["access_token"] as? String,
               !access.isEmpty
         else { return nil }
@@ -309,16 +170,7 @@ struct CodexAdapter: VendorAdapter {
         )
     }
 
-    enum RefreshOutcome: Equatable {
-        /// Refreshed, or still fresh enough that no POST was needed.
-        case success(CodexCreds)
-        /// No refresh token / unreadable file: nothing to refresh with.
-        case skipped
-        /// Spent or revoked grant: only a new `codex login` helps.
-        case rejected
-        /// Token host busy / down (429, 5xx, network): keep the session.
-        case unavailable(String, retryAt: Date?)
-    }
+    typealias RefreshOutcome = TokenRefreshOutcome<CodexCreds>
 
     /// Refresh managed auth.json. Without `force`, skip the POST while the last
     /// refresh is under 45 minutes old (Codex does not always store expiry).
@@ -339,7 +191,7 @@ struct CodexAdapter: VendorAdapter {
               let existing = try? Data(contentsOf: path)
         else { return .skipped }
         if let knownRefreshToken, refresh != knownRefreshToken {
-            Log.auth.info("refresh vendor=codex outcome=adopted ref=\(String(codexHome.lastPathComponent.prefix(8)))")
+            Log.auth.info("refresh vendor=codex outcome=adopted ref=\(codexHome.lastPathComponent.short)")
             return .success(creds)
         }
 
@@ -347,80 +199,32 @@ struct CodexAdapter: VendorAdapter {
         // and access token still works often enough — but we can't know without
         // probing. Always refresh when force; otherwise refresh if last_refresh
         // older than 45 minutes when present.
-        if !force {
-            if let root = try? JSONSerialization.jsonObject(with: existing) as? [String: Any],
-               let last = root["last_refresh"] as? String
-            {
-                let iso = ISO8601DateFormatter()
-                iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                let plain = ISO8601DateFormatter()
-                plain.formatOptions = [.withInternetDateTime]
-                if let d = iso.date(from: last) ?? plain.date(from: last),
-                   Date().timeIntervalSince(d) < 45 * 60
-                {
-                    return .success(creds)
-                }
-            }
+        if !force,
+           let last = existing.jsonObject?["last_refresh"] as? String,
+           let at = JSONDate().iso(last),
+           Date().timeIntervalSince(at) < 45 * 60
+        {
+            return .success(creds)
         }
 
-        var req = URLRequest(url: oauthTokenURL)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.timeoutInterval = 12
-        let form: [(String, String)] = [
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh),
-            ("client_id", oauthClientID),
-        ]
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        req.httpBody = form
-            .map { "\($0.0)=\($0.1.addingPercentEncoding(withAllowedCharacters: allowed) ?? $0.1)" }
-            .joined(separator: "&")
-            .data(using: .utf8)
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                return .unavailable(TokenHostFailure.quietMessage(status: nil), retryAt: nil)
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                switch TokenHostFailure.classify(
-                    status: http.statusCode,
-                    body: data,
-                    retryAfter: http.value(forHTTPHeaderField: "Retry-After")
-                ) {
-                case .rejected, .badClient:
-                    Log.auth.warn("refresh vendor=codex outcome=rejected http=\(http.statusCode)")
-                    return .rejected
-                case .unavailable(let retryAt):
-                    Log.auth.warn("refresh vendor=codex outcome=quiet http=\(http.statusCode)")
-                    return .unavailable(TokenHostFailure.quietMessage(status: http.statusCode), retryAt: retryAt)
-                }
-            }
-            guard let updated = applyRefreshedToken(existingJSON: existing, responseJSON: data) else {
-                return .unavailable("token quiet — token refresh parse failed", retryAt: nil)
-            }
-            do {
-                try CredentialStore.writeSecret(updated, to: path)
-            } catch {
-                // The server already rotated: the old refresh token is spent.
-                Log.auth.error("refresh vendor=codex outcome=writeFailed error=\(error.localizedDescription)")
-                return .unavailable("token quiet — credential write failed", retryAt: nil)
-            }
-            var next = parseAuthJSON(updated)
-            next?.filePath = path
-            return .success(next ?? creds)
-        } catch {
-            Log.auth.warn("refresh vendor=codex outcome=failed error=\(error.localizedDescription)")
-            return .unavailable(TokenHostFailure.quietMessage(status: nil), retryAt: nil)
+        let request = TokenHost.request(oauthTokenURL, body: TokenHost.form([
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": oauthClientID,
+        ]))
+        return await TokenHost.refresh(request, vendor: "codex", file: path) { answer in
+            guard let updated = applyRefreshedToken(existingJSON: existing, responseJSON: answer) else { return nil }
+            var next = parseAuthJSON(updated) ?? creds
+            next.filePath = path
+            return (updated, next)
         }
     }
 
     /// Merge OpenAI token response into auth.json. Exposed for tests.
     static func applyRefreshedToken(existingJSON: Data, responseJSON: Data, now: Date = Date()) -> Data? {
-        guard var root = try? JSONSerialization.jsonObject(with: existingJSON) as? [String: Any],
+        guard var root = existingJSON.jsonObject,
               var tokens = root["tokens"] as? [String: Any],
-              let resp = try? JSONSerialization.jsonObject(with: responseJSON) as? [String: Any],
+              let resp = responseJSON.jsonObject,
               let access = resp["access_token"] as? String,
               !access.isEmpty
         else { return nil }
@@ -432,55 +236,38 @@ struct CodexAdapter: VendorAdapter {
             tokens["refresh_token"] = newRefresh
         }
         root["tokens"] = tokens
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        root["last_refresh"] = iso.string(from: now)
+        root["last_refresh"] = JSONDate().string(now)
         return try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
     }
 
     // MARK: - Usage HTTP
 
-    static func probeUsage(token: String, accountID: String?, fetchedAt: Date) async -> UsageSnapshot {
-        var req = URLRequest(url: usageURL)
+    static func accountRequest(url: URL, token: String, accountID: String?) -> URLRequest {
+        var req = URLRequest(url: url)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         if let accountID, !accountID.isEmpty {
             req.setValue(accountID, forHTTPHeaderField: "ChatGPT-Account-Id")
         }
-        // Default is 60s; a stalled host held a poll slot that long.
-        req.timeoutInterval = 20
+        return req
+    }
 
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                return errorSnapshot(.network("bad response"), fetchedAt: fetchedAt)
-            }
-            switch http.statusCode {
-            case 200:
-                break
-            case 401, 403:
-                // Access token expired/rejected — Codex CLI rotates on its own via `codex login`.
-                return errorSnapshot(.authRequired, fetchedAt: fetchedAt)
-            case 429:
-                let retry = retryAfterDate(from: http)
-                return errorSnapshot(.rateLimited(retryAfter: retry), fetchedAt: fetchedAt)
-            default:
-                return errorSnapshot(.network("HTTP \(http.statusCode)"), fetchedAt: fetchedAt)
-            }
-
-            var snapshot = parseUsageResponse(data: data, fetchedAt: fetchedAt)
-            if snapshot.error == nil {
-                // Same account headers; a reset-credit failure must not hide quota.
-                req.url = URL(string: "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits")!
-                req.timeoutInterval = 5
-                if let (credits, response) = try? await URLSession.shared.data(for: req),
-                   (response as? HTTPURLResponse)?.statusCode == 200 {
-                    snapshot.resetCreditsAvailable = parseResetCredits(credits)
-                }
-            }
-            return snapshot
-        } catch {
-            return errorSnapshot(.network(error.localizedDescription), fetchedAt: fetchedAt)
+    static func probeUsage(token: String, accountID: String?, fetchedAt: Date) async -> UsageSnapshot {
+        let data: Data
+        switch await usageBody(accountRequest(url: usageURL, token: token, accountID: accountID)) {
+        case .success(let body): data = body
+        case .failure(let error): return errorSnapshot(error, fetchedAt: fetchedAt)
         }
+        var snapshot = parseUsageResponse(data: data, fetchedAt: fetchedAt)
+        if snapshot.error == nil {
+            // Same account headers; a reset-credit failure must not hide quota.
+            var req = accountRequest(url: resetCreditsURL, token: token, accountID: accountID)
+            req.timeoutInterval = 5
+            if let (credits, response) = try? await URLSession.shared.data(for: req),
+               (response as? HTTPURLResponse)?.statusCode == 200 {
+                snapshot.resetCreditsAvailable = parseResetCredits(credits)
+            }
+        }
+        return snapshot
     }
 
     static func parseResetCredits(_ data: Data) -> Int? {
@@ -498,7 +285,7 @@ struct CodexAdapter: VendorAdapter {
     /// Model-scoped rows under `additional_rate_limits` (e.g. Spark) become
     /// the tertiary ring + hover extras.
     static func parseUsageResponse(data: Data, fetchedAt: Date = Date()) -> UsageSnapshot {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let obj = data.jsonObject else {
             return errorSnapshot(.parse("parse error"), fetchedAt: fetchedAt)
         }
         guard let rateLimit = obj["rate_limit"] as? [String: Any] else {
@@ -549,11 +336,9 @@ struct CodexAdapter: VendorAdapter {
 
     /// Model-specific quotas (Spark / bengalfox, …) from `additional_rate_limits[]`.
     static func parseAdditionalRateLimits(_ raw: Any?, fetchedAt: Date = Date()) -> [WindowUsage] {
-        guard let rows = raw as? [Any] else { return [] }
         var out: [WindowUsage] = []
         var seen = Set<String>()
-        for row in rows {
-            guard let d = row as? [String: Any] else { continue }
+        for d in jsonObjects(raw) {
             let name = (d["limit_name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let name, !name.isEmpty else { continue }
             let rl = d["rate_limit"] as? [String: Any]
@@ -586,107 +371,14 @@ struct CodexAdapter: VendorAdapter {
     /// Returns `nil` when the window object is absent (JSON null / missing).
     static func parseWindow(_ obj: Any?, fetchedAt: Date = Date()) -> WindowUsage? {
         guard let d = obj as? [String: Any] else { return nil }
-        let usedTok = jsonInt64(d["used_tokens"])
-            ?? jsonInt64(d["tokens_used"])
-            ?? jsonInt64(d["used"])
-        let limitTok = jsonInt64(d["limit_tokens"])
-            ?? jsonInt64(d["tokens_limit"])
-            ?? jsonInt64(d["limit"])
-        let raw = (d["used_percent"] as? Double)
-            ?? (d["used_percent"] as? Int).map(Double.init)
-            ?? (d["used_percent"] as? Int64).map(Double.init)
-        // Percent is always [0, 100] (0.5 = half a percent).
-        let fromPercent = raw.map { $0 / 100.0 }
-        let fromAbs: Double? = {
-            guard let u = usedTok, let lim = limitTok, lim > 0 else { return nil }
-            return min(1, max(0, Double(u) / Double(lim)))
-        }()
-        guard let fraction = fromAbs ?? fromPercent, fraction.isFinite else { return nil }
-        let normalized = min(1, max(0, fraction))
-        let resetAt = parseResetAt(d["reset_at"])
-            ?? parseResetAfterSeconds(d["reset_after_seconds"], from: fetchedAt)
-        let limitSeconds = (d["limit_window_seconds"] as? Double)
-            ?? (d["limit_window_seconds"] as? Int).map(Double.init)
-            ?? (d["limit_window_seconds"] as? Int64).map(Double.init)
+        // Codex often sends a countdown from the fetch instant as well.
+        let countdown = JSONNumber.double(d["reset_after_seconds"])
+            .flatMap { $0 >= 0 ? fetchedAt.addingTimeInterval($0) : nil }
         return WindowUsage(
-            usedFraction: normalized,
-            resetAt: resetAt,
-            usedTokens: usedTok,
-            limitTokens: limitTok,
-            kind: .fromLimitSeconds(limitSeconds)
+            json: d,
+            percent: JSONNumber.double(d["used_percent"]),
+            resetAt: JSONDate.epoch(d["reset_at"]) ?? countdown,
+            kind: .fromLimitSeconds(JSONNumber.double(d["limit_window_seconds"]))
         )
-    }
-
-    /// Relative reset countdown from the fetch instant (Codex often sends both).
-    static func parseResetAfterSeconds(_ value: Any?, from fetchedAt: Date) -> Date? {
-        let seconds: Double?
-        if let d = value as? Double { seconds = d }
-        else if let i = value as? Int { seconds = Double(i) }
-        else if let i = value as? Int64 { seconds = Double(i) }
-        else { seconds = nil }
-        guard let seconds, seconds.isFinite, seconds >= 0 else { return nil }
-        return fetchedAt.addingTimeInterval(seconds)
-    }
-
-    private static func jsonInt64(_ value: Any?) -> Int64? {
-        JSONNumber.int64(value)
-    }
-
-    static func parseResetAt(_ value: Any?) -> Date? {
-        if let r = value as? Double {
-            return Date(timeIntervalSince1970: r)
-        }
-        if let r = value as? Int {
-            return Date(timeIntervalSince1970: TimeInterval(r))
-        }
-        if let r = value as? Int64 {
-            return Date(timeIntervalSince1970: TimeInterval(r))
-        }
-        return nil
-    }
-
-    private static func retryAfterDate(from http: HTTPURLResponse) -> Date? {
-        guard let raw = http.value(forHTTPHeaderField: "Retry-After") else { return nil }
-        if let seconds = TimeInterval(raw) {
-            return Date().addingTimeInterval(seconds)
-        }
-        return nil
-    }
-
-    private static func errorSnapshot(_ error: UsageError, fetchedAt: Date) -> UsageSnapshot {
-        UsageSnapshot(
-            primary: WindowUsage(usedFraction: 0, kind: .unknown),
-            secondary: nil,
-            plan: nil,
-            fetchedAt: fetchedAt,
-            error: error
-        )
-    }
-
-    // MARK: - CLI locate
-
-    /// Common install locations (LaunchServices PATH is too stripped for `which`).
-    static func locateCodexBinary() -> String? {
-        let home = NSHomeDirectory()
-        let candidates = [
-            "/opt/homebrew/bin/codex",
-            "/usr/local/bin/codex",
-            "\(home)/.local/bin/codex",
-            "\(home)/.npm-global/bin/codex",
-            "\(home)/.bun/bin/codex",
-        ]
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        let nvmRoot = "\(home)/.nvm/versions/node"
-        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmRoot) {
-            for version in versions.sorted(by: >) {
-                let candidate = "\(nvmRoot)/\(version)/bin/codex"
-                if FileManager.default.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        return nil
     }
 }

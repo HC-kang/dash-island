@@ -23,17 +23,7 @@ final class VendorStatusStore: ObservableObject {
         }
         started = true
         Task { await refreshAll() }
-        let t = Timer(timeInterval: Self.pollSeconds, repeats: true) { [weak self] _ in
-            Task { @MainActor in await self?.refreshAll() }
-        }
-        RunLoop.main.add(t, forMode: .common)
-        timer = t
-    }
-
-    func stop() {
-        timer?.invalidate()
-        timer = nil
-        started = false
+        timer = .onMain(every: Self.pollSeconds) { [weak self] in await self?.refreshAll() }
     }
 
     func snapshot(for vendorID: VendorID) -> VendorServiceSnapshot? {
@@ -105,7 +95,23 @@ final class VendorStatusStore: ObservableObject {
         vendorLabel: String,
         preferredComponentNames: [String]
     ) async -> VendorServiceSnapshot {
-        guard let url = URL(string: urlString) else {
+        await fetchPage(urlString, vendorLabel: vendorLabel) {
+            parseStatuspage(
+                data: $0,
+                vendorLabel: vendorLabel,
+                preferredComponentNames: preferredComponentNames,
+                sourceURL: urlString
+            )
+        }
+    }
+
+    /// One status-page GET. `parse` gives nil for a body it cannot read at all.
+    nonisolated private static func fetchPage(
+        _ address: String,
+        vendorLabel: String,
+        parse: (Data) -> VendorServiceSnapshot?
+    ) async -> VendorServiceSnapshot {
+        guard let url = URL(string: address) else {
             return .unknown(vendor: vendorLabel)
         }
         var req = URLRequest(url: url)
@@ -113,15 +119,12 @@ final class VendorStatusStore: ObservableObject {
         req.timeoutInterval = 12
         do {
             let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode) else {
+            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let snapshot = parse(data)
+            else {
                 return .unknown(vendor: vendorLabel, reason: String(localized: "status HTTP error"))
             }
-            return parseStatuspage(
-                data: data,
-                vendorLabel: vendorLabel,
-                preferredComponentNames: preferredComponentNames,
-                sourceURL: urlString
-            )
+            return snapshot
         } catch {
             return .unknown(vendor: vendorLabel, reason: String(localized: "status unreachable"))
         }
@@ -135,7 +138,7 @@ final class VendorStatusStore: ObservableObject {
         sourceURL: String,
         now: Date = Date()
     ) -> VendorServiceSnapshot {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let obj = data.jsonObject else {
             return .unknown(vendor: vendorLabel, reason: String(localized: "status parse error"))
         }
 
@@ -234,22 +237,8 @@ final class VendorStatusStore: ObservableObject {
     // MARK: - xAI (RSS — JSON statuspage blocked by Cloudflare)
 
     nonisolated static func fetchXAI() async -> VendorServiceSnapshot {
-        guard let url = URL(string: "https://status.x.ai/feed.xml") else {
-            return .unknown(vendor: "xAI")
-        }
-        var req = URLRequest(url: url)
-        req.setValue("DashIsland/1.0 (status check)", forHTTPHeaderField: "User-Agent")
-        req.timeoutInterval = 12
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
-                  let xml = String(data: data, encoding: .utf8)
-            else {
-                return .unknown(vendor: "xAI", reason: String(localized: "status HTTP error"))
-            }
-            return parseXAIRSS(xml: xml, now: Date())
-        } catch {
-            return .unknown(vendor: "xAI", reason: String(localized: "status unreachable"))
+        await fetchPage("https://status.x.ai/feed.xml", vendorLabel: "xAI") {
+            String(data: $0, encoding: .utf8).map { parseXAIRSS(xml: $0, now: Date()) }
         }
     }
 
@@ -264,7 +253,6 @@ final class VendorStatusStore: ObservableObject {
             // Resolved items tag category "resolved" or Status: RESOLVED in body.
             let resolved = lower.contains("<category>resolved</category>")
                 || lower.contains("status: resolved")
-                || lower.contains("<h3>status: resolved</h3>")
             if resolved { continue }
             if let title = firstXMLTag("title", in: chunk) {
                 openTitles.append(title.trimmingCharacters(in: .whitespacesAndNewlines))

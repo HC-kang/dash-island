@@ -65,21 +65,41 @@ struct TestMain {
 func check(_ name: String, body: () throws -> Void) -> Int {
     do {
         try body()
+        return report(name, nil)
+    } catch {
+        return report(name, error)
+    }
+}
+
+/// Async twin of `check` for suites that await.
+func checkAsync(_ name: String, body: () async throws -> Void) async -> Int {
+    do {
+        try await body()
+        return report(name, nil)
+    } catch {
+        return report(name, error)
+    }
+}
+
+/// Prints one result and returns how many failures it adds.
+private func report(_ name: String, _ error: Error?) -> Int {
+    guard let error else {
         print("  ✓ \(name)")
         return 0
-    } catch {
-        print("  ✗ \(name): \(error)")
-        return 1
     }
+    print("  ✗ \(name): \(error)")
+    return 1
 }
 
 struct TestFailure: Error, CustomStringConvertible {
     let description: String
 }
 
-func assertEqual(_ actual: Double, _ expected: Double, accuracy: Double) throws {
-    if abs(actual - expected) > accuracy {
-        throw TestFailure(description: "expected \(expected), got \(actual) (accuracy \(accuracy))")
+/// A missing value fails, and so does NaN.
+func assertEqual(_ actual: Double?, _ expected: Double, accuracy: Double) throws {
+    guard let actual, abs(actual - expected) <= accuracy else {
+        let got = actual.map { "\($0)" } ?? "nil"
+        throw TestFailure(description: "expected \(expected), got \(got) (accuracy \(accuracy))")
     }
 }
 

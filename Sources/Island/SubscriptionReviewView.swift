@@ -14,7 +14,7 @@ struct SubscriptionReviewView: View {
     private typealias Item = SubscriptionReview.Renewal
 
     var body: some View {
-        let items = rows.filter { $0.windows.filter { $0.label == "wk" }.count == 1 }.map {
+        let items = rows.filter { $0.uniqueWindow("wk") != nil }.map {
             Item(row: $0, archive: history[$0.dashboardID], now: now, example: example)
         }
         let candidates = items.filter { $0.review(now: now, generated: generated, book: book, example: example) }
@@ -24,7 +24,7 @@ struct SubscriptionReviewView: View {
                 HStack {
                     Label("Review before renewal", systemImage: "calendar.badge.clock").font(.headline)
                     Spacer()
-                    Text("Last 30 days").foregroundStyle(DeskColor.muted).font(.caption)
+                    Text("Last 30 days").mutedCaption()
                 }
                 if let pair {
                     VStack(alignment: .leading, spacing: 5) {
@@ -66,7 +66,7 @@ struct SubscriptionReviewView: View {
             }
             PaidComparisonView(example: example).id(example)
         }.font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
-            .padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
+            .deskCard()
     }
 
     private func day(_ date: Date) -> String {

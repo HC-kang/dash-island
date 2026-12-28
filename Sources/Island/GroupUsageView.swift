@@ -145,7 +145,7 @@ struct GroupUsageView: View {
                 }.padding(18)
             }.id(planning)
         }
-        .onAppear { if PreferencesStore.shared.displayCurrency == .krw && !example { rates.refreshIfNeeded() } }
+        .onAppear { if !example { rates.refreshIfSelected() } }
         .onChange(of: key) { _ in interval = nil; showSessions = false; sessionSnapshot = nil }
         .onChange(of: planning) { _ in
             interval = nil
@@ -160,12 +160,11 @@ struct GroupUsageView: View {
                 recent = (key, RecentWork.example(now: now, members: key.members))
                 return
             }
-            let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
+            let root = CredentialStore.islandURL
             while !Task.isCancelled {
-                let task = Task.detached(priority: .utility) {
+                let work = await detachedRead {
                     await DashboardActivity.recentWork(accounts: key.accounts, root: root, now: Date())
                 }
-                let work = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
                 guard !Task.isCancelled else { return }
                 recent = work.map { (key, $0) }
                 do { try await Task.sleep(for: .seconds(60)) } catch { return }
@@ -178,12 +177,11 @@ struct GroupUsageView: View {
                 sessionSnapshot = (detailKey, data, SessionUsage.example(data, members: key.members, interval: detailKey.interval))
                 return
             }
-            let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
-            let task = Task.detached(priority: .utility) {
+            let root = CredentialStore.islandURL
+            let (records, report) = await detachedRead {
                 await DashboardActivity.loadDetail(accounts: key.accounts, root: root, now: date, range: key.range,
                                                    includeSessions: true, interval: detailKey.interval)
             }
-            let (records, report) = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             guard !Task.isCancelled, let report else { return }
             let detail = GroupActivity(members: key.members, readings: records, at: date, range: key.range)
             sessionSnapshot = (detailKey, detail, report)
@@ -196,7 +194,7 @@ struct GroupUsageView: View {
         }
         .task(id: read ? key : nil) {
             guard read else { return }
-            let root = CredentialStore.appSupportURL.deletingLastPathComponent().appendingPathComponent("DashIsland")
+            let root = CredentialStore.islandURL
             while !Task.isCancelled {
                 let date = key.example ? now : Date()
                 let records: [String: DashboardActivity]
@@ -205,10 +203,9 @@ struct GroupUsageView: View {
                         ($0, DashboardActivity.example(now: date, range: key.range, key: $0))
                     })
                 } else {
-                    let task = Task.detached(priority: .utility) {
+                    records = await detachedRead {
                         await DashboardActivity.load(accounts: key.accounts, root: root, now: date, range: key.range)
                     }
-                    records = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
                 }
                 guard !Task.isCancelled else { return }
                 let data = GroupActivity(members: key.members, readings: records, at: date, range: key.range)
@@ -224,13 +221,13 @@ struct GroupUsageView: View {
     private func ranked(_ data: GroupActivity?) -> [Row] {
         func score(_ row: Row) -> Double {
             guard let bin = data?.accounts[row.dashboardID]?.total, bin.hasData else { return -2 }
-            return money ? bin.usd ?? -1 : Double(bin.tokens)
+            return bin.value(money) ?? -1
         }
         return rows.sorted { score($0) > score($1) }
     }
 
     private func header(_ data: GroupActivity?) -> some View {
-        let title = book.folders.first { $0.id == focus }?.name ?? String(localized: "All groups")
+        let title = book.groupName(focus)
         return HStack(spacing: 10) {
             Image(systemName: focus == nil ? "square.stack.3d.up.fill" : book.icon(focus))
                 .font(.system(size: 19)).foregroundStyle(book.accent(focus))
@@ -244,20 +241,18 @@ struct GroupUsageView: View {
                         Text("Accounts with calls")
                         Text("\(data.reporting)/\(rows.count)").monospacedDigit()
                     }
-                }.font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.8)
+                }.mutedCaption().lineLimit(1).minimumScaleFactor(0.8)
             }
             Spacer(minLength: 0)
             if planning {
-                Picker("Task length", selection: $minutes) {
-                    ForEach(WorkForecast.durations, id: \.self) { Text("\($0) min").tag($0) }
-                }.labelsHidden().pickerStyle(.segmented).frame(width: 202)
+                DurationPicker(title: "Task length", minutes: $minutes).frame(width: 202)
             } else { ChartRangePicker(range: $range) }
         }
     }
 
     @ViewBuilder private func projects(_ data: GroupActivity, key: Request, detailKey: LoadKey) -> some View {
         if data.combined.total.hasData &&
-            key.members.values.contains(where: { $0 == "codex" || $0 == "claude" }) {
+            key.members.values.contains(where: OrcaPreflight.services.contains) {
             DisclosureGroup(interval == nil ? "Projects and sessions" : "Projects in selected interval", isExpanded: $showSessions) {
                 if showSessions {
                     if let snapshot = sessionSnapshot, snapshot.0 == detailKey {
@@ -283,17 +278,13 @@ struct GroupUsageView: View {
     @ViewBuilder private func summary(_ snapshot: ActivityInsights, detailKey: LoadKey) -> some View {
         let data = snapshot.data
         let total = data.combined.total
-        let services = UsageOverview.services.filter { data.services[$0] != nil }
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 8) {
                 metric("Captured tokens, incl. cache", total.hasData ? ActivityFormat.tokens(total.tokens) : "—")
                 Spacer()
                 metric("API equivalent, not a bill", ActivityFormat.cost(total))
                 Spacer()
-                Picker("Usage trend", selection: $money) {
-                    Text("Tokens").tag(false)
-                    Text("API estimate").tag(true)
-                }.labelsHidden().pickerStyle(.segmented).controlSize(.small).fixedSize()
+                UnitPicker(title: "Usage trend", money: $money).controlSize(.small)
             }
             if !total.hasData {
                 Text(data.partial ? "Waiting for verified account activity" : "No captured calls in this period")
@@ -312,38 +303,33 @@ struct GroupUsageView: View {
             }
             if data.partial {
                 Label("Partial total. Check account details.", systemImage: "exclamationmark.circle")
-                    .font(.caption).foregroundStyle(IslandColor.warning)
+                    .warningCaption()
             }
-        }.padding(16).background(DeskColor.tile, in: RoundedRectangle(cornerRadius: 16))
+        }.deskCard()
         if total.hasData {
             DisclosureGroup("By service", isExpanded: $showServices) {
                 if showServices {
-                    serviceBreakdown(services, data: data, total: total).padding(.top, 10)
+                    serviceBreakdown(data, total: total).padding(.top, 10)
                     Text("Captured calls for current members only. Quotas are shown separately by account.")
-                        .font(.caption).foregroundStyle(DeskColor.muted).padding(.top, 6)
+                        .mutedCaption().padding(.top, 6)
                 }
             }.font(.system(size: 13, weight: .medium)).padding(.horizontal, 4)
         }
     }
 
-    private func serviceBreakdown(_ services: [String], data: GroupActivity, total: DashboardActivity.Bin) -> some View {
+    private func serviceBreakdown(_ data: GroupActivity, total: DashboardActivity.Bin) -> some View {
         VStack(spacing: 10) {
-            ForEach(services, id: \.self) { vendor in
+            ForEach(data.activeServices, id: \.self) { vendor in
                 if let bin = data.services[vendor]?.total {
                     HStack(spacing: 9) {
                         VendorLogoView(vendorID: vendor, size: 15)
                         Text(UsageOverview.name(vendor)).fontWeight(.medium).frame(width: 86, alignment: .leading)
-                        let value = money ? bin.usd ?? 0 : Double(bin.tokens)
-                        let sum = money ? total.usd ?? 0 : Double(total.tokens)
-                        GeometryReader { geo in
-                            Capsule().fill(DeskColor.rule).overlay(alignment: .leading) {
-                                Capsule().fill(VendorLogoView.markTint(for: vendor))
-                                    .frame(width: sum > 0 ? geo.size.width * min(value / sum, 1) : 0)
-                            }
-                        }.frame(height: 5)
-                        Text(sum > 0 && bin.hasData && (!money || bin.usd != nil)
+                        let value = bin.value(money) ?? 0
+                        let sum = total.value(money) ?? 0
+                        MeterBar(share: sum > 0 ? min(value / sum, 1) : 0, fill: VendorLogoView.markTint(for: vendor), height: 5)
+                        Text(sum > 0 && bin.hasData && bin.value(money) != nil
                              ? (value / sum).formatted(.percent.precision(.fractionLength(0))) : "—")
-                            .font(.caption).foregroundStyle(DeskColor.muted).frame(width: 36, alignment: .trailing)
+                            .mutedCaption().frame(width: 36, alignment: .trailing)
                         Text(bin.hasData ? ActivityFormat.tokens(bin.tokens) : "—")
                             .foregroundStyle(money ? DeskColor.muted : .white).frame(width: 76, alignment: .trailing)
                         Text(ActivityFormat.cost(bin)).foregroundStyle(money ? .white : DeskColor.muted)
@@ -356,7 +342,7 @@ struct GroupUsageView: View {
 
     private func metric(_ title: LocalizedStringKey, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1).minimumScaleFactor(0.8)
+            Text(title).mutedCaption().lineLimit(1).minimumScaleFactor(0.8)
             Text(value).font(.system(size: 25, weight: .semibold, design: .rounded))
                 .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
         }
@@ -365,14 +351,14 @@ struct GroupUsageView: View {
     private func member(_ row: Row, activity: DashboardActivity?, loading: Bool) -> some View {
         let vendor = row.vendor
         let label = row.displayPeriod("")
-        let windows = row.windows.filter { $0.label == label }
+        let window = row.uniqueWindow(label)
         return Button { select(row.id) } label: {
             VStack(alignment: .leading, spacing: 7) {
                 HStack(spacing: 6) {
                     VendorLogoView(vendorID: vendor, size: 14)
                     Text(row.label).font(.system(size: 13, weight: .semibold)).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
-                    if let tier = book.tier(row) { Text(tier).font(.caption).foregroundStyle(DeskColor.muted).lineLimit(1) }
+                    if let tier = book.tier(row) { Text(tier).mutedCaption().lineLimit(1) }
                     if !planning && !loading && activity?.notice == nil && activity?.total.hasData != true {
                         let empty: LocalizedStringKey = activity == nil ? "Waiting for verified account activity" : "No captured calls in this period"
                         Text(activity == nil ? "Unverified" : "No calls recorded").font(.caption2).lineLimit(1).foregroundStyle(DeskColor.muted)
@@ -387,16 +373,14 @@ struct GroupUsageView: View {
                         if row.uniqueLogin == false {
                             Image(systemName: "person.2").foregroundStyle(IslandColor.warning)
                                 .help("Duplicate login. Check account settings.")
-                        } else if windows.count == 1, let w = windows.first,
-                           row.current(at: now, generated: generated), w.cached != true, w.blocked != true,
-                           (w.resetAt ?? .distantPast) > now {
+                        } else if let w = window, row.current(at: now, generated: generated), w.usable(at: now) {
                             Text(WorkForecast.windowName(label)).lineLimit(1)
                             Text("\(w.usedPercent)% used").monospacedDigit()
                         } else { Image(systemName: "clock").help("Previous reading") }
-                    }.font(.caption).foregroundStyle(DeskColor.muted)
-                } else if windows.count == 1, let w = windows.first {
+                    }.mutedCaption()
+                } else if let w = window {
                     HStack(spacing: 8) {
-                        let fresh = row.current(at: now, generated: generated) && w.cached != true && w.blocked != true && (w.resetAt ?? .distantPast) > now
+                        let fresh = row.current(at: now, generated: generated) && w.usable(at: now)
                         Text(WorkForecast.windowName(label)).lineLimit(1).foregroundStyle(DeskColor.muted)
                         Text("\(w.usedPercent)%").foregroundStyle(fresh ? .white : DeskColor.muted)
                         if !fresh { Image(systemName: "clock").help("Previous reading") }
@@ -405,14 +389,14 @@ struct GroupUsageView: View {
                 }
                 if !planning, let bin = activity?.total, bin.hasData {
                     HStack {
-                        Text(ActivityFormat.tokens(bin.tokens) + " " + String(localized: "Tokens"))
+                        Text(ActivityFormat.tokenCount(bin.tokens))
                         Spacer()
                         Text(ActivityFormat.cost(bin))
                         if bin.unpriced { Image(systemName: "exclamationmark.circle").foregroundStyle(IslandColor.warning) }
                     }.font(.system(size: 12, weight: .medium)).monospacedDigit()
                 }
                 if !planning, let notice = activity?.notice {
-                    Text(notice).font(.caption).foregroundStyle(IslandColor.warning)
+                    Text(notice).warningCaption()
                 }
             }.padding(.vertical, 11).overlay(alignment: .bottom) { Rectangle().fill(DeskColor.rule).frame(height: 1) }.contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -421,37 +405,20 @@ struct GroupUsageView: View {
     private func quotaLine(_ row: Row, _ window: StatusExport.Window) -> some View {
         let id = row.dashboardID, label = window.label
         let color = VendorLogoView.markTint(for: row.vendor)
-        let plot = DashboardHistory(example ? DashboardHistory.example(window, now: now) : history[id]?.samples[label] ?? [],
-                                    live: example ? DashboardTrend.example(window, now: now) : session.readings[id]?[label] ?? [],
-                                    window: window, latest: example ? now : row.lastSuccessAt, now: now, range: range)
+        let plot = DashboardHistory(row: row, window: window, archive: history[id]?.samples[label] ?? [],
+                                    live: session.readings[id]?[label] ?? [], now: now, range: range, example: example)
         return DashboardCanvas { ctx, size in
             func point(_ s: QuotaHistory.Sample) -> CGPoint {
                 CGPoint(x: 2 + (size.width - 4) * s.at.timeIntervalSince(plot.start) / plot.range.seconds,
                         y: 2 + (size.height - 4) * (1 - s.used))
             }
             var path = Path()
-            var previous: QuotaHistory.Sample?
-            var connected = false
-            for sample in plot.samples {
-                let p = point(sample)
-                if let previous, DashboardHistory.connects(previous, sample) {
-                    path.addLine(to: p)
-                    connected = true
-                } else {
-                    if let previous, !connected {
-                        let dot = point(previous)
-                        ctx.fill(Path(ellipseIn: CGRect(x: dot.x-1, y: dot.y-1, width: 2, height: 2)), color: color)
-                    }
-                    connected = false
-                    path.move(to: p)
-                }
-                previous = sample
+            for run in plot.runs {
+                path.addLines(run.map(point))
+                if run.count == 1 { ctx.dot(point(run[0]), radius: 1, color: color) }
             }
             ctx.stroke(path, color: color, width: 1.5)
-            if let last = plot.samples.last {
-                let p = point(last)
-                ctx.fill(Path(ellipseIn: CGRect(x: p.x-2, y: p.y-2, width: 4, height: 4)), color: color)
-            }
+            if let last = plot.samples.last { ctx.dot(point(last), radius: 2, color: color) }
         }
     }
 }
@@ -466,22 +433,22 @@ private struct InterruptionWarning: View {
     var body: some View {
         let members = Set(rows.map(\.dashboardID))
         if let risk = guardCenter.risks.first(where: {
-            $0.expires > now && members.contains($0.vendor + "/" + $0.id.short)
+            $0.expires > now && members.contains($0.dashboardID)
+        }).map({ risk in
+            var shown = risk
+            if let backup = risk.backup,
+               backup.expires <= now || !members.contains(DashboardBook.key(risk.vendor, backup.id)) { shown.backup = nil }
+            return shown
         }) {
-            let backup = risk.backup.flatMap { b in
-                b.expires > now && members.contains(risk.vendor + "/" + b.id.short) ? b : nil
-            }
             Button {
-                let current = guardCenter.currentRisk(risk.id)
-                let destination = current?.backup?.id == backup?.id ? current?.destination(at: Date()) : nil
-                let id = destination ?? risk.id
+                let id = risk.target(after: guardCenter.currentRisk(risk.id), at: Date()) ?? risk.id
                 select(id.short, id != risk.id)
             } label: {
                 HStack(spacing: 12) {
                     Image(systemName: "clock.badge.exclamationmark").font(.title2).foregroundStyle(IslandColor.warning)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(risk.label + "  " + risk.message(now: now)).font(.system(size: 13, weight: .semibold))
-                        if let backup { Text("20 min backup: \(backup.label)") }
+                        if let backup = risk.backup { Text("20 min backup: \(backup.label)") }
                         else if risk.preparing { Text("Save a checkpoint before the next long task.") }
                         else { Text("Next reset \(UsagePace.clock(risk.reset, now: now))") }
                     }.font(.caption).lineLimit(1).truncationMode(.middle)

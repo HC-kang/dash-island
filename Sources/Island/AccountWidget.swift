@@ -6,10 +6,7 @@ struct AccountWidget: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.islandMotion) private var motion
     let model: WidgetViewModel
-    var isDragging: Bool = false
     var isDropTarget: Bool = false
-    /// When false, hang-below tips are owned by `GaugeClusterView` (outside ScrollView clip).
-    var embedHangTips: Bool = true
 
     /// Hover on the cell body (usage tooltip below).
     @State private var isHovered = false
@@ -22,13 +19,15 @@ struct AccountWidget: View {
     static let cellSize: CGFloat = IslandModel.cellSize
     /// Fixed cell height — room for gauge + title + caption slot without vertical reflow.
     static let cellHeight: CGFloat = IslandGeometry.accountHeight
-    private static let gaugeSize: CGFloat = 80
+    static let gaugeSize: CGFloat = 80
     /// Always reserved so error captions never push the gauge/title up.
     private static let captionSlotHeight: CGFloat = 15
     /// Invisible hit pad so a 6pt dot is actually reachable.
     private static let statusHit: CGFloat = 18
     /// Gap between cell bottom and the top edge of hang-down tips.
     static let tipGap: CGFloat = AccountHoverTips.tipGap
+
+    private var account: Account? { AccountStore.shared.account(model.id) }
 
     private var focus: WindowUsage? {
         guard !model.isAwaitingFirstSample, let s = model.usageSnapshot else { return nil }
@@ -57,7 +56,7 @@ struct AccountWidget: View {
     var body: some View {
         let signals = [model.recentCallAt, model.lastIncreaseAt].compactMap { $0 }
         // Expire a badge even if the next poll is delayed. No repeating timer.
-        TimelineView(.explicit([Date.distantPast] + signals.map { $0.addingTimeInterval(180) }.sorted())) { _ in
+        TimelineView(.explicit([Date.distantPast] + signals.map { $0.addingTimeInterval(DialActivity.window) }.sorted())) { _ in
             let activity = DialActivity.signal(call: model.recentCallAt, increase: model.lastIncreaseAt, at: Date())
             cell(activity: activity)
         }
@@ -82,9 +81,8 @@ struct AccountWidget: View {
                     .opacity(model.isAwaitingFirstSample ? 0 : model.staleAtBuild ? 0.54 : 1)
                     .animation(reduceMotion || !motion.allowsMotion ? nil : .easeInOut(duration: 0.42), value: model.burnRatio)
                     // A new reading sweeps the rings instead of snapping.
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: model.primaryFraction)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: model.secondaryFraction)
-                    .animation(reduceMotion ? nil : .easeOut(duration: 0.6), value: model.tertiaryFraction)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.6),
+                               value: [model.primaryFraction, model.secondaryFraction, model.tertiaryFraction])
 
                     if model.isAwaitingFirstSample {
                         if model.latestFailed {
@@ -141,30 +139,6 @@ struct AccountWidget: View {
                 .zIndex(20)
         }
         .frame(width: Self.cellSize, height: Self.cellHeight)
-        .scaleEffect(isDragging ? 1.06 : 1)
-        // Hang-below tips (usage / caption) — optional embed for non-scroll hosts.
-        // Inside ScrollView they are clipped; cluster draws them outside instead.
-        .overlay(alignment: .top) {
-            if embedHangTips,
-               isHovered, !statusHovered, !captionHovered, !model.hoverWindows.isEmpty
-            {
-                AccountHoverTips.usageCard(model: model)
-                    .offset(y: Self.cellHeight + Self.tipGap)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                    .allowsHitTesting(false)
-            }
-        }
-        .overlay(alignment: .top) {
-            if embedHangTips,
-               captionHovered, !statusHovered, captionDetailBody != nil || hasCaptionTiming
-            {
-                AccountHoverTips.captionCard(model: model)
-                    .offset(y: Self.cellHeight + Self.tipGap)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-                    .allowsHitTesting(false)
-                    .zIndex(25)
-            }
-        }
         // Status tip stays in-cell (near chip) — short enough not to need hoist.
         .overlay(alignment: .topTrailing) {
             if statusHovered {
@@ -186,7 +160,7 @@ struct AccountWidget: View {
                     showUsage: isHovered && !statusHovered && !captionHovered
                         && !model.hoverWindows.isEmpty,
                     showCaption: captionHovered && !statusHovered
-                        && (captionDetailBody != nil || hasCaptionTiming),
+                        && (model.captionBody != nil || hasCaptionTiming),
                     showStatus: statusHovered
                 )
                 return chrome.isActive ? [chrome] : []
@@ -195,9 +169,7 @@ struct AccountWidget: View {
         .contextMenu {
             managedContextMenu
         }
-        .onTapGesture {
-            if !isDragging { UsageDetailPanel.shared.toggle(model: model) }
-        }
+        .onTapGesture { UsageDetailPanel.shared.toggle(model: model) }
         .accessibilityElement(children: .combine)
         .accessibilityLabel([accessibilitySummary, activity.label].compactMap { $0 }.joined(separator: ". "))
         .accessibilityHint("Click to open or close usage details")
@@ -205,34 +177,26 @@ struct AccountWidget: View {
         .accessibilityAction { UsageDetailPanel.shared.toggle(model: model) }
         .accessibilityAction(named: "Move left") { move(model.id, by: -1) }
         .accessibilityAction(named: "Move right") { move(model.id, by: 1) }
-        .accessibilityAction(named: "Rename") {
-            if let a = AccountStore.shared.accounts.first(where: { $0.id == model.id }) {
-                AccountChromeActions.rename(accountID: a.id, currentLabel: a.label)
-            }
-        }
-        .accessibilityAction(named: "Sign in again") {
-            if let a = AccountStore.shared.accounts.first(where: { $0.id == model.id }) {
-                AccountChromeActions.reauthenticate(account: a)
-            }
-        }
-        .accessibilityAction(named: "Remove") {
-            if let a = AccountStore.shared.accounts.first(where: { $0.id == model.id }) {
-                AccountChromeActions.remove(accountID: a.id, label: a.label)
-            }
-        }
+        .accessibilityAction(named: "Rename") { if let account { rename(account) } }
+        .accessibilityAction(named: "Sign in again") { if let account { AccountChromeActions.reauthenticate(account: account) } }
+        .accessibilityAction(named: "Remove") { if let account { remove(account) } }
+    }
+
+    private func rename(_ account: Account) {
+        AccountChromeActions.rename(accountID: account.id, currentLabel: account.label)
+    }
+
+    private func remove(_ account: Account) {
+        AccountChromeActions.remove(accountID: account.id, label: account.label)
     }
 
     @ViewBuilder
     private var managedContextMenu: some View {
-        if let account = AccountStore.shared.accounts.first(where: { $0.id == model.id }) {
+        if let account {
             Button("Usage details…") { UsageDetailPanel.shared.show(model: model) }
             Divider()
-            Button("Rename…") {
-                AccountChromeActions.rename(accountID: account.id, currentLabel: account.label)
-            }
-            Button("Sign in again") {
-                AccountChromeActions.reauthenticate(account: account)
-            }
+            Button("Rename…") { rename(account) }
+            Button("Sign in again") { AccountChromeActions.reauthenticate(account: account) }
             Divider()
             // Reorder without dragging (keyboard / VoiceOver path, ui-10).
             Button("Move Left") { move(account.id, by: -1) }
@@ -240,9 +204,7 @@ struct AccountWidget: View {
             Button("Move Right") { move(account.id, by: 1) }
                 .disabled(index(of: account.id) == AccountStore.shared.accounts.count - 1)
             Divider()
-            Button("Remove…", role: .destructive) {
-                AccountChromeActions.remove(accountID: account.id, label: account.label)
-            }
+            Button("Remove…", role: .destructive) { remove(account) }
         }
     }
 
@@ -258,16 +220,7 @@ struct AccountWidget: View {
     }
 
     private func cellBackground(_ activity: DialActivity) -> some View {
-        DialSurface(selected: isDropTarget,
-                    highlighted: isHovered || isDragging, radius: 15, activity: activity)
-            .shadow(color: isDragging ? Color.black.opacity(0.45) : .clear, radius: isDragging ? 12 : 0, y: 6)
-    }
-
-    private var captionDetailBody: String? {
-        if let detail = model.detailCaption, !detail.isEmpty { return detail }
-        if let err = model.errorCaption, !err.isEmpty { return err }
-        if let notice = model.noticeCaption, !notice.isEmpty { return notice }
-        return nil
+        DialSurface(selected: isDropTarget, highlighted: isHovered, radius: 15, activity: activity)
     }
 
     private var hasCaptionTiming: Bool {
@@ -278,7 +231,7 @@ struct AccountWidget: View {
     @ViewBuilder
     private var captionSlot: some View {
         if model.errorCaption != nil || model.noticeCaption != nil {
-            if model.needsReauth, let account = AccountStore.shared.accounts.first(where: { $0.id == model.id }) {
+            if model.needsReauth, let account {
                 // A truncated "reauth: codex log…" told users what to type; offer the action.
                 Button { AccountChromeActions.reauthenticate(account: account) } label: {
                     captionLabel(String(localized: "Sign in ›"), isError: true)
@@ -304,8 +257,8 @@ struct AccountWidget: View {
             }
             let reset = top.resetAt.map { "↻ " + UsagePace.clock($0, now: Date()) }
             Text(top.usedFraction >= 1 ? String(localized: "Limit reached") : (scoped ?? reset ?? weekly ?? String(localized: "used")))
-                .font(.system(size: 10, weight: top.usedFraction >= 0.8 ? .semibold : .regular)).monospacedDigit()
-                .foregroundStyle(top.usedFraction >= 1 ? IslandColor.critical : top.usedFraction >= 0.8 ? IslandColor.warning : DialText.detail)
+                .font(.system(size: 10, weight: top.usedFraction >= IslandGlance.warnAt ? .semibold : .regular)).monospacedDigit()
+                .foregroundStyle(IslandColor.usage(top.usedFraction, normal: DialText.detail))
                 .lineLimit(1).minimumScaleFactor(0.85)
         } else {
             Color.clear.accessibilityHidden(true)
@@ -382,21 +335,11 @@ struct AccountWidget: View {
 
     private var statusTooltip: some View {
         TimelineView(.periodic(from: .now, by: 15)) { context in
-            let timing = UsageOrchestrator.formatErrorTimingLines(
-                lastCheckedAt: model.errorCaption != nil ? model.lastCheckedAt : nil,
-                lastSuccessAt: model.errorCaption != nil ? model.lastSuccessAt : nil,
-                retryAt: model.errorCaption != nil ? model.retryAt : nil,
-                now: context.date
-            )
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.healthTooltip)
                     .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(Color(white: 0.92))
-                ForEach(Array(timing.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(.system(size: 10, weight: .regular, design: .monospaced))
-                        .foregroundStyle(Color(white: 0.72))
-                }
+                if model.errorCaption != nil { AccountHoverTips.timingLines(model.timingLines(now: context.date)) }
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)

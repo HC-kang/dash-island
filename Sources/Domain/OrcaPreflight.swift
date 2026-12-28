@@ -1,7 +1,15 @@
 import Foundation
 
 struct OrcaPreflight: Sendable {
+    /// Services whose calls name the login that made them.
     static let services = ["claude", "codex"]
+
+    /// Where calls name their login, it must be known to be the only one.
+    /// Elsewhere it is enough that no shared login was found.
+    static func provenLogin(_ vendor: VendorID, unique: Bool?) -> Bool {
+        services.contains(vendor) ? unique == true : unique != false
+    }
+
     struct Link: Sendable {
         let selected: String
         let available: Set<String>
@@ -18,7 +26,7 @@ struct OrcaPreflight: Sendable {
     /// Retain the host selection only for the original login. Live limits
     /// replace the snapshot even when no recent calls have been captured.
     func replacingLimits(_ report: StatusExport, accounts: [Account], now: Date) -> Self? {
-        guard (0...WorkForecast.maxAge).contains(now.timeIntervalSince(checked)),
+        guard WorkForecast.isFresh(checked, at: now),
               Set(report.accounts.map(\.id)).count == report.accounts.count else { return nil }
         var latest = readings
         let visible = Set(report.accounts.map(\.dashboardID))
@@ -50,7 +58,7 @@ struct OrcaPreflight: Sendable {
 
     func advice(vendor: String, book: DashboardBook, minutes: Int, fable: Bool, now: Date,
                 session: DashboardSession = .init(), reserved: Set<String> = []) -> Advice? {
-        guard (0...WorkForecast.maxAge).contains(now.timeIntervalSince(checked)),
+        guard WorkForecast.isFresh(checked, at: now),
               let link = links[vendor], link.available.contains(link.selected),
               let anchor = readings.report.accounts.first(where: { $0.vendor == vendor && $0.dashboardID == link.selected })
         else { return nil }
@@ -58,8 +66,7 @@ struct OrcaPreflight: Sendable {
         let plan = DashboardPlan(book: book, export: readings.report, anchor: anchor, label: label,
                                  now: now, minutes: minutes, history: readings.history, session: session)
         guard let current = plan.entries.first(where: { $0.row.dashboardID == link.selected }) else { return nil }
-        let folder = book.profile(anchor).folder
-        let assigned = folder.map { id in book.folders.contains(where: { $0.id == id }) } == true
+        let assigned = book.group(of: anchor.dashboardID) != nil
         // Do not divert a job for a small change of rank. Prefer an already
         // selected, viable account. Only offer peers with measured pace.
         let options = [current] + plan.entries.filter {
@@ -68,15 +75,11 @@ struct OrcaPreflight: Sendable {
         var pick: DashboardPlan.Entry?
         var fallback: QuotaReplay.Margin?
         var parallel: DashboardPlan.Entry?
-        let active = anchor.uniqueLogin == true && anchor.verifiedCallAt.map {
-            (0..<180).contains(now.timeIntervalSince($0))
-        } == true
+        let active = anchor.uniqueLogin == true && anchor.verifiedCallAt.map { DialActivity.isRecent($0, at: now) } == true
         for entry in options where entry.state == .ready {
             if pick != nil {
                 guard active, pick?.id == current.id, entry.row.uniqueLogin == true,
-                      !reserved.contains(entry.id),
-                      DialActivity.quietPeer(verified: entry.row.verifiedCallAt, call: entry.row.recentCallAt,
-                                             increase: entry.row.lastIncreaseAt, at: now)
+                      !reserved.contains(entry.id), entry.row.isQuiet(at: now)
                 else { continue }
             }
             let replay = QuotaReplay.assess(entry.row, label: label, minutes: minutes, now: now,
@@ -86,7 +89,7 @@ struct OrcaPreflight: Sendable {
                 if margin.remaining <= 0 { continue }
                 if entry.id == current.id && entry.fit == .unknown { fallback = margin }
             }
-            guard case .likely = entry.fit else { continue }
+            guard entry.fit.isLikely else { continue }
             if pick == nil {
                 pick = entry
                 if !active || entry.id != current.id { break }

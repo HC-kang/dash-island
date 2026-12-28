@@ -35,7 +35,7 @@ final class LimitResetCenter: ObservableObject {
     /// Reuse only recent, settled lookups. Never fetch or redeem from the dashboard.
     func dashboardPasses(_ id: AccountID, now: Date) -> [ResetPass]? {
         guard case .ready(let offer) = offers[id], let at = loadedAt[id],
-              (0...WorkForecast.maxAge).contains(now.timeIntervalSince(at)),
+              WorkForecast.isFresh(at, at: now),
               !inFlight.contains(id), pendingRequestID[id] == nil else { return nil }
         return offer.passes
     }

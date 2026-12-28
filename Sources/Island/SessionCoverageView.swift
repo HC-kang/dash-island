@@ -22,14 +22,14 @@ struct SessionCoverageView: View {
                     if let value = coverage.services[vendor] {
                         HStack {
                             VendorLogoView(vendorID: vendor, size: 14)
-                            Text(verbatim: vendor == "claude" ? "Claude" : "Codex")
+                            Text(verbatim: UsageOverview.name(vendor))
                             Spacer()
                             if compareHour { ratio(value.lastHourDirect, value.lastHour) }
                             ratio(value.direct, value.total)
                         }
                     }
                 }
-                Text("Session source note").font(.caption).foregroundStyle(DeskColor.muted)
+                Text("Session source note").mutedCaption()
                 if partial { Text("Partial session figures").foregroundStyle(IslandColor.warning) }
             }
             if coverage.recovered.hasData {
@@ -44,7 +44,7 @@ struct SessionCoverageView: View {
                     }
                 }
                 if coverage.excluded[.noRequestMatch] != nil && compareHour {
-                    Text("Session interval tip").font(.caption).foregroundStyle(DeskColor.muted)
+                    Text("Session interval tip").mutedCaption()
                 }
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -53,7 +53,7 @@ struct SessionCoverageView: View {
     }
 
     private func heading(_ title: LocalizedStringKey) -> some View {
-        Text(title).font(.caption).foregroundStyle(DeskColor.muted)
+        Text(title).mutedCaption()
             .frame(width: 104, alignment: .trailing)
     }
 

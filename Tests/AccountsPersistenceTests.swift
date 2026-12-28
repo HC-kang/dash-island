@@ -2,13 +2,11 @@ import Foundation
 import Combine
 
 enum AccountsPersistenceSuite {
-    static func run() -> Int {
+    @MainActor static func run() -> Int {
         print("AccountsPersistence")
         var failures = 0
 
-        failures += check("round-trip save/load preserves accounts") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("round-trip save/load preserves accounts") { dir in
 
             let fileURL = dir.appendingPathComponent("accounts.json")
             let persistence = AccountsPersistence(fileURL: fileURL)
@@ -19,24 +17,8 @@ enum AccountsPersistenceSuite {
             let auth = Date(timeIntervalSince1970: 1_700_000_100)
 
             let original: [Account] = [
-                Account(
-                    id: id1,
-                    vendorID: "fake",
-                    label: "Fake A",
-                    credentialRef: id1.uuidString,
-                    sortIndex: 0,
-                    createdAt: created,
-                    lastAuthenticatedAt: auth
-                ),
-                Account(
-                    id: id2,
-                    vendorID: "fake",
-                    label: "Fake B",
-                    credentialRef: id2.uuidString,
-                    sortIndex: 1,
-                    createdAt: created,
-                    lastAuthenticatedAt: nil
-                ),
+                .fixture("Fake A", id: id1, createdAt: created, lastAuthenticatedAt: auth),
+                .fixture("Fake B", id: id2, index: 1, createdAt: created),
             ]
 
             try persistence.save(original)
@@ -54,9 +36,7 @@ enum AccountsPersistenceSuite {
             try assertEqual(loaded[1].lastAuthenticatedAt == nil, true)
         }
 
-        failures += check("missing file loads as empty list") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("missing file loads as empty list") { dir in
             let persistence = AccountsPersistence(
                 fileURL: dir.appendingPathComponent("accounts.json")
             )
@@ -64,9 +44,7 @@ enum AccountsPersistenceSuite {
             try assertEqual(loaded.count, 0)
         }
 
-        failures += check("one bad accounts.json row is skipped and backed up, not the whole list") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("one bad accounts.json row is skipped and backed up, not the whole list") { dir in
             let fileURL = dir.appendingPathComponent("accounts.json")
             // Row 2 lacks vendorID; row 3 carries a future field and omits an optional one.
             let json = """
@@ -87,9 +65,7 @@ enum AccountsPersistenceSuite {
             try assertEqual(try String(contentsOf: fileURL, encoding: .utf8), json)
         }
 
-        failures += check("accounts.json with no readable row still throws") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("accounts.json with no readable row still throws") { dir in
             let fileURL = dir.appendingPathComponent("accounts.json")
             try Data(#"[{"label":"only garbage"}]"#.utf8).write(to: fileURL)
             var threw = false
@@ -97,84 +73,26 @@ enum AccountsPersistenceSuite {
             try assertTrue(threw, "an all-bad list must let AccountStore fall back")
         }
 
-        failures += check("AccountStore rejects add beyond maxAccounts") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let persistence = AccountsPersistence(
-                fileURL: dir.appendingPathComponent("accounts.json")
-            )
+        failures += checkInTempDir("AccountStore rejects add beyond maxAccounts") { dir in
+            let store = openStore(dir)
+            for i in 0..<AccountStore.maxAccounts { try store.add(.fixture("A\(i)", index: i)) }
+            try assertEqual(store.accounts.count, AccountStore.maxAccounts)
 
-            // AccountStore is @MainActor — hop explicitly.
-            try runOnMain {
-                let store = AccountStore(persistence: persistence)
-                store.load()
-                for i in 0..<AccountStore.maxAccounts {
-                    let id = UUID()
-                    try store.add(
-                        Account(
-                            id: id,
-                            vendorID: "fake",
-                            label: "A\(i)",
-                            credentialRef: id.uuidString,
-                            sortIndex: i,
-                            createdAt: Date(),
-                            lastAuthenticatedAt: nil
-                        )
-                    )
-                }
-                try assertEqual(store.accounts.count, AccountStore.maxAccounts)
-
-                let extra = UUID()
-                try assertThrows(AccountStoreError.maxAccountsReached) {
-                    try store.add(
-                        Account(
-                            id: extra,
-                            vendorID: "fake",
-                            label: "overflow",
-                            credentialRef: extra.uuidString,
-                            sortIndex: 99,
-                            createdAt: Date(),
-                            lastAuthenticatedAt: nil
-                        )
-                    )
-                }
-                try assertEqual(store.accounts.count, AccountStore.maxAccounts)
-
-                let reopened = AccountStore(persistence: persistence)
-                reopened.load()
-                try assertEqual(reopened.accounts.map(\.id), store.accounts.map(\.id))
+            try assertThrows(AccountStoreError.maxAccountsReached) {
+                try store.add(.fixture("overflow", index: 99))
             }
+            try assertEqual(store.accounts.count, AccountStore.maxAccounts)
+
+            try assertEqual(openStore(dir).accounts.map(\.id), store.accounts.map(\.id))
         }
 
-        failures += check("AccountStore load after save restores list") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let fileURL = dir.appendingPathComponent("accounts.json")
-            let persistence = AccountsPersistence(fileURL: fileURL)
-
+        failures += checkInTempDir("AccountStore load after save restores list") { dir in
             let id = UUID()
-            try runOnMain {
-                let store = AccountStore(persistence: persistence)
-                try store.add(
-                    Account(
-                        id: id,
-                        vendorID: "fake",
-                        label: "Persisted",
-                        credentialRef: id.uuidString,
-                        sortIndex: 0,
-                        createdAt: Date(timeIntervalSince1970: 1_700_000_000),
-                        lastAuthenticatedAt: nil
-                    )
-                )
-            }
-
-            try runOnMain {
-                let reloaded = AccountStore(persistence: persistence)
-                reloaded.load()
-                try assertEqual(reloaded.accounts.count, 1)
-                try assertEqual(reloaded.accounts[0].id, id)
-                try assertEqual(reloaded.accounts[0].label, "Persisted")
-            }
+            try openStore(dir).add(.fixture("Persisted", id: id, createdAt: Date(timeIntervalSince1970: 1_700_000_000)))
+            let reloaded = openStore(dir)
+            try assertEqual(reloaded.accounts.count, 1)
+            try assertEqual(reloaded.accounts[0].id, id)
+            try assertEqual(reloaded.accounts[0].label, "Persisted")
         }
 
         failures += check("FakeAdapter fraction is deterministic for a ref") {
@@ -187,108 +105,63 @@ enum AccountsPersistenceSuite {
             try assertTrue(other >= 0 && other < 1, "fraction in 0..<1, got \(other)")
         }
 
-        failures += check("AccountStore applyOrder reorders and persists") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let fileURL = dir.appendingPathComponent("accounts.json")
-            let persistence = AccountsPersistence(fileURL: fileURL)
-
+        failures += checkInTempDir("AccountStore applyOrder reorders and persists") { dir in
             let idA = UUID(uuidString: "AAAAAAAA-0000-0000-0000-000000000001")!
             let idB = UUID(uuidString: "BBBBBBBB-0000-0000-0000-000000000002")!
             let idC = UUID(uuidString: "CCCCCCCC-0000-0000-0000-000000000003")!
 
-            try runOnMain {
-                let store = AccountStore(persistence: persistence)
-                try store.add(Account(id: idA, vendorID: "fake", label: "A", credentialRef: idA.uuidString, sortIndex: 0, createdAt: Date(), lastAuthenticatedAt: nil))
-                try store.add(Account(id: idB, vendorID: "fake", label: "B", credentialRef: idB.uuidString, sortIndex: 1, createdAt: Date(), lastAuthenticatedAt: nil))
-                try store.add(Account(id: idC, vendorID: "fake", label: "C", credentialRef: idC.uuidString, sortIndex: 2, createdAt: Date(), lastAuthenticatedAt: nil))
-                var publications: [[Account]] = []
-                let subscription = store.$accounts.dropFirst().sink { publications.append($0) }
-                defer { subscription.cancel() }
-                // Repeated and stale drag IDs must not duplicate or lose accounts.
-                try store.applyOrder([idC, idC, UUID(), idA])
-                try assertEqual(store.accounts.map(\.id), [idC, idA, idB])
-                try assertEqual(store.accounts.map(\.sortIndex), [0, 1, 2])
-                try assertEqual(publications.count, 1)
-                try assertEqual(publications[0], store.accounts)
+            let store = openStore(dir)
+            for (i, (label, id)) in [("A", idA), ("B", idB), ("C", idC)].enumerated() {
+                try store.add(.fixture(label, id: id, index: i))
             }
+            var publications: [[Account]] = []
+            let subscription = store.$accounts.dropFirst().sink { publications.append($0) }
+            defer { subscription.cancel() }
+            // Repeated and stale drag IDs must not duplicate or lose accounts.
+            try store.applyOrder([idC, idC, UUID(), idA])
+            try assertEqual(store.accounts.map(\.id), [idC, idA, idB])
+            try assertEqual(store.accounts.map(\.sortIndex), [0, 1, 2])
+            try assertEqual(publications.count, 1)
+            try assertEqual(publications[0], store.accounts)
 
-            try runOnMain {
-                let reloaded = AccountStore(persistence: persistence)
-                reloaded.load()
-                try assertEqual(reloaded.accounts.map(\.id), [idC, idA, idB])
-            }
+            try assertEqual(openStore(dir).accounts.map(\.id), [idC, idA, idB])
         }
 
-        failures += check("failed account saves leave published state unchanged") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("failed account saves leave published state unchanged") { dir in
             let file = dir.appendingPathComponent("accounts.json")
-            let persistence = AccountsPersistence(fileURL: file)
-            try runOnMain {
-                let store = AccountStore(persistence: persistence)
-                for label in ["A", "B"] {
-                    let id = UUID()
-                    try store.add(Account(id: id, vendorID: "fake", label: label, credentialRef: id.uuidString,
-                        sortIndex: 0, createdAt: Date(), lastAuthenticatedAt: nil))
-                }
-                let original = store.accounts
-                // A directory at the destination makes atomic file writes fail.
-                try FileManager.default.removeItem(at: file)
-                try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
-                var publications = 0
-                let subscription = store.$accounts.dropFirst().sink { _ in publications += 1 }
-                defer { subscription.cancel() }
-                let mutations: [() throws -> Void] = [
-                    { try store.rename(id: original[0].id, label: "Changed") },
-                    { try store.move(id: original[0].id, toIndex: 1) },
-                    { try store.applyOrder(original.reversed().map(\.id)) },
-                    { try store.markAuthenticated(id: original[0].id, credentialRef: "changed") },
-                    { try store.remove(id: original[0].id) },
-                    { try store.add(Account(id: UUID(), vendorID: "fake", label: "New", credentialRef: "new",
-                        sortIndex: 0, createdAt: Date(), lastAuthenticatedAt: nil)) }
-                ]
-                for mutation in mutations {
-                    var failed = false
-                    do { try mutation() } catch { failed = true }
-                    try assertTrue(failed, "save must report its failure")
-                    try assertEqual(store.accounts, original)
-                }
-                try assertEqual(publications, 0)
+            let store = openStore(dir)
+            for label in ["A", "B"] { try store.add(.fixture(label)) }
+            let original = store.accounts
+            // A directory at the destination makes atomic file writes fail.
+            try FileManager.default.removeItem(at: file)
+            try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+            var publications = 0
+            let subscription = store.$accounts.dropFirst().sink { _ in publications += 1 }
+            defer { subscription.cancel() }
+            let mutations: [() throws -> Void] = [
+                { try store.rename(id: original[0].id, label: "Changed") },
+                { try store.move(id: original[0].id, toIndex: 1) },
+                { try store.applyOrder(original.reversed().map(\.id)) },
+                { try store.markAuthenticated(id: original[0].id, credentialRef: "changed") },
+                { try store.remove(id: original[0].id) },
+                { try store.add(.fixture("New", ref: "new")) }
+            ]
+            for mutation in mutations {
+                var failed = false
+                do { try mutation() } catch { failed = true }
+                try assertTrue(failed, "save must report its failure")
+                try assertEqual(store.accounts, original)
             }
+            try assertEqual(publications, 0)
         }
         return failures
     }
 
-    // MARK: - Helpers
-
-    private static func makeTempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dash-island-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
-    }
-
-    private static func runOnMain(_ body: @escaping @MainActor () throws -> Void) throws {
-        // AccountStore is @MainActor. Schedule work, then spin the run loop until done
-        // (a plain semaphore would deadlock — MainActor needs the run loop).
-        nonisolated(unsafe) var caught: Error?
-        nonisolated(unsafe) var done = false
-        Task { @MainActor in
-            do {
-                try body()
-            } catch {
-                caught = error
-            }
-            done = true
-        }
-        let deadline = Date().addingTimeInterval(5)
-        while !done {
-            if Date() > deadline {
-                throw TestFailure(description: "timed out waiting for MainActor work")
-            }
-            RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01))
-        }
-        if let caught { throw caught }
+    /// The store over `dir`, as a new launch reads it.
+    @MainActor private static func openStore(_ dir: URL) -> AccountStore {
+        let file = dir.appendingPathComponent("accounts.json")
+        let store = AccountStore(persistence: AccountsPersistence(fileURL: file))
+        store.load()
+        return store
     }
 }

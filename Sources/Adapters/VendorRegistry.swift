@@ -23,4 +23,22 @@ enum VendorRegistry {
     static func adapter(for id: VendorID) -> (any VendorAdapter)? {
         allIncludingDev.first { $0.id == id }
     }
+
+    /// Wipe a managed login and its folder. Keyed by the id, not by a registered
+    /// adapter: the preview registers only Codex, but its folders may hold others.
+    static func discardSession(_ ref: CredentialRef, vendorID: VendorID) {
+        let folder = CredentialStore.directoryURL(for: ref)
+        switch vendorID {
+        case "claude":
+            // A background CLI ping could recreate the folder after deletion,
+            // and orphan recovery would then bring the account back.
+            ClaudeAdapter.cliPings.cancel(folder.path)
+            ClaudeAdapter.clearManagedCredentials(configDir: folder)
+        case "codex": CodexAdapter.clearManagedCredentials(codexHome: folder)
+        case "grok": GrokAdapter.clearManagedCredentials(grokHome: folder)
+        case "agy": AgyAdapter.clearManagedCredentials(home: folder)
+        default: break
+        }
+        try? CredentialStore.removeDirectory(for: ref)
+    }
 }

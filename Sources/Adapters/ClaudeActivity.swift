@@ -36,12 +36,6 @@ enum ClaudeActivity {
         return (min(3, max(0, ratio)), signal.lastCall)
     }
 
-    /// Whether the last signal used managed-folder logs (vs host-wide fallback).
-    static func usedScopedLogs(configDir: URL?, window: TimeInterval = defaultWindow, now: Date = Date()) -> Bool {
-        guard let configDir else { return false }
-        return recentSignal(window: window, now: now, roots: projectRoots(for: configDir), cache: LogCache()).tokens > 0
-    }
-
     static func recentWeightedTokens(
         window: TimeInterval = defaultWindow,
         now: Date = Date(),
@@ -225,10 +219,7 @@ enum ClaudeActivity {
         var events: [(at: Date, weight: Int)] = []
         var start = data.startIndex
         var consumed = 0
-        let isoFrac = ISO8601DateFormatter()
-        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime]
+        let dates = JSONDate()
 
         // If we jumped into the middle of a file, drop the partial first line.
         if dropFirstLine, let firstNL = data.firstIndex(of: UInt8(ascii: "\n")) {
@@ -251,7 +242,7 @@ enum ClaudeActivity {
             // Cheap byte checks first; most lines are not assistant usage.
             let candidate = slice.range(of: assistantMarker) != nil && slice.range(of: usageMarker) != nil
             let obj = candidate || !complete
-                ? (try? JSONSerialization.jsonObject(with: slice)) as? [String: Any]
+                ? slice.jsonObject
                 : nil
             // Half-written last line: leave it for the next scan.
             if !complete, obj == nil { break }
@@ -259,7 +250,7 @@ enum ClaudeActivity {
             guard candidate,
                   let obj,
                   obj["type"] as? String == "assistant",
-                  let ts = parseTimestamp(obj["timestamp"], isoFrac: isoFrac, iso: iso),
+                  let ts = dates.date(obj["timestamp"]),
                   let usage = assistantUsage(obj)
             else { continue }
             events.append((at: ts, weight: weight(usage)))
@@ -289,32 +280,6 @@ enum ClaudeActivity {
     }
 
     private static func intVal(_ v: Any?) -> Int {
-        if let i = v as? Int { return max(0, i) }
-        if let i = v as? Int64 { return max(0, Int(i)) }
-        if let d = v as? Double { return max(0, Int(d)) }
-        return 0
-    }
-
-    private static func parseTimestamp(
-        _ value: Any?,
-        isoFrac: ISO8601DateFormatter,
-        iso: ISO8601DateFormatter
-    ) -> Date? {
-        if let s = value as? String {
-            if let d = isoFrac.date(from: s) { return d }
-            if let d = iso.date(from: s) { return d }
-            let zulu = s.replacingOccurrences(of: "+00:00", with: "Z")
-            if let d = isoFrac.date(from: zulu) { return d }
-            return iso.date(from: zulu)
-        }
-        if let n = value as? Double {
-            let sec = n > 1e12 ? n / 1000 : n
-            return Date(timeIntervalSince1970: sec)
-        }
-        if let n = value as? Int {
-            let sec = n > 1_000_000_000_000 ? Double(n) / 1000 : Double(n)
-            return Date(timeIntervalSince1970: sec)
-        }
-        return nil
+        Int(JSONNumber.int64(v) ?? 0)
     }
 }

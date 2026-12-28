@@ -36,8 +36,7 @@ struct WorkHistory: Equatable, Sendable {
             let matching = sample.allWindows.filter { $0.kind == window.kind && $0.displayLabel == window.displayLabel }
             guard matching.count == 1, let value = matching.first, value.isReported,
                   let old = value.resetAt,
-                  DashboardTrend.sameReset(old, reset, vendor: vendor, label: window.displayLabel,
-                                           observed: current.fetchedAt, tolerance: vendor == "claude" ? 1 : 0),
+                  DashboardTrend.sameReset(old, reset, vendor: vendor, label: window.displayLabel, observed: current.fetchedAt),
                   (0...previous).contains(value.usedFraction) else { break }
             previous = value.usedFraction
             if value.cached == true { continue }
@@ -62,10 +61,13 @@ struct WorkHistory: Equatable, Sendable {
 }
 
 extension UsageSnapshot {
+    /// Vendors whose plans have a five-hour and a weekly limit together.
+    static let pairedVendors: Set<VendorID> = ["claude", "codex"]
+
     func requiredCommonWindows(vendor: VendorID) -> [UsageWindowKind] {
         if vendor == "codex", codexWeeklyOnly == true, ordinaryUsageAllowed == true { return [.weekly] }
         if vendor == "claude", claudeWeeklyOnly == true { return [.weekly] }
-        return ["codex", "claude"].contains(vendor) ? [.fiveHour, .weekly] : []
+        return Self.pairedVendors.contains(vendor) ? [.fiveHour, .weekly] : []
     }
 
     var ownWindows: [WindowUsage] { [primary, secondary].compactMap { $0 } }
@@ -73,6 +75,14 @@ extension UsageSnapshot {
     var allWindows: [WindowUsage] { ownWindows + modelWindows }
     func scopes(for vendor: VendorID) -> [WindowUsage] {
         vendor == "agy" ? allWindows : modelWindows
+    }
+
+    /// The one common window with this label, when this poll measured it and it allows use.
+    func measuredOwnWindow(_ label: String) -> WindowUsage? {
+        let matches = ownWindows.filter { $0.displayLabel == label }
+        guard matches.count == 1, let window = matches.first, window.isReported,
+              window.cached != true, window.accessBlocked != true else { return nil }
+        return window
     }
 }
 
@@ -100,7 +110,16 @@ enum WorkForecast: Equatable, Sendable {
     case room(Date)
 
     static let durations = [20, 90, 180]
+    /// Limits that may run out this soon raise a warning. One of `durations`.
+    static let warningMinutes = 20
+    static let warningSpan = TimeInterval(warningMinutes * 60)
     static let maxAge: TimeInterval = 300
+
+    /// Whether a reading is new enough. A time in the future is not.
+    static func isFresh(_ date: Date, at now: Date, within age: TimeInterval = maxAge) -> Bool {
+        (0...age).contains(now.timeIntervalSince(date))
+    }
+
     // Allow a complete idle polling interval plus scheduling jitter for
     // display only. Forecasts and recommendations still require a fresh poll.
     static let displayAge: TimeInterval = 17 * 60
@@ -144,7 +163,7 @@ enum WorkForecast: Equatable, Sendable {
                        model: String? = nil, minutes: Int, now: Date, deadline: Date? = nil,
                        vendor: VendorID = "codex") -> WorkForecast {
         guard durations.contains(minutes), (!required.isEmpty || vendor == "agy"), snapshot.error == nil,
-              (0...maxAge).contains(now.timeIntervalSince(snapshot.fetchedAt)) else { return .hold(.stale) }
+              isFresh(snapshot.fetchedAt, at: now) else { return .hold(.stale) }
         let modelOnly = vendor == "agy"
         if modelOnly && model == nil { return .hold(.chooseModel) }
         let own = modelOnly ? [] : snapshot.ownWindows
@@ -202,8 +221,8 @@ extension WidgetViewModel {
         if latestFailed || needsReauth || errorCaption != nil || health == .error { return .failure }
         guard !isAwaitingFirstSample, let s = usageSnapshot, let success = lastSuccessAt else { return .waiting }
         guard s.error == nil, !restoredReading,
-              (0...maxAge).contains(now.timeIntervalSince(success)),
-              (0...maxAge).contains(now.timeIntervalSince(s.fetchedAt)),
+              WorkForecast.isFresh(success, at: now, within: maxAge),
+              WorkForecast.isFresh(s.fetchedAt, at: now, within: maxAge),
               vendorID == "agy" || !s.ownWindows.contains(where: { $0.resetAt.map { $0 <= now } ?? false })
         else { return .stale }
         return nil

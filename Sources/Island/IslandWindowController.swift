@@ -10,26 +10,17 @@ final class IslandWindowController {
     #if ISLAND_COMPACT
     private let compactHost: CompactIslandHost
     #endif
-    private var screenChangeObserver: NSObjectProtocol?
-    private var spaceChangeObserver: NSObjectProtocol?
+    private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var sizeCancellable: AnyCancellable?
     private var groupCancellable: AnyCancellable?
     private var globalMouseMonitor: Any?
     private var localMouseMonitor: Any?
     private var spaceRevealTask: Task<Void, Never>?
-    private var dragActiveObserver: NSObjectProtocol?
-    private var requestKeyObserver: NSObjectProtocol?
-    private var targetDisplayObserver: NSObjectProtocol?
-    /// Occlusion + Low Power (default center) and display sleep (workspace center).
-    private var motionObservers: [NSObjectProtocol] = []
-    private var workspaceMotionObservers: [NSObjectProtocol] = []
     private var screensAsleep = false
     /// Last other app that was frontmost, and the app to hand focus back to
     /// when the island collapses after a click activated us.
     private var lastOtherApp: NSRunningApplication?
     private var focusReturnApp: NSRunningApplication?
-    private var focusObservers: [NSObjectProtocol] = []
-    private var workspaceFocusObserver: NSObjectProtocol?
     /// While true, the full window receives mouse events so drags aren't killed.
     private var dragActive = false
     private var groupScroll = IslandGroupScroll()
@@ -85,12 +76,7 @@ final class IslandWindowController {
         #else
         let host = IslandHostingView(rootView: IslandRootView(model: model))
         #endif
-        host.autoresizingMask = [.width, .height]
-        host.wantsLayer = true
-        host.layer?.masksToBounds = false
-        window.contentView = host
-        window.contentView?.wantsLayer = true
-        window.contentView?.layer?.masksToBounds = false
+        window.mount(host)
         window.onScrollWheel = { [weak self] event in self?.handleScrollWheel(event) ?? false }
 
         // @Published sends before assignment. Menu choices and scroll gestures
@@ -112,8 +98,7 @@ final class IslandWindowController {
     }
 
     func show() {
-        refreshNotchGeometry()
-        pinCanvas(animate: false)
+        reseat(animate: false)
         window.alphaValue = 1
         window.orderFrontRegardless()
         observeScreenChanges()
@@ -127,96 +112,55 @@ final class IslandWindowController {
     }
 
     deinit {
-        if let observer = screenChangeObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = spaceChangeObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-        }
-        if let observer = dragActiveObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = requestKeyObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        if let observer = targetDisplayObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        motionObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        focusObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        if let observer = workspaceFocusObserver {
-            NSWorkspace.shared.notificationCenter.removeObserver(observer)
-        }
-        workspaceMotionObservers.forEach { NSWorkspace.shared.notificationCenter.removeObserver($0) }
+        for observer in observers { observer.center.removeObserver(observer.token) }
         spaceRevealTask?.cancel()
         followCandidateTask?.cancel()
         if let m = globalMouseMonitor { NSEvent.removeMonitor(m) }
         if let m = localMouseMonitor { NSEvent.removeMonitor(m) }
     }
 
+    private func observe(
+        _ name: Notification.Name,
+        in center: NotificationCenter = .default,
+        object: Any? = nil,
+        _ act: @escaping @MainActor (IslandWindowController, Notification) -> Void
+    ) {
+        let token = center.addObserver(forName: name, object: object, queue: .main) { [weak self] note in
+            Task { @MainActor in if let self { act(self, note) } }
+        }
+        observers.append((center, token))
+    }
+
     private func observeDragActive() {
-        dragActiveObserver = NotificationCenter.default.addObserver(
-            forName: .dashIslandDragActive,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
-            Task { @MainActor in
-                self?.dragActive = (note.object as? Bool) ?? false
-                self?.updateMouseEventPassthrough()
-            }
+        observe(.dashIslandDragActive) {
+            $0.dragActive = $1.isOn
+            $0.updateMouseEventPassthrough()
         }
     }
 
     private func observeKeyRequests() {
-        requestKeyObserver = NotificationCenter.default.addObserver(
-            forName: .dashIslandRequestKey,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                // Don't steal focus from prefs / dialog mid-edit.
-                if DashboardNavigation.shared.settings != nil { return }
-                if IslandDialogController.shared.isOpen { return }
-                if IslandDialogController.shared.isProgressOpen { return }
-                // Accessory apps need a real activation for Menu / contextMenu to open.
-                NSApp.activate(ignoringOtherApps: true)
-                self?.window.makeKeyAndOrderFront(nil)
-                self?.window.ignoresMouseEvents = false
-            }
+        observe(.dashIslandRequestKey) { island, _ in
+            // Don't steal focus from prefs / dialog mid-edit.
+            if DashboardNavigation.shared.settings != nil { return }
+            if IslandDialogController.shared.isOpen { return }
+            if IslandDialogController.shared.isProgressOpen { return }
+            // Accessory apps need a real activation for Menu / contextMenu to open.
+            NSApp.activate(ignoringOtherApps: true)
+            island.window.makeKeyAndOrderFront(nil)
+            island.window.ignoresMouseEvents = false
         }
     }
 
     /// Pause decoration nobody can see (occluded window, sleeping displays) and in Low Power Mode.
     private func observeMotionConditions() {
-        let center = NotificationCenter.default
-        motionObservers = [
-            center.addObserver(
-                forName: NSWindow.didChangeOcclusionStateNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in self?.updateWindowHidden() }
-            },
-            center.addObserver(
-                forName: .NSProcessInfoPowerStateDidChange,
-                object: nil,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor in
-                    self?.model.setLowPower(ProcessInfo.processInfo.isLowPowerModeEnabled)
-                }
-            }
-        ]
-        let workspace = NSWorkspace.shared.notificationCenter
-        workspaceMotionObservers = [
-            (NSWorkspace.screensDidSleepNotification, true),
-            (NSWorkspace.screensDidWakeNotification, false)
-        ].map { name, asleep in
-            workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in
-                    self?.screensAsleep = asleep
-                    self?.updateWindowHidden()
-                }
+        observe(NSWindow.didChangeOcclusionStateNotification, object: window) { island, _ in island.updateWindowHidden() }
+        observe(.NSProcessInfoPowerStateDidChange) { island, _ in
+            island.model.setLowPower(ProcessInfo.processInfo.isLowPowerModeEnabled)
+        }
+        for (name, asleep) in [(NSWorkspace.screensDidSleepNotification, true), (NSWorkspace.screensDidWakeNotification, false)] {
+            observe(name, in: NSWorkspace.shared.notificationCenter) { island, _ in
+                island.screensAsleep = asleep
+                island.updateWindowHidden()
             }
         }
         updateWindowHidden()
@@ -232,29 +176,14 @@ final class IslandWindowController {
         if let front = NSWorkspace.shared.frontmostApplication, front.processIdentifier != own {
             lastOtherApp = front
         }
-        workspaceFocusObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didActivateApplicationNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] note in
+        observe(NSWorkspace.didActivateApplicationNotification, in: NSWorkspace.shared.notificationCenter) { island, note in
             let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-            Task { @MainActor in
-                guard let app, app.processIdentifier != own else { return }
-                self?.lastOtherApp = app
-            }
+            guard let app, app.processIdentifier != own else { return }
+            island.lastOtherApp = app
         }
-        let center = NotificationCenter.default
-        focusObservers = [
-            center.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.focusReturnApp = self?.lastOtherApp }
-            },
-            center.addObserver(forName: NSApplication.didResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.focusReturnApp = nil }
-            },
-            center.addObserver(forName: .dashIslandPointerCollapsed, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.returnFocus() }
-            }
-        ]
+        observe(NSApplication.didBecomeActiveNotification) { island, _ in island.focusReturnApp = island.lastOtherApp }
+        observe(NSApplication.didResignActiveNotification) { island, _ in island.focusReturnApp = nil }
+        observe(.dashIslandPointerCollapsed) { island, _ in island.returnFocus() }
     }
 
     /// Collapse after a click left us active with no window of ours in use:
@@ -270,29 +199,14 @@ final class IslandWindowController {
     }
 
     private func observeScreenChanges() {
-        screenChangeObserver = NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.lastPointerScreenFrame = nil
-                self?.refreshNotchGeometry()
-                self?.pinCanvas(animate: false)
-            }
+        observe(NSApplication.didChangeScreenParametersNotification) { island, _ in
+            island.lastPointerScreenFrame = nil
+            island.reseat(animate: false)
         }
     }
 
     private func observeTargetDisplayChanges() {
-        targetDisplayObserver = NotificationCenter.default.addObserver(
-            forName: .dashIslandTargetDisplayChanged,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleTargetDisplayChanged()
-            }
-        }
+        observe(.dashIslandTargetDisplayChanged) { island, _ in island.handleTargetDisplayChanged() }
     }
 
     private func handleTargetDisplayChanged() {
@@ -302,8 +216,7 @@ final class IslandWindowController {
             transitionFollowCursorDisplay()
             return
         }
-        refreshNotchGeometry()
-        pinCanvas(animate: true)
+        reseat(animate: true)
     }
 
     /// Exit upward on the current monitor, reappear from above on the target.
@@ -314,16 +227,14 @@ final class IslandWindowController {
     private func transitionFollowCursorDisplay() {
         guard !isFollowTransitioning else { return }
         guard let targetScreen = DisplayInfo.currentScreen() else {
-            refreshNotchGeometry()
-            pinCanvas(animate: false)
+            reseat(animate: false)
             return
         }
 
         // Already sitting on the target display — just re-seat (no hop).
         let center = NSPoint(x: window.frame.midX, y: window.frame.midY)
         if targetScreen.frame.contains(center) {
-            refreshNotchGeometry()
-            pinCanvas(animate: true)
+            reseat(animate: true)
             return
         }
 
@@ -336,47 +247,31 @@ final class IslandWindowController {
         let exitY = (oldScreen?.frame.maxY ?? from.maxY) + 2
         let exitRect = NSRect(x: from.origin.x, y: exitY, width: from.width, height: from.height)
 
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = Self.followExitDuration
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        animateWindow(Self.followExitDuration, .easeIn, { window in
             // One motion only: whole window slides up + fades. No layout morph.
-            window.animator().setFrame(exitRect, display: true)
-            window.animator().alphaValue = 0
-        }, completionHandler: { [weak self] in
+            window.setFrame(exitRect, display: true)
+            window.alphaValue = 0
+        }, completion: { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
                 // Off-screen: snap to compact so the re-entry is the small pill.
                 self.model.setState(.compact)
                 self.refreshNotchGeometry()
-                let size = self.model.canvasSize
                 guard let screen = DisplayInfo.currentScreen() else {
                     self.isFollowTransitioning = false
                     self.window.alphaValue = 1
                     self.pinCanvas(animate: false)
                     return
                 }
-                let x = self.model.notch.windowOriginX(windowWidth: size.width)
-                let park = NSRect(
-                    x: x,
-                    y: screen.frame.maxY + 2,
-                    width: size.width,
-                    height: size.height
-                )
-                let seated = NSRect(
-                    x: x,
-                    y: screen.frame.maxY - size.height,
-                    width: size.width,
-                    height: size.height
-                )
+                let seated = self.canvasFrame(on: screen)
+                let park = seated.offsetBy(dx: 0, dy: seated.height + 2)
                 self.window.setFrame(park, display: true)
                 self.window.orderFrontRegardless()
 
-                NSAnimationContext.runAnimationGroup({ ctx in
-                    ctx.duration = Self.followEnterDuration
-                    ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                    self.window.animator().setFrame(seated, display: true)
-                    self.window.animator().alphaValue = 1
-                }, completionHandler: { [weak self] in
+                self.animateWindow(Self.followEnterDuration, .easeOut, { window in
+                    window.setFrame(seated, display: true)
+                    window.alphaValue = 1
+                }, completion: { [weak self] in
                     Task { @MainActor in
                         self?.isFollowTransitioning = false
                         // Seat final canvas without a second spring fight.
@@ -390,14 +285,8 @@ final class IslandWindowController {
 
     /// Soft-hide when the user swipes desktops, then reappear compact on the new space.
     private func observeSpaceChanges() {
-        spaceChangeObserver = NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.activeSpaceDidChangeNotification,
-            object: nil,
-            queue: .main
-        ) { [weak self] _ in
-            Task { @MainActor in
-                self?.handleActiveSpaceDidChange()
-            }
+        observe(NSWorkspace.activeSpaceDidChangeNotification, in: NSWorkspace.shared.notificationCenter) { island, _ in
+            island.handleActiveSpaceDidChange()
         }
     }
 
@@ -410,27 +299,37 @@ final class IslandWindowController {
         model.setState(.compact)
 
         // Fade out (notification fires when the switch settles; still softens the pop).
-        // Two-arg form is synchronous (single-arg overload is async on newer SDKs).
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.12
-            ctx.timingFunction = CAMediaTimingFunction(name: .easeIn)
-            window.animator().alphaValue = 0
-        }, completionHandler: nil)
+        animateWindow(0.12, .easeIn, { $0.alphaValue = 0 })
 
         spaceRevealTask = Task { @MainActor in
             try? await Task.sleep(nanoseconds: 140_000_000)
             guard !Task.isCancelled else { return }
 
-            refreshNotchGeometry()
-            pinCanvas(animate: false)
+            reseat(animate: false)
             window.orderFrontRegardless()
-
-            NSAnimationContext.runAnimationGroup({ ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeOut)
-                window.animator().alphaValue = 1
-            }, completionHandler: nil)
+            animateWindow(0.22, .easeOut, { $0.alphaValue = 1 })
         }
+    }
+
+    /// `change` gets the window's animator.
+    private func animateWindow(
+        _ duration: TimeInterval,
+        _ curve: CAMediaTimingFunctionName,
+        _ change: (NSWindow) -> Void,
+        completion: (@Sendable () -> Void)? = nil
+    ) {
+        // Two-arg form is synchronous (single-arg overload is async on newer SDKs).
+        NSAnimationContext.runAnimationGroup({ ctx in
+            ctx.duration = duration
+            ctx.timingFunction = CAMediaTimingFunction(name: curve)
+            change(window.animator())
+        }, completionHandler: completion)
+    }
+
+    /// Read the notch of the current display again, then sit on it.
+    private func reseat(animate: Bool) {
+        refreshNotchGeometry()
+        pinCanvas(animate: animate)
     }
 
     private func refreshNotchGeometry() {
@@ -482,25 +381,18 @@ final class IslandWindowController {
         guard !isFollowTransitioning else { return }
         guard let screen = DisplayInfo.currentScreen() else { return }
 
-        let size = model.canvasSize
-        let top = screen.frame.maxY
-        let midX = model.notch.anchoredCenterX
-        let end = NSRect(
-            x: midX - size.width * 0.5,
-            y: top - size.height,
-            width: size.width,
-            height: size.height
-        )
-
+        let end = canvasFrame(on: screen)
         if animate {
-            NSAnimationContext.runAnimationGroup { ctx in
-                ctx.duration = 0.22
-                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                window.animator().setFrame(end, display: true)
-            }
+            animateWindow(0.22, .easeInEaseOut, { $0.setFrame(end, display: true) })
         } else {
             window.setFrame(end, display: true)
         }
+    }
+
+    private func canvasFrame(on screen: NSScreen) -> NSRect {
+        let size = model.canvasSize
+        return NSRect(x: model.notch.windowOriginX(windowWidth: size.width), y: screen.frame.maxY - size.height,
+                      width: size.width, height: size.height)
     }
 
     private func installMouseTracking() {
@@ -580,7 +472,7 @@ final class IslandWindowController {
         // events through. Use the same screen rect for both hover and passthrough.
         if inside != pointerInside {
             pointerInside = inside
-            NotificationCenter.default.post(name: .dashIslandPointerInsideChanged, object: inside)
+            NotificationCenter.default.post(.dashIslandPointerInsideChanged, inside)
         }
         window.ignoresMouseEvents = !inside
     }
@@ -591,11 +483,7 @@ final class IslandWindowController {
     private func noteMouseMovedForFollowCursor() {
         guard case .followCursor = TargetDisplayStore.shared.choice else {
             lastPointerScreenFrame = nil
-            if followCandidateTask != nil {
-                followCandidateTask?.cancel()
-                followCandidateTask = nil
-                followCandidateStableID = nil
-            }
+            dropFollowCandidate()
             return
         }
         // Don't thrash during space transitions, hops, or widget drags.
@@ -609,11 +497,7 @@ final class IslandWindowController {
         let live = TargetDisplayStore.shared.followLiveStableID
         if under.stableID == live {
             // Settled — clear any pending switch.
-            if followCandidateStableID != nil {
-                followCandidateTask?.cancel()
-                followCandidateTask = nil
-                followCandidateStableID = nil
-            }
+            dropFollowCandidate()
             return
         }
 
@@ -641,6 +525,12 @@ final class IslandWindowController {
             self.followCandidateStableID = nil
             // `setFollowLive` posts target-display-changed → refresh + animate.
         }
+    }
+
+    private func dropFollowCandidate() {
+        followCandidateTask?.cancel()
+        followCandidateTask = nil
+        followCandidateStableID = nil
     }
 }
 

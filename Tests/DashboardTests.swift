@@ -84,13 +84,7 @@ enum DashboardSuite {
                 data.accounts[i].lastIncreaseAt = nil
                 data.accounts[i].windows[1].usedPercent = 38
                 let account = data.accounts[i]
-                var log = QuotaHistory()
-                for w in account.windows {
-                    log.samples[w.label] = [2,1,0].map { n in
-                        .init(at: now.addingTimeInterval(-300 * Double(n)), used: Double(w.usedPercent - n)/100, resetAt: w.resetAt)
-                    }
-                }
-                history[account.dashboardID] = log
+                history[account.dashboardID] = .rising(account.windows, to: now)
             }
             func decision(_ label: String = "wk") -> (String?, String?) {
                 let p = DashboardPlan(book: groups, export: data, anchor: data.accounts[0], label: label,
@@ -191,13 +185,7 @@ enum DashboardSuite {
             x.accounts[1].windows[1].usedPercent = 99
             var history = [String: QuotaHistory]()
             for account in x.accounts.prefix(2) {
-                var log = QuotaHistory()
-                for w in account.windows {
-                    log.samples[w.label] = [2,1,0].map { n in
-                        .init(at: now.addingTimeInterval(-300 * Double(n)), used: Double(w.usedPercent - n)/100, resetAt: w.resetAt)
-                    }
-                }
-                history[account.dashboardID] = log
+                history[account.dashboardID] = .rising(account.windows, to: now)
             }
             func task(_ minutes: Int) -> DashboardPlan {
                 DashboardPlan(book: book, export: x, anchor: anchor, label: "wk", now: now, minutes: minutes, history: history)
@@ -356,16 +344,15 @@ enum DashboardSuite {
             try assertTrue(read("reset-since-abs", "2099-12-12T04:00:02Z") == nil)
             try assertTrue(read("reset-since-abs", "invalid") == nil)
         }
-        failures += check("private group file survives restart, stale edits and damaged data are refused") {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: root) }
+        failures += checkInTempDir("private group file survives restart, stale edits and damaged data are refused") { dir in
+            // The store makes its own folder.
+            let root = dir.appendingPathComponent("support")
             let url = root.appendingPathComponent("groups.json")
             let store = DashboardStore(url: url)
             let old = store.book
             try store.save(book, replacing: old)
             try assertEqual(DashboardStore(url: url).book, book)
-            let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
-            try assertEqual(attrs[.posixPermissions] as? Int, 0o600)
+            try assertEqual(fileMode(url), 0o600)
             try assertTrue((try? store.save(old, replacing: old)) == nil)
             try Data("bad".utf8).write(to: url)
             try assertTrue((try? store.save(old, replacing: book)) == nil)
@@ -430,12 +417,9 @@ enum DashboardSuite {
             try assertTrue(session.allowsArchive(anchor, label: "5h"))
             try assertEqual(session.readings[anchor.dashboardID]?["wk"]?.count, 1)
         }
-        failures += check("legacy cache is read-only and gated on account, vendor and timestamp") {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: root) }
+        failures += checkInTempDir("legacy cache is read-only and gated on account, vendor and timestamp") { root in
             let id = UUID()
-            let account = Account(id: id, vendorID: "claude", label: "Lab", credentialRef: id.uuidString,
-                                  sortIndex: 0, createdAt: now.addingTimeInterval(-86400))
+            let account = Account.fixture("Lab", vendor: "claude", id: id, createdAt: now.addingTimeInterval(-86400))
             let folder = root.appendingPathComponent("accounts/" + id.uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             try AccountsPersistence(fileURL: root.appendingPathComponent("accounts.json")).save([account])
@@ -524,7 +508,7 @@ enum DashboardSuite {
             try assertTrue(graph.total.unpriced)
             try assertEqual(graph.bins.count, 12)
             try assertEqual(graph.bins.last?.tokens, 20)
-            var account = Account(id: UUID(), vendorID: "codex", label: "Lab", credentialRef: UUID().uuidString, sortIndex: 0, createdAt: now)
+            var account = Account.fixture("Lab", vendor: "codex", createdAt: now)
             let digest = DashboardActivity.match(account, "test")
             account.lastAuthenticatedAt = now.addingTimeInterval(1)
             try assertTrue(DashboardActivity.match(account, "test") != digest)
@@ -640,7 +624,7 @@ enum DashboardSuite {
         }
         failures += check("reauthentication isolates live series even with the same reset") {
             var session = DashboardSession()
-            var account = Account(id: UUID(), vendorID: "claude", label: "Lab", credentialRef: UUID().uuidString, sortIndex: 0, createdAt: now)
+            var account = Account.fixture("Lab", vendor: "claude", createdAt: now)
             var source = sample
             session.update(source, accounts: [anchor.dashboardID: account])
             account.lastAuthenticatedAt = now.addingTimeInterval(120)

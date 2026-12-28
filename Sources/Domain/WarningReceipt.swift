@@ -53,9 +53,8 @@ struct WarningWatch {
         guard signal.source == widget.id, let label = signal.window, let issued = signal.issued, issued <= now,
               widget.uniqueLogin == true, widget.readingIssue(at: now) == nil,
               let snapshot = widget.usageSnapshot else { return nil }
-        let matches = snapshot.ownWindows.filter { $0.displayLabel == label }
-        guard matches.count == 1, let w = matches.first, w.isReported, w.cached != true,
-              w.accessBlocked != true, w.resetAt == signal.until, (0..<1).contains(w.usedFraction) else { return nil }
+        guard let w = snapshot.measuredOwnWindow(label),
+              w.resetAt == signal.until, (0..<1).contains(w.usedFraction) else { return nil }
         account = widget.id
         backup = signal.kind == .switchSoon ? signal.target : nil
         group = signal.groupID
@@ -77,9 +76,7 @@ struct WarningWatch {
               !widget.identityMismatch else { return .stop }
         guard widget.readingIssue(at: now) == nil, let snapshot = widget.usageSnapshot,
               snapshot.fetchedAt > start else { return .waiting }
-        let matches = snapshot.ownWindows.filter { $0.displayLabel == window }
-        guard matches.count == 1, let w = matches.first, w.isReported, w.cached != true,
-              w.accessBlocked != true, snapshot.plan == plan, w.limitTokens == limit,
+        guard let w = snapshot.measuredOwnWindow(window), snapshot.plan == plan, w.limitTokens == limit,
               let next = w.resetAt, DashboardTrend.sameReset(reset, next, vendor: vendor, label: window,
                   observed: now, tolerance: 1), (previous...1).contains(w.usedFraction) else { return .stop }
         previous = w.usedFraction

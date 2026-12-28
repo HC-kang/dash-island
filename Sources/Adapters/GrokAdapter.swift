@@ -1,46 +1,6 @@
 import Foundation
 import os
 
-// MARK: - Errors
-
-enum GrokAdapterError: Error, Equatable, LocalizedError {
-    case grokBinaryNotFound
-    case spawnFailed(String)
-    case loginTimeout(grokHome: String)
-    case credentialsMissing(grokHome: String)
-    case reauthFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .grokBinaryNotFound:
-            return """
-            Could not find the Grok CLI (`grok`). Install it, then either retry \
-            or run login manually with GROK_HOME pointed at the managed account folder.
-            """
-        case .spawnFailed(let message):
-            return "Failed to start Grok login: \(message)"
-        case .loginTimeout(let grokHome):
-            return """
-            Grok login timed out. Complete browser sign-in, or run manually:
-
-              GROK_HOME='\(grokHome)' grok login --oauth
-
-            Then choose Sign in again (or remove and re-add).
-            """
-        case .credentialsMissing(let grokHome):
-            return """
-            Grok login finished but no auth.json session was found. Run:
-
-              GROK_HOME='\(grokHome)' grok login --oauth
-            """
-        case .reauthFailed(let message):
-            return message
-        }
-    }
-}
-
-// MARK: - Adapter
-
 /// xAI Grok CLI usage via `cli-chat-proxy.grok.com/v1/billing`.
 ///
 /// **Credentials:** per-account folder under Application Support
@@ -60,48 +20,41 @@ struct GrokAdapter: VendorAdapter {
     private static let defaultBillingURL = URL(string: "https://cli-chat-proxy.grok.com/v1/billing")!
     /// Verified against live Grok CLI sessions (form body, not JSON).
     private static let oauthTokenURL = URL(string: "https://auth.x.ai/oauth2/token")!
-    private static let authFileName = "auth.json"
     private static let preferredIssuer = "https://auth.x.ai"
     private static let tokenAuthHeader = "xai-grok-cli"
     private static let tokenSkew: TimeInterval = 5 * 60
-    private static let loginTimeout: TimeInterval = 180
-    private static let pollNanos: UInt64 = 1_000_000_000
+
+    static let cli = VendorCLI(
+        name: "Grok",
+        product: "Grok CLI",
+        binary: "grok",
+        folders: [
+            "~/.grok/bin", "~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", "~/.npm-global/bin",
+            "~/.bun/bin", "~/.volta/bin", "~/.local/share/mise/shims", "~/.asdf/shims",
+        ],
+        homeVariable: "GROK_HOME",
+        // `--oauth` selects auth.x.ai OAuth (same session shape Orca reads).
+        loginArguments: ["login", "--oauth"],
+        blockedKeys: [],
+        noSessionCopy: "Grok login finished but no auth.json session was found. Run:"
+    )
 
     // MARK: VendorAdapter
 
     func beginAdd() async throws -> AddAccountResult {
-        let accountID = UUID()
-        let ref = accountID.uuidString
-        do {
-            let dir = try CredentialStore.createDirectory(for: ref)
-            try await runLogin(grokHome: dir)
-            let session = try Self.requireSession(grokHome: dir)
-            let short = String(ref.prefix(8))
-            let label = Self.suggestedLabel(email: session.email, short: short)
-            return AddAccountResult(vendorID: id, label: label, credentialRef: ref)
-        } catch {
-            try? CredentialStore.removeDirectory(for: ref)
-            throw error
+        try await addAccount { dir, short in
+            let session = try await runLogin(grokHome: dir)
+            return Self.suggestedLabel(email: session.email, short: short)
         }
     }
 
     func reauthenticate(_ ref: CredentialRef) async throws -> CredentialRef {
         let dir = try CredentialStore.createDirectory(for: ref)
         let priorToken = Self.readSession(grokHome: dir)?.accessToken
-        // Move auth.json aside, never delete it: Cancel or a failed login used
-        // to leave a healthy account with no refresh token at all.
-        let prior = CredentialStore.PriorFiles.stash(Self.authFiles(grokHome: dir))
-        do {
+        try await replaceSession(files: Self.authFiles(grokHome: dir)) {
             try await runLogin(grokHome: dir, priorToken: priorToken)
-            _ = try Self.requireSession(grokHome: dir)
-            prior.discard()
-            return ref
-        } catch {
-            prior.restore()
-            if error is CancellationError { throw error }
-            if let error = error as? GrokAdapterError { throw error }
-            throw GrokAdapterError.reauthFailed(error.localizedDescription)
         }
+        return ref
     }
 
     func fetchUsage(_ ref: CredentialRef) async -> UsageSnapshot {
@@ -123,7 +76,7 @@ struct GrokAdapter: VendorAdapter {
             switch await Self.refreshManagedSession(grokHome: dir, knownRefreshToken: session.refreshToken) {
             case .success(let next):
                 session = next
-                Log.auth.info("refresh vendor=grok outcome=ok trigger=proactive ref=\(String(ref.prefix(8)))")
+                Log.auth.info("refresh vendor=grok outcome=ok trigger=proactive ref=\(ref.short)")
             case .rejected:
                 return Self.errorSnapshot(.authRequired, fetchedAt: now)
             case .unavailable(let message, let retryAt):
@@ -142,7 +95,7 @@ struct GrokAdapter: VendorAdapter {
             case .success(let next):
                 snap = await Self.probeUsage(session: next, fetchedAt: Date())
                 if snap.error == nil {
-                    Log.auth.info("refresh vendor=grok outcome=ok trigger=reactive ref=\(String(ref.prefix(8)))")
+                    Log.auth.info("refresh vendor=grok outcome=ok trigger=reactive ref=\(ref.short)")
                 }
             case .rejected, .skipped:
                 snap = Self.errorSnapshot(.authRequired, fetchedAt: Date())
@@ -161,86 +114,21 @@ struct GrokAdapter: VendorAdapter {
 
     /// `$GROK_HOME/auth.json`, plus the nested copy a HOME-isolated login writes.
     static func authFiles(grokHome: URL) -> [URL] {
-        [
-            grokHome.appendingPathComponent(authFileName, isDirectory: false),
-            grokHome
-                .appendingPathComponent(".grok", isDirectory: true)
-                .appendingPathComponent(authFileName, isDirectory: false),
-        ]
+        CredentialStore.authFiles(in: grokHome, nested: ".grok")
     }
 
     static func clearManagedCredentials(grokHome: URL) {
-        let fm = FileManager.default
-        for path in authFiles(grokHome: grokHome) where fm.fileExists(atPath: path.path) {
-            try? fm.removeItem(at: path)
-        }
-        Log.auth.info("clearCreds vendor=grok ref=\(String(grokHome.lastPathComponent.prefix(8)))")
+        CredentialStore.removeSession(authFiles(grokHome: grokHome), in: grokHome, vendor: "grok")
     }
 
     /// `priorToken` is never accepted as the new login's result.
-    private func runLogin(grokHome: URL, priorToken: String? = nil) async throws {
-        guard let binary = Self.locateGrokBinary() else {
-            throw GrokAdapterError.grokBinaryNotFound
+    @discardableResult
+    private func runLogin(grokHome: URL, priorToken: String? = nil) async throws -> GrokSession {
+        try await Self.cli.signIn(home: grokHome) { _ in
+            guard let session = Self.readSession(grokHome: grokHome) else { return false }
+            return Self.isAcceptableLogin(session, priorAccessToken: priorToken)
         }
-
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: binary)
-        // `--oauth` selects auth.x.ai OAuth (same session shape Orca reads).
-        task.arguments = ["login", "--oauth"]
-        var env = ProcessInfo.processInfo.environment
-        env["GROK_HOME"] = grokHome.path
-        task.environment = env
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-        // Keep stdin open so the CLI does not see immediate EOF.
-        task.standardInput = Pipe()
-
-        // Cancelled while we got here: do not open a browser login nobody waits for.
-        try Task.checkCancellation()
-        do {
-            try task.run()
-        } catch {
-            throw GrokAdapterError.spawnFailed(error.localizedDescription)
-        }
-
-        let deadline = Date().addingTimeInterval(Self.loginTimeout)
-
-        func isAcceptable(_ session: GrokSession) -> Bool {
-            if let priorToken, session.accessToken == priorToken { return false }
-            return !session.accessToken.isEmpty
-        }
-
-        // Cancel ends `grok login` too, so no orphan keeps the callback port.
-        try await LoginProcess.supervise(task) {
-            while Date() < deadline {
-                try Task.checkCancellation()
-                if let session = Self.readSession(grokHome: grokHome), isAcceptable(session) {
-                    try? await Task.sleep(nanoseconds: 400_000_000)
-                    return
-                }
-                if !task.isRunning {
-                    try await Task.sleep(nanoseconds: 500_000_000)
-                    if let session = Self.readSession(grokHome: grokHome), isAcceptable(session) {
-                        return
-                    }
-                    throw GrokAdapterError.credentialsMissing(grokHome: grokHome.path)
-                }
-                try await Task.sleep(nanoseconds: Self.pollNanos)
-            }
-
-            LoginProcess.terminate(task)
-            if let session = Self.readSession(grokHome: grokHome), isAcceptable(session) {
-                return
-            }
-            throw GrokAdapterError.loginTimeout(grokHome: grokHome.path)
-        }
-    }
-
-    private static func requireSession(grokHome: URL) throws -> GrokSession {
-        if let session = readSession(grokHome: grokHome) {
-            return session
-        }
-        throw GrokAdapterError.credentialsMissing(grokHome: grokHome.path)
+        return try Self.cli.require(Self.readSession(grokHome: grokHome), home: grokHome)
     }
 
     private static func suggestedLabel(email: String?, short: String) -> String {
@@ -267,40 +155,17 @@ struct GrokAdapter: VendorAdapter {
         var filePath: URL? = nil
     }
 
-    enum RefreshOutcome: Equatable {
-        case success(GrokSession)
-        case skipped
-        /// Spent or revoked grant: only a new `grok login` helps.
-        case rejected
-        /// Token host busy / down (429, 5xx, network): keep the session.
-        case unavailable(String, retryAt: Date?)
-    }
+    typealias RefreshOutcome = TokenRefreshOutcome<GrokSession>
 
     /// Prefer `$GROK_HOME/auth.json`; fall back to nested `.grok/auth.json`
     /// if login was done with HOME=managed instead of GROK_HOME.
     static func readSession(grokHome: URL) -> GrokSession? {
-        let candidates = [
-            grokHome.appendingPathComponent(authFileName, isDirectory: false),
-            grokHome
-                .appendingPathComponent(".grok", isDirectory: true)
-                .appendingPathComponent(authFileName, isDirectory: false),
-        ]
-        for path in candidates {
-            if let data = try? Data(contentsOf: path),
-               var session = parseAuthJSON(data)
-            {
-                session.filePath = path
-                return session
-            }
-        }
-        return nil
+        firstSession(in: authFiles(grokHome: grokHome), parse: parseAuthJSON, file: \.filePath)
     }
 
     /// Decode Grok issuer-keyed `auth.json`. Prefers `https://auth.x.ai…` entries.
     static func parseAuthJSON(_ data: Data) -> GrokSession? {
-        guard let blob = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-            return nil
-        }
+        guard let blob = data.jsonObject else { return nil }
         var preferredKeySeen = false
         var expiredPreferred: GrokSession?
         var fallback: GrokSession?
@@ -320,7 +185,7 @@ struct GrokAdapter: VendorAdapter {
                 userId: entry["user_id"] as? String,
                 email: entry["email"] as? String,
                 teamId: entry["team_id"] as? String,
-                expiresAt: parseISODate(entry["expires_at"]),
+                expiresAt: isoDate(entry["expires_at"]),
                 refreshToken: {
                     let r = entry["refresh_token"] as? String
                     return (r?.isEmpty == false) ? r : nil
@@ -373,101 +238,45 @@ struct GrokAdapter: VendorAdapter {
               let clientID = session.oidcClientID, !clientID.isEmpty,
               let mapKey = session.issuerMapKey,
               let path = session.filePath,
-              let existing = try? Data(contentsOf: path),
-              var root = try? JSONSerialization.jsonObject(with: existing) as? [String: Any],
+              var root = (try? Data(contentsOf: path))?.jsonObject,
               var entry = root[mapKey] as? [String: Any]
         else {
             return .skipped
         }
         if let knownRefreshToken, refresh != knownRefreshToken {
-            Log.auth.info("refresh vendor=grok outcome=adopted ref=\(String(grokHome.lastPathComponent.prefix(8)))")
+            Log.auth.info("refresh vendor=grok outcome=adopted ref=\(grokHome.lastPathComponent.short)")
             return .success(session)
         }
 
-        var req = URLRequest(url: oauthTokenURL)
-        req.httpMethod = "POST"
-        req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.timeoutInterval = 12
-        let form: [(String, String)] = [
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh),
-            ("client_id", clientID),
-        ]
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        req.httpBody = form
-            .map { "\($0.0)=\($0.1.addingPercentEncoding(withAllowedCharacters: allowed) ?? $0.1)" }
-            .joined(separator: "&")
-            .data(using: .utf8)
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                return .unavailable(TokenHostFailure.quietMessage(status: nil), retryAt: nil)
-            }
-            guard (200..<300).contains(http.statusCode) else {
-                switch TokenHostFailure.classify(
-                    status: http.statusCode,
-                    body: data,
-                    retryAfter: http.value(forHTTPHeaderField: "Retry-After")
-                ) {
-                case .rejected, .badClient:
-                    Log.auth.warn("refresh vendor=grok outcome=rejected http=\(http.statusCode)")
-                    return .rejected
-                case .unavailable(let retryAt):
-                    Log.auth.warn("refresh vendor=grok outcome=quiet http=\(http.statusCode)")
-                    return .unavailable(TokenHostFailure.quietMessage(status: http.statusCode), retryAt: retryAt)
-                }
-            }
-
-            guard let resp = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        var request = TokenHost.request(oauthTokenURL, body: TokenHost.form([
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": clientID,
+        ]))
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        return await TokenHost.refresh(request, vendor: "grok", file: path) { answer in
+            guard let resp = answer.jsonObject,
                   let access = resp["access_token"] as? String,
                   !access.isEmpty
-            else {
-                return .unavailable("token quiet — token refresh parse failed", retryAt: nil)
-            }
+            else { return nil }
 
+            session.accessToken = access
             entry["key"] = access
             if let newRefresh = resp["refresh_token"] as? String, !newRefresh.isEmpty {
+                session.refreshToken = newRefresh
                 entry["refresh_token"] = newRefresh
             }
-            let expiresIn = (resp["expires_in"] as? Double)
-                ?? (resp["expires_in"] as? Int).map(Double.init)
-                ?? 21_600
-            let exp = Date().addingTimeInterval(expiresIn)
-            entry["expires_at"] = iso8601FractionalUTC.string(from: exp)
+            let expiry = Date().addingTimeInterval(JSONNumber.double(resp["expires_in"]) ?? 21_600)
+            session.expiresAt = expiry
+            entry["expires_at"] = JSONDate().string(expiry)
             root[mapKey] = entry
             guard let updated = try? JSONSerialization.data(
                 withJSONObject: root,
                 options: [.prettyPrinted, .sortedKeys]
-            ) else {
-                return .unavailable("token quiet — token refresh encode failed", retryAt: nil)
-            }
-            do {
-                try CredentialStore.writeSecret(updated, to: path)
-            } catch {
-                // The server already rotated: the old refresh token is spent.
-                Log.auth.error("refresh vendor=grok outcome=writeFailed error=\(error.localizedDescription)")
-                return .unavailable("token quiet — credential write failed", retryAt: nil)
-            }
-
-            session.accessToken = access
-            session.refreshToken = (entry["refresh_token"] as? String) ?? refresh
-            session.expiresAt = exp
-            session.filePath = path
-            return .success(session)
-        } catch {
-            Log.auth.warn("refresh vendor=grok outcome=failed error=\(error.localizedDescription)")
-            return .unavailable(TokenHostFailure.quietMessage(status: nil), retryAt: nil)
+            ) else { return nil }
+            return (updated, session)
         }
     }
-
-    private static let iso8601FractionalUTC: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        f.timeZone = TimeZone(secondsFromGMT: 0)
-        return f
-    }()
 
     static func isPreferredIssuerKey(_ key: String) -> Bool {
         key == preferredIssuer || key.hasPrefix("\(preferredIssuer)::")
@@ -504,14 +313,11 @@ struct GrokAdapter: VendorAdapter {
     }
 
     static func probeUsage(session: GrokSession, fetchedAt: Date) async -> UsageSnapshot {
-        let creditsResult = await fetchBilling(url: creditsURL, session: session)
-        switch creditsResult {
-        case .httpError(let snapshot):
-            return snapshot.withFetchedAt(fetchedAt)
-        case .data(let data):
-            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let config = resolveBillingConfig(root)
-            else {
+        switch await fetchBilling(url: creditsURL, session: session) {
+        case .failure(let error):
+            return errorSnapshot(error, fetchedAt: fetchedAt)
+        case .success(let data):
+            guard let config = data.jsonObject.flatMap(resolveBillingConfig) else {
                 return errorSnapshot(
                     .unavailable("Grok billing response did not include config"),
                     fetchedAt: fetchedAt
@@ -535,16 +341,12 @@ struct GrokAdapter: VendorAdapter {
             }
 
             // No weekly % — monthly-only accounts (always fetch monthly).
-            let monthlyResult = await fetchBilling(url: defaultBillingURL, session: session)
-            switch monthlyResult {
-            case .httpError(let snapshot):
-                return snapshot.withFetchedAt(fetchedAt)
-            case .data(let monthlyData):
-                if let monthly = mapMonthlyUsage(
-                    resolveBillingConfig(
-                        (try? JSONSerialization.jsonObject(with: monthlyData) as? [String: Any]) ?? [:]
-                    ) ?? ((try? JSONSerialization.jsonObject(with: monthlyData) as? [String: Any]) ?? [:])
-                ) {
+            switch await fetchBilling(url: defaultBillingURL, session: session) {
+            case .failure(let error):
+                return errorSnapshot(error, fetchedAt: fetchedAt)
+            case .success(let monthlyData):
+                let root = monthlyData.jsonObject ?? [:]
+                if let monthly = mapMonthlyUsage(resolveBillingConfig(root) ?? root) {
                     storeMonthlyCache(key: cacheKey, window: monthly, at: fetchedAt)
                 }
                 return parseMonthlyFallback(
@@ -569,9 +371,7 @@ struct GrokAdapter: VendorAdapter {
             return (prior, cached.failed)
         }
         let response = await fetchBilling(url: defaultBillingURL, session: session)
-        if case .data(let data) = response,
-           let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let config = resolveBillingConfig(root) {
+        if case .success(let data) = response, let config = data.jsonObject.flatMap(resolveBillingConfig) {
             let window = mapMonthlyUsage(config)
             // A valid weekly-only plan need not have a monthly limit. A
             // malformed limit or failed request cannot establish that absence.
@@ -588,12 +388,7 @@ struct GrokAdapter: VendorAdapter {
         monthlyCache.withLock { $0[key] = MonthlyEntry(at: at, window: window, failed: failed) }
     }
 
-    private enum BillingFetch {
-        case data(Data)
-        case httpError(UsageSnapshot)
-    }
-
-    private static func fetchBilling(url: URL, session: GrokSession) async -> BillingFetch {
+    private static func fetchBilling(url: URL, session: GrokSession) async -> Result<Data, UsageError> {
         var req = URLRequest(url: url)
         req.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         req.setValue(tokenAuthHeader, forHTTPHeaderField: "X-XAI-Token-Auth")
@@ -601,37 +396,12 @@ struct GrokAdapter: VendorAdapter {
         if let userId = session.userId, !userId.isEmpty {
             req.setValue(userId, forHTTPHeaderField: "x-userid")
         }
-        // Default is 60s; a stalled host held a poll slot that long.
-        req.timeoutInterval = 20
-
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                return .httpError(errorSnapshot(.network("bad response"), fetchedAt: Date()))
-            }
-            switch http.statusCode {
-            case 200:
-                return .data(data)
-            case 401, 403:
-                return .httpError(errorSnapshot(.authRequired, fetchedAt: Date()))
-            case 429:
-                let retry = retryAfterDate(from: http)
-                return .httpError(errorSnapshot(.rateLimited(retryAfter: retry), fetchedAt: Date()))
-            default:
-                return .httpError(
-                    errorSnapshot(.network("HTTP \(http.statusCode)"), fetchedAt: Date())
-                )
-            }
-        } catch {
-            return .httpError(
-                errorSnapshot(.network(error.localizedDescription), fetchedAt: Date())
-            )
-        }
+        return await usageBody(req)
     }
 
     /// Parse credits billing JSON → snapshot. Exposed for unit tests.
     static func parseCreditsResponse(data: Data, fetchedAt: Date = Date()) -> UsageSnapshot {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let root = data.jsonObject else {
             return errorSnapshot(.parse("parse error"), fetchedAt: fetchedAt)
         }
         guard let config = resolveBillingConfig(root) else {
@@ -668,9 +438,8 @@ struct GrokAdapter: VendorAdapter {
         monthlyData: Data,
         fetchedAt: Date = Date()
     ) -> UsageSnapshot {
-        let creditsRoot = (try? JSONSerialization.jsonObject(with: creditsData) as? [String: Any]) ?? [:]
-        let monthlyRoot = (try? JSONSerialization.jsonObject(with: monthlyData) as? [String: Any]) ?? [:]
-        let creditsConfig = resolveBillingConfig(creditsRoot) ?? [:]
+        let monthlyRoot = monthlyData.jsonObject ?? [:]
+        let creditsConfig = creditsData.jsonObject.flatMap(resolveBillingConfig) ?? [:]
         let monthlyConfig = resolveBillingConfig(monthlyRoot) ?? monthlyRoot
         let plan = (creditsConfig["subscriptionTier"] as? String)
             ?? (monthlyConfig["subscriptionTier"] as? String)
@@ -756,11 +525,11 @@ struct GrokAdapter: VendorAdapter {
 
     private static func periodEndDate(_ config: [String: Any]) -> Date? {
         if let period = config["currentPeriod"] as? [String: Any],
-           let end = parseISODate(period["end"])
+           let end = isoDate(period["end"])
         {
             return end
         }
-        return parseISODate(config["billingPeriodEnd"])
+        return isoDate(config["billingPeriodEnd"])
     }
 
     static func moneyVal(_ value: Any?) -> Double? {
@@ -773,79 +542,11 @@ struct GrokAdapter: VendorAdapter {
     }
 
     static func timestampsMatch(_ left: Any?, _ right: Any?) -> Bool {
-        guard let l = parseISODate(left), let r = parseISODate(right) else { return false }
+        guard let l = isoDate(left), let r = isoDate(right) else { return false }
         return abs(l.timeIntervalSince1970 - r.timeIntervalSince1970) < 0.001
     }
 
-    static func parseISODate(_ value: Any?) -> Date? {
-        guard let s = value as? String, !s.isEmpty else { return nil }
-        let fractional = ISO8601DateFormatter()
-        fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let d = fractional.date(from: s) { return d }
-        let plain = ISO8601DateFormatter()
-        plain.formatOptions = [.withInternetDateTime]
-        if let d = plain.date(from: s) { return d }
-        // Orca fixtures sometimes use `+00:00` which ISO8601DateFormatter accepts
-        // with internet datetime; try replacing space variants if any.
-        return nil
-    }
-
-    private static func retryAfterDate(from http: HTTPURLResponse) -> Date? {
-        guard let raw = http.value(forHTTPHeaderField: "Retry-After") else { return nil }
-        if let seconds = TimeInterval(raw) {
-            return Date().addingTimeInterval(seconds)
-        }
-        return nil
-    }
-
-    static func errorSnapshot(_ error: UsageError, fetchedAt: Date) -> UsageSnapshot {
-        UsageSnapshot(
-            primary: WindowUsage(usedFraction: 0, kind: .unknown),
-            secondary: nil,
-            plan: nil,
-            fetchedAt: fetchedAt,
-            error: error
-        )
-    }
-
-    // MARK: - CLI locate
-
-    /// Common install locations (LaunchServices PATH is too stripped for `which`).
-    static func locateGrokBinary() -> String? {
-        let home = NSHomeDirectory()
-        let candidates = [
-            "\(home)/.grok/bin/grok",
-            "\(home)/.local/bin/grok",
-            "/opt/homebrew/bin/grok",
-            "/usr/local/bin/grok",
-            "\(home)/.npm-global/bin/grok",
-            "\(home)/.bun/bin/grok",
-            "\(home)/.volta/bin/grok",
-            "\(home)/.local/share/mise/shims/grok",
-            "\(home)/.asdf/shims/grok",
-        ]
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        let nvmRoot = "\(home)/.nvm/versions/node"
-        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmRoot) {
-            for version in versions.sorted(by: >) {
-                let candidate = "\(nvmRoot)/\(version)/bin/grok"
-                if FileManager.default.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        return nil
-    }
-}
-
-// MARK: - Snapshot helper
-
-private extension UsageSnapshot {
-    func withFetchedAt(_ date: Date) -> UsageSnapshot {
-        var copy = self
-        copy.fetchedAt = date
-        return copy
+    private static func isoDate(_ value: Any?) -> Date? {
+        (value as? String).flatMap(JSONDate().iso)
     }
 }

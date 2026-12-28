@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 import contextlib
-import importlib.util
 import io
 from pathlib import Path
 import sqlite3
 import json
-import http.client
 import socket
 import subprocess
 import sys
@@ -13,17 +11,20 @@ import tempfile
 import time
 
 
-def load(name):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).with_name(name + '.py'))
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
+from collector_fixtures import free_port, load, log_record, payload, post
 
 c = load('usage-collector')
 i = load('connect-usage')
-db = sqlite3.connect(':memory:')
-db.executescript(c.SCHEMA)
+TRACKING = 'Library/Application Support/DashIsland/tracking'
+
+
+def database():
+    db = sqlite3.connect(':memory:')
+    db.executescript(c.SCHEMA)
+    return db
+
+
+db = database()
 
 
 def record(account, **extra):
@@ -32,13 +33,11 @@ def record(account, **extra):
              'input_token_count': 100, 'output_token_count': 20, 'cached_token_count': 30,
              'cache_write_token_count': 10, 'reasoning_token_count': 15}
     attrs.update(extra)
-    return {'timeUnixNano': '1789200000000000000', 'attributes': [
-        {'key': k, 'value': {'stringValue' if isinstance(v, str) else 'intValue': v}}
-        for k, v in attrs.items()]}
+    return log_record(attrs)
 
 
 def ingest(*records):
-    return c.ingest(db, {'resourceLogs': [{'scopeLogs': [{'logRecords': records}]}]})
+    return c.ingest(db, payload(*records))
 
 
 assert ingest(record('a'), record('b')) == 2
@@ -119,12 +118,11 @@ expected = (60 * 1 + 20 * 10 + 10 * 2 + 30 * 0.1) / 1e6
 assert c.estimate(prices, 'gpt-test', [60, 20, 10, 30]) == expected
 assert c.estimate(prices, 'gpt-test-20260101', [1_000_000, 0, 0, 0]) == 1
 assert c.estimate(prices, 'gpt-other', [1, 1, 1, 1]) is None and c.estimate(None, 'gpt-test-20260101', [1, 1, 1, 1]) is None
-priced = sqlite3.connect(':memory:')
-priced.executescript(c.SCHEMA)
+priced = database()
 unpriced_claude = record('unused', **{'event.name': 'api_request', 'user.account_uuid': 'claude-b', 'model': 'gpt-test',
     'input_tokens': 5, 'output_tokens': 6, 'request_id': 'req-b'})
 logs = [record('priced', model='gpt-test'), record('unknown-model', model='other'), unpriced_claude]
-assert c.ingest(priced, {'resourceLogs': [{'scopeLogs': [{'logRecords': logs}]}]}, prices) == 3
+assert c.ingest(priced, payload(*logs), prices) == 3
 assert dict(priced.execute('select provider || model, dollars from usage_events')) == {
     'codexgpt-test': expected, 'codexother': None, 'claudegpt-test': None}
 print('PASS: Codex rows are priced from the cached catalog; unknown models and Claude stay as reported')
@@ -133,16 +131,13 @@ print('PASS: Codex rows are priced from the cached catalog; unknown models and C
 plan = ' '.join(str(row) for row in db.execute(
     'EXPLAIN QUERY PLAN SELECT event_id FROM usage_events WHERE provider=? AND timestamp>=? AND timestamp<=?', ('codex', 0, 1)))
 assert 'usage_events_time' in plan, plan
-aged = sqlite3.connect(':memory:')
-aged.executescript(c.SCHEMA)
+aged = database()
 now = 1_800_000_000
 for name, days in [('old', c.RETENTION_DAYS + 1), ('kept', c.RETENTION_DAYS - 1), ('new', 0)]:
     aged.execute("INSERT INTO usage_events VALUES ('codex','id',?,?,'m',1,0,0,0,NULL)", (name, now - days * 86400))
 assert c.prune(aged, now + 1000 * 86400) == 1, 'age counts from the newest row, so a clock jump cannot erase history'
 assert sorted(row[0] for row in aged.execute('SELECT event_id FROM usage_events')) == ['kept', 'new']
-empty = sqlite3.connect(':memory:')
-empty.executescript(c.SCHEMA)
-assert c.prune(aged, now) == 0 and c.prune(empty, now) == 0
+assert c.prune(aged, now) == 0 and c.prune(database(), now) == 0
 with tempfile.TemporaryDirectory() as temporary:
     log = Path(temporary) / 'collector-errors.log'
     c.trim_log(log, 100)
@@ -177,7 +172,7 @@ assert i.collector_version('x = 1\nVERSION = 7\n') == 7 and i.collector_version(
 assert i.collector_version(source_collector.decode()) == c.VERSION > 1
 with tempfile.TemporaryDirectory() as temporary:
     home = Path(temporary)
-    tracking = home / 'Library/Application Support/DashIsland/tracking'
+    tracking = home / TRACKING
     calls = []
     quiet(i.install, home, {}, launchctl(calls))
     installed = tracking / 'usage-collector.py'
@@ -192,7 +187,7 @@ print('PASS: connector installs the repo collector unless the installed copy is 
 
 with tempfile.TemporaryDirectory() as temporary:
     home = Path(temporary)
-    tracking = home / 'Library/Application Support/DashIsland/tracking'
+    tracking = home / TRACKING
     calls = []
     assert quiet(i.update, home, launchctl(calls)) == 'not-connected'
     assert calls == [] and not tracking.exists(), 'update never connects on its own'
@@ -210,7 +205,7 @@ print('PASS: update replaces an older collector only, never touching CLI configs
 
 with tempfile.TemporaryDirectory() as temporary:
     home = Path(temporary)
-    tracking = home / 'Library/Application Support/DashIsland/tracking'
+    tracking = home / TRACKING
     plist = home / 'Library/LaunchAgents/dev.dashisland.usage-collector.plist'
     codex_path, claude_path, custom = home / '.codex/config.toml', home / '.claude/settings.json', home / 'custom'
     codex_path.parent.mkdir()
@@ -302,9 +297,7 @@ with tempfile.TemporaryDirectory() as temporary:
                        [('expired', time.time() - (c.RETENTION_DAYS + 1) * 86400), ('recent', time.time())])
     seeded.commit()
     seeded.close()
-    with socket.socket() as reserved:
-        reserved.bind(('127.0.0.1', 0))
-        port = reserved.getsockname()[1]
+    port = free_port()
     # A loopback-only collector must be able to start without resolving a host name.
     start = """
 import runpy, sys
@@ -316,7 +309,6 @@ with patch('socket.getfqdn', side_effect=AssertionError('unexpected host lookup'
     process = subprocess.Popen([sys.executable, '-c', start, c.__file__,
                                 '--directory', str(directory), '--port', str(port)])
     idle = None
-    client = http.client.HTTPConnection('127.0.0.1', port, timeout=8)
     try:
         # Cold CI runners take several seconds to start Python; the bound only limits failure.
         deadline = time.monotonic() + 30
@@ -327,11 +319,8 @@ with patch('socket.getfqdn', side_effect=AssertionError('unexpected host lookup'
             except OSError:
                 assert time.monotonic() < deadline, 'collector did not start'
                 time.sleep(0.05)
-        payload = json.dumps({'resourceLogs': [{'scopeLogs': [{'logRecords': [record('http', model='gpt-test')]}]}]})
-        client.request('POST', '/v1/logs', body=payload,
-                       headers={'Authorization': 'Bearer test-token', 'Content-Type': 'application/json'})
-        response = client.getresponse()
-        assert response.status == 200 and response.read() == b'{}'
+        body = json.dumps(payload(record('http', model='gpt-test')))
+        assert post(port, 'test-token', body, **{'Content-Type': 'application/json'}) == (200, b'{}')
         with sqlite3.connect(directory / 'account-usage.sqlite') as captured:
             assert captured.execute("SELECT COUNT(*), SUM(dollars) FROM usage_events WHERE provider='codex'").fetchone() == (1, expected)
             # Maintenance ran between the idle connection and this export.
@@ -339,7 +328,6 @@ with patch('socket.getfqdn', side_effect=AssertionError('unexpected host lookup'
         status = json.loads((directory / 'collector-status.json').read_text())
         assert status['version'] == c.VERSION and status['startedAt'] <= status['lastBatchAt']
     finally:
-        client.close()
         if idle:
             idle.close()
         process.terminate()

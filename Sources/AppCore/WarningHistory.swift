@@ -15,14 +15,12 @@ final class WarningHistory: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        let saved = defaults.data(forKey: Self.key).flatMap { try? JSONDecoder().decode([WarningReceipt].self, from: $0) } ?? []
+        let saved: [WarningReceipt] = defaults.json(Self.key) ?? []
         records = WarningReceipt.recent(saved, now: Date())
         if saved != records { save() }
     }
 
-    private func save() {
-        if let data = try? JSONEncoder().encode(records) { defaults.set(data, forKey: Self.key) }
-    }
+    private func save() { defaults.setJSON(records, forKey: Self.key) }
 
     func begin(_ id: String, signal: PlanningSignal, widget: WidgetViewModel?, initial: WarningReceipt.State = .requesting) {
         guard signal.source != nil, signal.out != nil else { return }
@@ -56,12 +54,11 @@ final class WarningHistory: ObservableObject {
         for (id, var watch) in watches {
             guard let i = records.firstIndex(where: { $0.id == id }),
                   let widget = widgets.first(where: { $0.id == watch.account }),
-                  let account = AccountStore.shared.accounts.first(where: { $0.id == watch.account }) else {
+                  let account = AccountStore.shared.account(watch.account) else {
                 watches[id] = nil
                 continue
             }
-            let login = account.lastAuthenticatedAt ?? account.createdAt
-            switch watch.observe(widget, login: login, now: now) {
+            switch watch.observe(widget, login: account.loginStart, now: now) {
             case .waiting: watches[id] = watch
             case .stop: watches[id] = nil
             case .full(let date):
@@ -83,21 +80,19 @@ final class WarningHistory: ObservableObject {
     /// observation interval, and discard results on login or group changes.
     private func followUp(id: String, watch: WarningWatch, full: Date) {
         guard let backup = watch.backup, let group = watch.group,
-              ["codex","claude"].contains(watch.vendor) else { return }
-        let end = min(watch.reset, full.addingTimeInterval(600))
+              OrcaPreflight.services.contains(watch.vendor) else { return }
+        let end = ContinuityCheck.end(full: full, reset: watch.reset)
         Task { @MainActor in
-            let delay = max(0, min(601, end.timeIntervalSinceNow + 1))
+            let delay = max(0, min(ContinuityCheck.span + 1, end.timeIntervalSinceNow + 1))
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, PreferencesStore.shared.planningAlerts else { return }
             await reconcile()
             @MainActor func member(_ key: AccountID) -> Account? {
                 let store = DashboardStore.shared
-                guard let account = AccountStore.shared.accounts.first(where: { $0.id == key }),
-                      account.vendorID == watch.vendor,
-                      (account.lastAuthenticatedAt ?? account.createdAt) <= watch.issued,
+                guard let account = AccountStore.shared.account(key),
+                      account.vendorID == watch.vendor, account.loginStart <= watch.issued,
                       UsageOrchestrator.shared.widgets.first(where: { $0.id == key })?.uniqueLogin == true,
-                      !store.readError, store.book.folders.contains(where: { $0.id == group }),
-                      store.book.profiles[watch.vendor + "/" + key.short]?.folder == group else { return nil }
+                      !store.readError, store.book.group(of: account.dashboardID) == group else { return nil }
                 return account
             }
             DashboardStore.shared.reload()
@@ -153,17 +148,16 @@ final class WarningHistory: ObservableObject {
         await refresh()
         if access == .undecided {
             do {
-                _ = try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+                _ = try await LocalNotice.authorize()
                 await refresh()
             } catch { mark(id, .failed); return }
         }
         guard access == .on || access == .quiet else { mark(id, .blocked); return }
-        let content = UNMutableNotificationContent()
-        content.title = String(localized: "Dash Island notification test")
-        content.body = String(localized: "This is a test of notification delivery.")
-        content.userInfo = ["warningTest": true]
+        let request = LocalNotice.request(id, title: String(localized: "Dash Island notification test"),
+                                          body: String(localized: "This is a test of notification delivery."),
+                                          info: [LocalNotice.Key.test: true])
         do {
-            try await UNUserNotificationCenter.current().add(.init(identifier: id, content: content, trigger: nil))
+            try await UNUserNotificationCenter.current().add(request)
             mark(id, .accepted)
             await checkLater()
         } catch { mark(id, .failed) }

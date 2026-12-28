@@ -36,10 +36,8 @@ final class QuotaHistoryStore: ObservableObject {
             .filter { !$0.value.isEmpty }
         byAccount[accountID] = h
         do {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                    attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(h).write(to: file(accountID), options: .atomic)
-            try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file(accountID).path)
+            try CredentialStore.createOwnerOnlyFolder(directory)
+            try CredentialStore.writeOwnerOnly(JSONEncoder().encode(h), to: file(accountID))
         } catch {
             Log.accounts.warn("quota history write failed account=\(accountID.short)")
         }

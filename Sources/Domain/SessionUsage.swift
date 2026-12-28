@@ -29,7 +29,7 @@ struct SessionUsage: Sendable {
             var best: (index: Int, delta: Double)?
             for (i, bin) in bins {
                 guard !missing.contains(i), !missing.contains(i - 1), let prior = bins[i - 1], !money || !(prior.unpriced || bin.unpriced),
-                      let a = prior.value(money), let b = bin.value(money), a > 0, b >= 2 * a, b - a >= (money ? 1 : 100_000),
+                      let a = prior.value(money), let b = bin.value(money), a > 0, Bin.isMaterialRise(from: a, to: b, money: money),
                       b - a > (best?.delta ?? 0) else { continue }
                 best = (i, b - a)
             }
@@ -58,21 +58,21 @@ struct SessionUsage: Sendable {
         let age = now.timeIntervalSince(event.date)
         guard (0...RecentWork.lookback).contains(age) else { return }
         let start = now.addingTimeInterval(-RecentWork.lookback)
-        if age > 900 {
+        if age > InputReview.span {
             inputs.record(ref.map { Key(ref: $0, member: member) }, member: member, event: event, cost: cost, start: start, end: now)
             guard let ref else { missing[member, default: []].insert(-1); return }
             let key = Key(ref: ref, member: member)
             guard prior.count < 1024 || prior[key] != nil else { missing[member, default: []].insert(-1); return }
             prior[key, default: .init()].record(event.tokens, cost: cost)
         } else {
-            record(ref, member: member, event: event, cost: cost, index: min(14, Int((900 - age) / 60)),
+            record(ref, member: member, event: event, cost: cost, index: min(14, Int((InputReview.span - age) / 60)),
                    review: DateInterval(start: start, end: now))
         }
     }
 
     mutating func record(_ ref: Reference?, member: String, event: LocalUsageEvent, cost: Double?, index: Int,
                          review: DateInterval? = nil, tracking: (provider: String, origin: SessionCoverage.Origin, end: Date)? = nil) {
-        let bin = Bin(tokens: event.tokens.total, usd: cost, unpriced: cost == nil)
+        let bin = Bin(tokens: event.tokens.total, cost: cost)
         let key = ref.map { Key(ref: $0, member: member) }.flatMap { key in
             entries.count < 1024 || entries[key] != nil ? key : nil
         }
@@ -128,18 +128,16 @@ struct SessionUsage: Sendable {
             if let interval, !activity.bins.indices.contains(interval) { continue }
             let amount = interval.map { activity.bins[$0] } ?? activity.total
             guard amount.hasData else { continue }
-            guard members[member] == "codex" || members[member] == "claude" else {
+            guard let provider = members[member], OrcaPreflight.services.contains(provider) else {
                 report.unmatched(amount); continue
             }
-            if let provider = members[member] {
-                for event in DashboardActivity.exampleEvents(now: data.at, range: data.range, key: member)
-                    where event.date >= scope.start && (event.date < scope.end || event.date == data.at && scope.end == data.at) {
-                    let older = provider == "claude" && data.at.timeIntervalSince(event.date) > 86400
-                    report.coverage.record(provider: provider, origin: older ? .request : .session,
-                                           event: event, through: scope.end,
-                                           bin: Bin(tokens: event.tokens.total, usd: event.reportedDollars, unpriced: event.reportedDollars == nil),
-                                           matched: true, included: true)
-                }
+            for event in DashboardActivity.exampleEvents(now: data.at, range: data.range, key: member)
+                where event.date >= scope.start && (event.date < scope.end || event.date == data.at && scope.end == data.at) {
+                let older = provider == "claude" && data.at.timeIntervalSince(event.date) > 86400
+                report.coverage.record(provider: provider, origin: older ? .request : .session,
+                                       event: event, through: scope.end,
+                                       bin: Bin(tokens: event.tokens.total, cost: event.reportedDollars),
+                                       matched: true, included: true)
             }
             let ref = sampleReference(member, index: i)
             let key = Key(ref: ref, member: member)
@@ -147,10 +145,9 @@ struct SessionUsage: Sendable {
                 report.inputs.record(key, member: member, event: event, cost: event.reportedDollars,
                                      start: scope.start, end: scope.end)
             }
-            let step = data.range.seconds / Double(data.range.bins)
             let last = interval ?? (data.range.bins - 1)
-            let midpoint = data.at.addingTimeInterval((Double(last) + 0.5) * step - data.range.seconds)
-            let end = data.at.addingTimeInterval((Double(last) + 1) * step - data.range.seconds)
+            let midpoint = data.range.start(of: last, endingAt: data.at).addingTimeInterval(data.range.step / 2)
+            let end = data.range.start(of: last + 1, endingAt: data.at)
             let latest = RecentWork.sampleCalls(now: data.at, key: member).last { $0.date < end }?.date
             var entry = Entry(id: key, last: latest ?? midpoint)
             entry.amount = amount
@@ -174,9 +171,8 @@ private extension SessionUsage.Entry {
         let model = event.model
         calls += 1
         tokens = tokens + event.tokens
-        let name = model.utf8.count <= 160 && (models.count < 32 || models[model] != nil) ? model : ""
         amount.merge(bin)
-        models[name, default: .init()].merge(bin)
+        models[models.boundedKey(model, limit: 32), default: .init()].merge(bin)
         bins[index, default: .init()].merge(bin)
         last = max(last, event.date)
     }
@@ -188,24 +184,22 @@ extension SessionUsage {
     func csv(data: GroupActivity, example: Bool, interval: Int? = nil) -> Data {
         let scope = UsageAnalysis(data: data, rows: [], interval: interval, money: false)
         let prefix = [scope.start.ISO8601Format(), scope.end.ISO8601Format(), example ? "example" : "local", data.partial ? "true" : "false"]
-        var output = "\u{feff}start_utc,end_utc,source,partial,assignment,project,sessions,calls,input,output,cache_write,cache_read,total_tokens,api_equivalent_usd,price_coverage\r\n"
+        var report = CSVReport(header: "start_utc,end_utc,source,partial,assignment,project,sessions,calls,input,output,cache_write,cache_read,total_tokens,api_equivalent_usd,price_coverage")
         func row(_ project: Project?, _ amount: Bin) {
             var fields = prefix
             if let project {
                 let tokens = project.sessions.reduce(UsageTokens()) { $0 + $1.tokens }
                 let calls = project.sessions.reduce(0) { $0 + $1.calls }
-                fields += ["linked", UsageAnalysis.csvField(project.name),
+                fields += ["linked", CSVReport.field(project.name),
                            String(Set(project.sessions.map { $0.id.ref.session }).count), String(calls),
                            String(tokens.input), String(tokens.output), String(tokens.cacheWrite), String(tokens.cacheRead)]
             } else {
                 fields += ["unlinked", "", "", "", "", "", "", ""]
             }
-            let coverage = amount.usd == nil ? "unpriced" : amount.unpriced ? "partial" : "complete"
-            fields += [String(amount.tokens), amount.usd.map { String($0) } ?? "", coverage]
-            output += fields.joined(separator: ",") + "\r\n"
+            report.add(fields + [String(amount.tokens), CSVReport.number(amount.usd), amount.priceCoverage])
         }
         for project in projects(money: false) { row(project, project.total) }
         if unlinked.hasData { row(nil, unlinked) }
-        return Data(output.utf8)
+        return report.data
     }
 }

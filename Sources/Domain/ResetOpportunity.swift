@@ -12,7 +12,7 @@ struct ResetOpportunity {
                        minutes: Int, now: Date, until: Date?, margin: QuotaReplay.Margin?,
                        active: Bool, example: Bool) -> Self? {
         guard !active, WorkForecast.durations.contains(minutes),
-              example || !OrcaPreflight.services.contains(row.vendor) || row.uniqueLogin == true,
+              example || OrcaPreflight.provenLogin(row.vendor, unique: row.uniqueLogin),
               row.dashboardState(label: label, current: true, now: now).0 == .ready else { return nil }
         let duration = Double(minutes) * 60
         let end = now.addingTimeInterval(duration)
@@ -31,8 +31,8 @@ struct ResetOpportunity {
             let cycles = SubscriptionReview(samples: points, now: now).cycles.suffix(2)
             if cycles.count == 2, let recent = cycles.last, let prior = cycles.first {
                 repeated = cycles.allSatisfy { $0.used <= 0.70 } &&
-                    abs(reset.timeIntervalSince(recent.end) - 604800) < 7200 &&
-                    abs(recent.end.timeIntervalSince(prior.end) - 604800) < 7200
+                    SubscriptionReview.isNextWeek(reset, after: recent.end) &&
+                    SubscriptionReview.isNextWeek(recent.end, after: prior.end)
             }
         }
         return Self(label: first.label, remaining: 100 - first.usedPercent,
@@ -44,10 +44,9 @@ struct ResetOpportunity {
     static func expiringPass(_ row: StatusExport.Account, book: DashboardBook, labels: Set<String>,
                              now: Date, reset: Date) -> ResetPass? {
         guard !labels.isEmpty else { return nil }
-        let manual = book.profile(row).passes
-        return (manual.isEmpty ? row.passes ?? [] : manual).filter { pass in
-            guard pass.count > 0, !pass.unavailable, let expiry = pass.expiry,
-                  expiry > now, expiry < reset, expiry.timeIntervalSince(now) <= 86400 else { return false }
+        return book.passes(row.dashboardID, reported: row.passes).items.filter { pass in
+            guard pass.count > 0, !pass.unavailable, pass.expiresWithinDay(of: now),
+                  let expiry = pass.expiry, expiry < reset else { return false }
             switch pass.scope {
             case .all: return true
             case .common: return labels.isSubset(of: ["5h", "wk"])

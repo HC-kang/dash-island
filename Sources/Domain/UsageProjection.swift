@@ -77,9 +77,12 @@ struct UsageProjection: Equatable, Sendable {
     }
 
     /// Re-anchor on a fresh API sample. Keeps the old anchor so the next tick can
-    /// fit a rate over the interval we just closed.
-    mutating func anchor(fraction: Double, resetAt: Date?, at date: Date) {
-        let sameWindow = windowResetAt == resetAt
+    /// fit a rate over the interval we just closed. A vendor may move the reset of
+    /// a running window by a second or two (Codex: about one sample in ten), so
+    /// compare it the way the dashboard trend does. An exact match lost the rate.
+    mutating func anchor(fraction: Double, resetAt: Date?, at date: Date, vendor: VendorID, label: String) {
+        let sameWindow = DashboardTrend.sameReset(windowResetAt, resetAt, vendor: vendor, label: label,
+                                                  observed: date, tolerance: 1)
         if sameWindow, anchorAt > .distantPast {
             pendingPreviousFraction = anchorFraction
             pendingPreviousAt = anchorAt

@@ -1,48 +1,5 @@
-import CryptoKit
 import Foundation
 import Security
-
-// MARK: - Errors
-
-enum ClaudeAdapterError: Error, Equatable, LocalizedError {
-    case claudeBinaryNotFound
-    case spawnFailed(String)
-    case loginTimeout(configDir: String)
-    case credentialsMissing(configDir: String)
-    case reauthFailed(String)
-
-    var errorDescription: String? {
-        switch self {
-        case .claudeBinaryNotFound:
-            return """
-            Could not find the Claude Code CLI (`claude`). Install it, then either retry \
-            or run login manually with CLAUDE_CONFIG_DIR pointed at the managed account folder.
-            """
-        case .spawnFailed(let message):
-            return "Failed to start Claude login: \(message)"
-        case .loginTimeout(let configDir):
-            return """
-            Claude login timed out. Complete browser sign-in, or run manually:
-
-              CLAUDE_CONFIG_DIR='\(configDir)' claude auth login --claudeai
-
-            Then choose Sign in again (or remove and re-add).
-            """
-        case .credentialsMissing(let configDir):
-            return """
-            Claude login finished but no credentials file appeared. Complete browser \
-            sign-in, then retry. Dash copies tokens into this account folder and \
-            deletes the CLI’s per-folder Keychain item so it is not left behind.
-
-              CLAUDE_CONFIG_DIR='\(configDir)' claude auth login --claudeai
-            """
-        case .reauthFailed(let message):
-            return message
-        }
-    }
-}
-
-// MARK: - Adapter
 
 /// Anthropic Claude Code usage via `/api/oauth/usage`.
 ///
@@ -91,8 +48,6 @@ struct ClaudeAdapter: VendorAdapter {
     /// with “retry in 4h”. 15m is enough to stop a stampede.
     private static let globalRefresh429Quiet: TimeInterval = 15 * 60
     private static let credentialsFileName = ".credentials.json"
-    private static let loginTimeout: TimeInterval = 180
-    private static let pollNanos: UInt64 = 1_000_000_000
     static let cliUserAgent = "claude-code/2.1.121"
     static let betaHeader = "oauth-2025-04-20"
     private static let keychainServiceBase = "Claude Code-credentials"
@@ -102,6 +57,23 @@ struct ClaudeAdapter: VendorAdapter {
         URL(string: "https://console.anthropic.com/v1/oauth/token")!,
         URL(string: "https://platform.claude.com/v1/oauth/token")!,
     ]
+
+    static let cli = VendorCLI(
+        name: "Claude",
+        product: "Claude Code CLI",
+        binary: "claude",
+        folders: ["/opt/homebrew/bin", "/usr/local/bin", "~/.local/bin", "~/.bun/bin", "~/.npm-global/bin"],
+        homeVariable: "CLAUDE_CONFIG_DIR",
+        // `--claudeai` selects subscription OAuth (required for /api/oauth/usage).
+        loginArguments: ["auth", "login", "--claudeai"],
+        // Either one would short-circuit the OAuth login of the managed folder.
+        blockedKeys: ["CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"],
+        noSessionCopy: """
+        Claude login finished but no credentials file appeared. Complete browser \
+        sign-in, then retry. Dash copies tokens into this account folder and \
+        deletes the CLI’s per-folder Keychain item so it is not left behind.
+        """
+    )
 
     /// Serializes OAuth refresh so two Claude accounts cannot 429 the token host.
     /// `var` only so tests can swap in a gate on throwaway defaults.
@@ -115,26 +87,12 @@ struct ClaudeAdapter: VendorAdapter {
     // MARK: VendorAdapter
 
     func beginAdd() async throws -> AddAccountResult {
-        let accountID = UUID()
-        let ref = accountID.uuidString
-        do {
-            let dir = try CredentialStore.createDirectory(for: ref)
-            do {
-                try await runLogin(configDir: dir)
-                // H2: browser add used to markAuthenticated on harvest alone.
-                try await Self.verifyUsageAccess(configDir: dir)
-                let creds = try Self.requireCredentials(configDir: dir)
-                let short = String(ref.prefix(8))
-                let label = Self.suggestedLabel(plan: creds.subscriptionType, short: short)
-                return AddAccountResult(vendorID: id, label: label, credentialRef: ref)
-            } catch {
-                Self.clearManagedCredentials(configDir: dir)
-                try? CredentialStore.removeDirectory(for: ref)
-                throw error
-            }
-        } catch {
-            try? CredentialStore.removeDirectory(for: ref)
-            throw error
+        try await addAccount(discard: Self.clearManagedCredentials) { dir, short in
+            try await runLogin(configDir: dir)
+            // H2: browser add used to markAuthenticated on harvest alone.
+            try await Self.verifyUsageAccess(configDir: dir)
+            let creds = try Self.requireCredentials(configDir: dir)
+            return Self.suggestedLabel(plan: creds.subscriptionType, short: short)
         }
     }
 
@@ -155,7 +113,7 @@ struct ClaudeAdapter: VendorAdapter {
             // Prefer HTTP refresh of the managed file. Browser login is what
             // creates a new `Claude Code-credentials-<sha8>` item and the
             // Keychain password sheet — skip it when the refresh_token still works.
-            if let creds = Self.readCredentialsFile(configDir: dir),
+            if let creds = Self.readCredentials(configDir: dir),
                Self.canAttemptRefresh(creds)
             {
                 let outcome = await Self.refreshManagedCredentialsDetailed(
@@ -166,7 +124,7 @@ struct ClaudeAdapter: VendorAdapter {
                 switch Self.reauthStep(for: outcome) {
                 case .finished:
                     // Fresh access. Usage 429 is keep; 401 falls through to browser.
-                    if let live = Self.readCredentialsFile(configDir: dir) {
+                    if let live = Self.readCredentials(configDir: dir) {
                         let snap = await Self.probeUsage(
                             token: live.accessToken,
                             plan: live.subscriptionType,
@@ -193,7 +151,7 @@ struct ClaudeAdapter: VendorAdapter {
                 }
             }
 
-            let prior = Self.existingCredentials(configDir: dir)
+            let prior = Self.readCredentials(configDir: dir)
             // Keep the managed file until a new session is accepted so cancel
             // is non-destructive. Wipe only the CLI’s hashed Keychain leftover.
             Self.deleteScopedKeychainItem(configDir: dir)
@@ -209,17 +167,8 @@ struct ClaudeAdapter: VendorAdapter {
             return ref
         } catch {
             restorePriorFile()
-            if let error = error as? ClaudeAdapterError { throw error }
-            throw ClaudeAdapterError.reauthFailed(error.localizedDescription)
+            throw VendorLoginError.reauth(error)
         }
-    }
-
-    /// Pure policy for the usage smoke test (browser add/reauth).
-    /// 200 → pass; 401/403 (`authRequired`) → reject; 429/network/parse → soft keep.
-    enum UsageSmokeDecision: Equatable {
-        case pass
-        case reject
-        case softKeep
     }
 
     /// What Reauthenticate should do after an HTTP refresh attempt.
@@ -241,20 +190,10 @@ struct ClaudeAdapter: VendorAdapter {
         }
     }
 
-    static func usageSmokeDecision(_ snapshot: UsageSnapshot) -> UsageSmokeDecision {
-        guard let err = snapshot.error else { return .pass }
-        switch err {
-        case .authRequired:
-            return .reject
-        case .rateLimited, .network, .parse, .unavailable:
-            return .softKeep
-        }
-    }
-
     /// Hit `/api/oauth/usage` once so leftover / scope-deficient tokens fail at login time.
     static func verifyUsageAccess(configDir: URL) async throws {
         guard let creds = readCredentials(configDir: configDir) else {
-            throw ClaudeAdapterError.reauthFailed("No credentials written.")
+            throw VendorLoginError.reauthFailed("No credentials written.")
         }
         let snap = await probeUsage(
             token: creds.accessToken,
@@ -271,12 +210,12 @@ struct ClaudeAdapter: VendorAdapter {
                 Log.auth.info("smoke-test vendor=claude outcome=soft error=\(String(describing: snap.error))")
             }
         case .reject:
-            throw ClaudeAdapterError.reauthFailed(
+            throw VendorLoginError.reauthFailed(
                 """
                 Token rejected by Anthropic (invalid or missing scopes).
                 `claude setup-token` usually cannot read usage — it lacks user:profile.
                 Use Sign in again → browser sign-in instead:
-                  CLAUDE_CONFIG_DIR='\(configDir.path)' claude auth login --claudeai
+                  \(cli.loginCommand(home: configDir.path))
                 """
             )
         }
@@ -306,7 +245,7 @@ struct ClaudeAdapter: VendorAdapter {
                 fetchedAt: now
             )
             if case .authRequired = snap.error {
-                Log.auth.warn("token vendor=claude outcome=missingUsageScopes ref=\(String(ref.prefix(8)))")
+                Log.auth.warn("token vendor=claude outcome=missingUsageScopes ref=\(ref.short)")
                 return Self.errorSnapshot(
                     .unavailable(
                         "setup-token can’t read usage (no user:profile). Sign in again → browser sign-in"
@@ -365,7 +304,7 @@ struct ClaudeAdapter: VendorAdapter {
         // ping. A second refresh meets the gate that step closed and asks for a
         // retry 15m out; the ping lands within its budget. Retry at its end.
         if let pending = pingPendingSnapshot(configDir: configDir) {
-            Log.auth.info("refresh vendor=claude outcome=pingPending ref=\(String(ref.prefix(8)))")
+            Log.auth.info("refresh vendor=claude outcome=pingPending ref=\(ref.short)")
             return pending
         }
         switch await refreshManagedCredentialsDetailed(
@@ -373,7 +312,7 @@ struct ClaudeAdapter: VendorAdapter {
             failedAccessToken: failedAccessToken
         ) {
         case .success(let refreshed), .adopted(let refreshed):
-            Log.auth.info("recovery vendor=claude outcome=ok ref=\(String(ref.prefix(8)))")
+            Log.auth.info("recovery vendor=claude outcome=ok ref=\(ref.short)")
             return await probeUsage(
                 token: refreshed.accessToken,
                 plan: refreshed.subscriptionType,
@@ -394,10 +333,10 @@ struct ClaudeAdapter: VendorAdapter {
                 message: "refresh pending", retryAt: until
             )
         case .rejected:
-            Log.auth.warn("refresh vendor=claude outcome=rejected ref=\(String(ref.prefix(8)))")
+            Log.auth.warn("refresh vendor=claude outcome=rejected ref=\(ref.short)")
             return errorSnapshot(.authRequired, fetchedAt: Date())
         case .unavailable(let message):
-            Log.auth.warn("refresh vendor=claude outcome=unavailable ref=\(String(ref.prefix(8))) reason=\(message)")
+            Log.auth.warn("refresh vendor=claude outcome=unavailable ref=\(ref.short) reason=\(message)")
             if fallback.error != nil {
                 return errorSnapshot(
                     .unavailable("token quiet — \(message)"),
@@ -409,7 +348,7 @@ struct ClaudeAdapter: VendorAdapter {
             // No refresh token (or unreadable file): nothing left to recover with
             // internally. Only this case earns the reconnect warning.
             if fallback.error != nil {
-                Log.auth.warn("refresh vendor=claude outcome=impossible ref=\(String(ref.prefix(8)))")
+                Log.auth.warn("refresh vendor=claude outcome=impossible ref=\(ref.short)")
                 return errorSnapshot(.authRequired, fetchedAt: Date())
             }
             return fallback
@@ -424,7 +363,7 @@ struct ClaudeAdapter: VendorAdapter {
         message: String,
         retryAt: Date?
     ) async -> UsageSnapshot {
-        if let file = readCredentialsFile(configDir: configDir), !file.accessToken.isEmpty {
+        if let file = readCredentials(configDir: configDir) {
             let live = await probeUsage(
                 token: file.accessToken,
                 plan: file.subscriptionType,
@@ -433,10 +372,8 @@ struct ClaudeAdapter: VendorAdapter {
             if live.error == nil { return live }
             if case .rateLimited = live.error { return live }
         }
-        Log.auth.info("refresh vendor=claude outcome=quiet ref=\(String(ref.prefix(8))) reason=\(message)")
-        var quiet = errorSnapshot(.unavailable(message), fetchedAt: Date())
-        quiet.retryAt = retryAt
-        return quiet
+        Log.auth.info("refresh vendor=claude outcome=quiet ref=\(ref.short) reason=\(message)")
+        return TokenHostFailure.quietSnapshot(message: message, retryAt: retryAt, fetchedAt: Date())
     }
 
     /// Background CLI refresh pings, keyed by managed folder.
@@ -449,9 +386,7 @@ struct ClaudeAdapter: VendorAdapter {
     /// drop the Keychain copy before the harvest. Wait for the ping instead.
     static func pingPendingSnapshot(configDir: URL, now: Date = Date()) -> UsageSnapshot? {
         guard let until = cliPings.runningUntil(configDir.path, now: now) else { return nil }
-        var pending = errorSnapshot(.unavailable("refresh pending"), fetchedAt: now)
-        pending.retryAt = until
-        return pending
+        return TokenHostFailure.quietSnapshot(message: "refresh pending", retryAt: until, fetchedAt: now)
     }
 
     /// Run `pingCLIThenAdopt` detached: it can take ~50s and must not hold a
@@ -466,7 +401,7 @@ struct ClaudeAdapter: VendorAdapter {
         }
         let slot = cliPings.reserve(key, until: now.addingTimeInterval(cliPingBudget), now: now)
         guard slot.started else { return slot.end }
-        Log.auth.info("cliPing vendor=claude outcome=started ref=\(String(configDir.lastPathComponent.prefix(8))) mode=background")
+        Log.auth.info("cliPing vendor=claude outcome=started ref=\(configDir.lastPathComponent.short) mode=background")
         let task = Task.detached(priority: .utility) {
             _ = await pingCLIThenAdopt(configDir: configDir, failedAccessToken: failedAccessToken)
             cliPings.finish(key)
@@ -491,7 +426,7 @@ struct ClaudeAdapter: VendorAdapter {
         let gap = cliPingGap(configDir: configDir)
         if pingRecentlyAttempted(configDir: configDir, gap: gap) { return nil }
         markPingAttempted(configDir: configDir)
-        let before = readCredentialsFile(configDir: configDir)?.accessToken
+        let before = readCredentials(configDir: configDir)?.accessToken
         guard await spawnManagedRefreshPing(configDir: configDir) else { return nil }
         // Cancelled (account removed): write nothing into a folder being deleted.
         guard !Task.isCancelled else { return nil }
@@ -506,9 +441,7 @@ struct ClaudeAdapter: VendorAdapter {
             }
             if !isExpired(harvested) { return harvested }
         }
-        if let file = readCredentialsFile(configDir: configDir),
-           !file.accessToken.isEmpty
-        {
+        if let file = readCredentials(configDir: configDir) {
             if file.accessToken != failedAccessToken, file.accessToken != before {
                 return file
             }
@@ -569,19 +502,16 @@ struct ClaudeAdapter: VendorAdapter {
     /// Hidden `claude -p ok --model haiku` with this account's CLAUDE_CONFIG_DIR.
     /// No Terminal window — the CLI refreshes and writes the scoped store.
     static func spawnManagedRefreshPing(configDir: URL) async -> Bool {
-        guard let path = locateClaudeBinary() else { return false }
+        guard let path = cli.locate() else { return false }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: path)
         task.arguments = ["-p", "ok", "--model", "haiku", "--max-turns", "1"]
         task.currentDirectoryPath = NSHomeDirectory()
-        var env = ProcessInfo.processInfo.environment
-        env["CLAUDE_CONFIG_DIR"] = configDir.path
+        var env = cli.environment(home: configDir)
+        env.removeValue(forKey: "ANTHROPIC_AUTH_TOKEN")
         // Keep automatic authentication maintenance out of work-session usage.
         env["OTEL_RESOURCE_ATTRIBUTES"] = [env["OTEL_RESOURCE_ATTRIBUTES"], "dash_island.purpose=auth_refresh"]
             .compactMap { $0 }.joined(separator: ",")
-        for key in ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"] {
-            env.removeValue(forKey: key)
-        }
         task.environment = env
         task.standardOutput = FileHandle.nullDevice
         task.standardError = FileHandle.nullDevice
@@ -594,7 +524,7 @@ struct ClaudeAdapter: VendorAdapter {
         }
         await LoginProcess.waitForExit(task, timeout: 45)
         // Folder name only: the full path holds the home directory.
-        Log.auth.info("cliPing vendor=claude outcome=finished ref=\(String(configDir.lastPathComponent.prefix(8)))")
+        Log.auth.info("cliPing vendor=claude outcome=finished ref=\(configDir.lastPathComponent.short)")
         return true
     }
 
@@ -607,7 +537,7 @@ struct ClaudeAdapter: VendorAdapter {
             let t = snap.tertiary.map { Int(($0.usedFraction * 100).rounded()) }
             let tLabel = snap.tertiary?.displayLabel ?? "-"
             let extraN = snap.extras.count
-            Log.fetch.debug("usage vendor=claude outcome=ok ref=\(String(ref.prefix(8))) \(common) tert=\(tLabel) \(t ?? -1)% extras=\(extraN)")
+            Log.fetch.debug("usage vendor=claude outcome=ok ref=\(ref.short) \(common) tert=\(tLabel) \(t ?? -1)% extras=\(extraN)")
         }
         return snap
     }
@@ -623,20 +553,16 @@ struct ClaudeAdapter: VendorAdapter {
         try? FileManager.default.removeItem(at: credFile)
         CredentialStore.removeLastGoodUsage(inDirectory: configDir)
         deleteScopedKeychainItem(configDir: configDir)
-        Log.auth.info("clearCreds vendor=claude ref=\(String(configDir.lastPathComponent.prefix(8)))")
+        Log.auth.info("clearCreds vendor=claude ref=\(configDir.lastPathComponent.short)")
     }
 
     /// Best-effort CLI logout so the next login cannot reuse the scoped session.
     static func runLogout(configDir: URL) async {
-        guard let binary = locateClaudeBinary() else { return }
+        guard let binary = cli.locate() else { return }
         let task = Process()
         task.executableURL = URL(fileURLWithPath: binary)
         task.arguments = ["auth", "logout"]
-        var env = ProcessInfo.processInfo.environment
-        env["CLAUDE_CONFIG_DIR"] = configDir.path
-        env.removeValue(forKey: "CLAUDE_CODE_OAUTH_TOKEN")
-        env.removeValue(forKey: "ANTHROPIC_API_KEY")
-        task.environment = env
+        task.environment = cli.environment(home: configDir)
         task.standardOutput = Pipe()
         task.standardError = Pipe()
         task.standardInput = Pipe()
@@ -648,124 +574,30 @@ struct ClaudeAdapter: VendorAdapter {
         await LoginProcess.waitForExit(task, timeout: 8)
     }
 
-    /// File only. Keychain harvest is login-when-file-missing, never a poll.
-    static func existingCredentials(configDir: URL) -> ClaudeCreds? {
-        if let file = readCredentialsFile(configDir: configDir), !file.accessToken.isEmpty {
-            return file
-        }
-        return nil
-    }
-
-    /// Reauth must mint a *new session*. Leftover CLI sessions often rotate
-    /// `accessToken` while keeping the same `refreshToken` (H1).
-    /// `priorAccessToken == nil` (beginAdd) still accepts any non-empty harvest.
-    static func isAcceptableLogin(
-        _ creds: ClaudeCreds,
-        priorAccessToken: String?,
-        priorRefreshToken: String? = nil
-    ) -> Bool {
-        guard !creds.accessToken.isEmpty else { return false }
-        if let priorAccessToken, !priorAccessToken.isEmpty,
-           creds.accessToken == priorAccessToken
-        {
-            return false
-        }
-        if let priorRefreshToken, !priorRefreshToken.isEmpty,
-           let harvested = creds.refreshToken, harvested == priorRefreshToken
-        {
-            return false
-        }
-        return true
-    }
-
     private func runLogin(
         configDir: URL,
         priorAccessToken: String? = nil,
         priorRefreshToken: String? = nil
     ) async throws {
-        guard let binary = Self.locateClaudeBinary() else {
-            throw ClaudeAdapterError.claudeBinaryNotFound
-        }
-
-        let prior = Self.existingCredentials(configDir: configDir)
-        let priorToken = priorAccessToken ?? prior?.accessToken
-        let priorRefresh = priorRefreshToken ?? prior?.refreshToken
-
-        let task = Process()
-        task.executableURL = URL(fileURLWithPath: binary)
-        // `--claudeai` selects subscription OAuth (required for /api/oauth/usage).
-        task.arguments = ["auth", "login", "--claudeai"]
-        var env = ProcessInfo.processInfo.environment
-        env["CLAUDE_CONFIG_DIR"] = configDir.path
-        // Avoid inheriting a parent CLAUDE_CODE_OAUTH_TOKEN that would skip file login.
-        env.removeValue(forKey: "CLAUDE_CODE_OAUTH_TOKEN")
-        // Don't inherit a global token that would short-circuit OAuth.
-        env.removeValue(forKey: "ANTHROPIC_API_KEY")
-        task.environment = env
-        task.standardOutput = Pipe()
-        task.standardError = Pipe()
-        // Keep stdin open so the CLI does not see immediate EOF.
-        task.standardInput = Pipe()
-
-        // Cancelled while we got here: do not open a browser login nobody waits for.
-        try Task.checkCancellation()
-        do {
-            try task.run()
-        } catch {
-            throw ClaudeAdapterError.spawnFailed(error.localizedDescription)
-        }
-
-        let started = Date()
-        let deadline = started.addingTimeInterval(Self.loginTimeout)
-
-        func harvest(prompt: Bool) -> ClaudeCreds? {
-            Self.harvestLoginCredentials(
+        let prior = Self.readCredentials(configDir: configDir)
+        try await Self.cli.signIn(home: configDir) { isLastLook in
+            // Silent Keychain only while waiting — a prompt here would fire
+            // every second with a *new* hashed service name per account folder.
+            guard let creds = Self.harvestLoginCredentials(
                 configDir: configDir,
-                priorAccessToken: priorToken,
-                priorRefreshToken: priorRefresh,
-                allowKeychainPrompt: prompt
-            )
-        }
-
-        // Cancel ends `claude auth login` too; an orphan could still finish
-        // sign-in and leave a hashed Keychain item for a deleted folder.
-        try await LoginProcess.supervise(task) {
-            while Date() < deadline {
-                try Task.checkCancellation()
-                // Silent Keychain only while waiting — a prompt here would fire
-                // every second with a *new* hashed service name per account folder.
-                if let creds = harvest(prompt: false) {
-                    Self.commitHarvestedCredentials(creds: creds, configDir: configDir)
-                    try? await Task.sleep(nanoseconds: 400_000_000)
-                    return
-                }
-                if !task.isRunning {
-                    try await Task.sleep(nanoseconds: 500_000_000)
-                    if let creds = harvest(prompt: true) {
-                        Self.commitHarvestedCredentials(creds: creds, configDir: configDir)
-                        return
-                    }
-                    throw ClaudeAdapterError.credentialsMissing(configDir: configDir.path)
-                }
-                try await Task.sleep(nanoseconds: Self.pollNanos)
-            }
-
-            LoginProcess.terminate(task)
-            if let creds = harvest(prompt: true) {
-                Self.commitHarvestedCredentials(creds: creds, configDir: configDir)
-                return
-            }
-            throw ClaudeAdapterError.loginTimeout(configDir: configDir.path)
+                priorAccessToken: priorAccessToken ?? prior?.accessToken,
+                priorRefreshToken: priorRefreshToken ?? prior?.refreshToken,
+                allowKeychainPrompt: isLastLook
+            ) else { return false }
+            Self.commitHarvestedCredentials(creds: creds, configDir: configDir)
+            return true
         }
     }
 
     /// File only. Do not re-harvest Keychain here — that would persist a leftover
     /// session that `runLogin` already rejected (H10).
     static func requireCredentials(configDir: URL) throws -> ClaudeCreds {
-        if let creds = readCredentials(configDir: configDir) {
-            return creds
-        }
-        throw ClaudeAdapterError.credentialsMissing(configDir: configDir.path)
+        try cli.require(readCredentials(configDir: configDir), home: configDir)
     }
 
     private static func suggestedLabel(plan: String?, short: String) -> String {
@@ -791,30 +623,10 @@ struct ClaudeAdapter: VendorAdapter {
         var rawJSON: Data?
     }
 
-    /// Steady-state: managed file only.
+    /// Managed file only. Polls never read Keychain; the login wait does (`harvestLoginCredentials`).
     static func readCredentials(configDir: URL) -> ClaudeCreds? {
-        readCredentialsFile(configDir: configDir)
-    }
-
-    static func readCredentialsFile(configDir: URL) -> ClaudeCreds? {
         let path = configDir.appendingPathComponent(credentialsFileName, isDirectory: false)
-        guard let data = try? Data(contentsOf: path) else { return nil }
-        return parseCredentialsJSON(data)
-    }
-
-    /// File first. If missing, copy from this dir's scoped Keychain.
-    /// Prompt at most during login (`allowKeychainPrompt`); polls stay silent.
-    static func captureLoginCredentials(
-        configDir: URL,
-        allowKeychainPrompt: Bool = false
-    ) -> ClaudeCreds? {
-        if let file = readCredentialsFile(configDir: configDir) {
-            return file
-        }
-        return readScopedKeychainCredentials(
-            configDir: configDir,
-            allowPrompt: allowKeychainPrompt
-        )
+        return (try? Data(contentsOf: path)).flatMap(parseCredentialsJSON)
     }
 
     /// Login wait: accept a *new* session only. An existing managed file is
@@ -835,7 +647,7 @@ struct ClaudeAdapter: VendorAdapter {
             ) else { return nil }
             return creds
         }
-        if let hit = acceptable(readCredentialsFile(configDir: configDir)) {
+        if let hit = acceptable(readCredentials(configDir: configDir)) {
             return hit
         }
         return acceptable(
@@ -859,7 +671,7 @@ struct ClaudeAdapter: VendorAdapter {
     static func discardCLIKeychainCopy(configDir: URL) {
         // A running CLI ping owns the Keychain item until its harvest commits.
         guard cliPings.runningUntil(configDir.path) == nil,
-              readCredentialsFile(configDir: configDir) != nil
+              readCredentials(configDir: configDir) != nil
         else { return }
         deleteScopedKeychainItem(configDir: configDir)
     }
@@ -954,18 +766,19 @@ struct ClaudeAdapter: VendorAdapter {
         force: Bool = false
     ) async -> RefreshOutcome {
         let path = configDir.appendingPathComponent(credentialsFileName, isDirectory: false)
-        guard let data = try? Data(contentsOf: path),
-              let creds = parseCredentialsJSON(data)
-        else { return .skipped }
 
-        // File-only adopt-before-refresh: if this managed file already rotated, skip POST.
-        if shouldAdopt(creds, failedAccessToken: failedAccessToken) {
-            return .adopted(creds)
+        /// The outcome the file already settles, or the session a POST has to refresh.
+        func readFile() -> (settled: RefreshOutcome?, stale: (creds: ClaudeCreds, refreshToken: String, json: Data)?) {
+            guard let json = try? Data(contentsOf: path), let creds = parseCredentialsJSON(json) else {
+                return (.skipped, nil)
+            }
+            // File-only adopt-before-refresh: if this managed file already rotated, skip POST.
+            if shouldAdopt(creds, failedAccessToken: failedAccessToken) { return (.adopted(creds), nil) }
+            guard let refresh = creds.refreshToken else { return (.skipped, nil) }
+            if failedAccessToken == nil, !shouldProactiveRefresh(creds) { return (.success(creds), nil) }
+            return (nil, (creds, refresh, json))
         }
-        guard let refresh = creds.refreshToken, !refresh.isEmpty else { return .skipped }
-        if failedAccessToken == nil, !shouldProactiveRefresh(creds) {
-            return .success(creds)
-        }
+        if let settled = readFile().settled { return settled }
 
         // Atomic reserve: check + book the gap so two accounts cannot double-POST.
         // User-initiated Reauthenticate passes `force` to try once anyway.
@@ -982,40 +795,19 @@ struct ClaudeAdapter: VendorAdapter {
         defer { lock.release() }
 
         // Fresh read after waiting — another poll may have healed the file.
-        guard let data = try? Data(contentsOf: path),
-              let creds = parseCredentialsJSON(data)
-        else { return .skipped }
+        let current = readFile()
+        guard let (creds, refresh, data) = current.stale else { return current.settled ?? .skipped }
 
-        if shouldAdopt(creds, failedAccessToken: failedAccessToken) {
-            return .adopted(creds)
-        }
-        guard let refresh = creds.refreshToken, !refresh.isEmpty else { return .skipped }
-        if failedAccessToken == nil, !shouldProactiveRefresh(creds) {
-            return .success(creds)
-        }
-
-        let form: [(String, String)] = [
-            ("grant_type", "refresh_token"),
-            ("refresh_token", refresh),
-            ("client_id", oauthClientID),
+        let fields: KeyValuePairs = [
+            "grant_type": "refresh_token",
+            "refresh_token": refresh,
+            "client_id": oauthClientID,
         ]
-        let body = form
-            .map { "\($0.0)=\(formEncode($0.1))" }
-            .joined(separator: "&")
-            .data(using: .utf8)
-
-        let encodings: [(String, Data?)] = [
-            ("application/x-www-form-urlencoded", body),
-            (
-                "application/json",
-                try? JSONSerialization.data(
-                    withJSONObject: [
-                        "grant_type": "refresh_token",
-                        "refresh_token": refresh,
-                        "client_id": oauthClientID,
-                    ]
-                )
-            ),
+        let encodings: [(contentType: String, payload: Data?)] = [
+            (TokenHost.formType, TokenHost.form(fields)),
+            ("application/json", try? JSONSerialization.data(
+                withJSONObject: Dictionary(uniqueKeysWithValues: fields.map { ($0.key, $0.value) })
+            )),
         ]
 
         var lastStatus = 0
@@ -1025,12 +817,8 @@ struct ClaudeAdapter: VendorAdapter {
             var hostRateLimited = false
             for (contentType, payload) in encodings {
                 guard let payload else { continue }
-                var req = URLRequest(url: tokenURL)
-                req.httpMethod = "POST"
-                req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+                var req = TokenHost.request(tokenURL, body: payload, contentType: contentType)
                 req.setValue(cliUserAgent, forHTTPHeaderField: "User-Agent")
-                req.timeoutInterval = 12
-                req.httpBody = payload
 
                 do {
                     let (respData, response) = try await URLSession.shared.data(for: req)
@@ -1059,7 +847,7 @@ struct ClaudeAdapter: VendorAdapter {
                     case 429:
                         saw429 = true
                         hostRateLimited = true
-                        retry429 = cappedTokenRetryDate(retryAfterDate(from: http))
+                        retry429 = cappedTokenRetryDate(http.retryAfterDate)
                         Log.auth.info("refresh vendor=claude http=429 host=\(tokenURL.host ?? "") action=nextHost")
                     case 400, 401, 403:
                         let errBody = String(data: respData, encoding: .utf8) ?? ""
@@ -1107,28 +895,26 @@ struct ClaudeAdapter: VendorAdapter {
 
     /// Merge token-endpoint JSON into stored credentials blob. Exposed for tests.
     static func applyRefreshedToken(existingJSON: Data, responseJSON: Data, now: Date = Date()) -> Data? {
-        guard var root = try? JSONSerialization.jsonObject(with: existingJSON) as? [String: Any],
+        guard var root = existingJSON.jsonObject,
               var oauth = root["claudeAiOauth"] as? [String: Any],
-              let resp = try? JSONSerialization.jsonObject(with: responseJSON) as? [String: Any],
+              let resp = responseJSON.jsonObject,
               let access = resp["access_token"] as? String,
               !access.isEmpty
         else { return nil }
 
-        oauth["accessToken"] = access
-        if let expiresIn = resp["expires_in"] as? Double {
-            oauth["expiresAt"] = Int((now.timeIntervalSince1970 + expiresIn) * 1000)
-        } else if let expiresIn = resp["expires_in"] as? Int {
-            oauth["expiresAt"] = Int((now.timeIntervalSince1970 + Double(expiresIn)) * 1000)
+        /// Claude Code stores expiries as epoch milliseconds.
+        func expiry(_ key: String) -> Int64? {
+            JSONNumber.double(resp[key]).flatMap { JSONDate.milliseconds(now.addingTimeInterval($0)) }
         }
+        oauth["accessToken"] = access
+        if let at = expiry("expires_in") { oauth["expiresAt"] = at }
         if let newRefresh = resp["refresh_token"] as? String, !newRefresh.isEmpty {
             oauth["refreshToken"] = newRefresh
         }
-        if let expiresIn = resp["refresh_token_expires_in"] as? Double {
-            oauth["refreshTokenExpiresAt"] = Int((now.timeIntervalSince1970 + expiresIn) * 1000)
-        } else if let expiresIn = resp["refresh_token_expires_in"] as? Int {
-            oauth["refreshTokenExpiresAt"] = Int((now.timeIntervalSince1970 + Double(expiresIn)) * 1000)
-        } else if let parsed = parseExpiresAt(resp["refresh_token_expires_at"]) {
-            oauth["refreshTokenExpiresAt"] = Int(parsed.timeIntervalSince1970 * 1000)
+        if let at = expiry("refresh_token_expires_in")
+            ?? JSONDate.epoch(resp["refresh_token_expires_at"]).flatMap(JSONDate.milliseconds)
+        {
+            oauth["refreshTokenExpiresAt"] = at
         }
         if let scope = resp["scope"] as? String, !scope.isEmpty {
             oauth["scopes"] = scope.split(separator: " ").map(String.init)
@@ -1168,11 +954,11 @@ struct ClaudeAdapter: VendorAdapter {
         if let plan = creds.subscriptionType {
             oauth["subscriptionType"] = plan
         }
-        if let exp = creds.expiresAt {
-            oauth["expiresAt"] = Int(exp.timeIntervalSince1970 * 1000)
+        if let at = creds.expiresAt.flatMap(JSONDate.milliseconds) {
+            oauth["expiresAt"] = at
         }
-        if let refreshExp = creds.refreshExpiresAt {
-            oauth["refreshTokenExpiresAt"] = Int(refreshExp.timeIntervalSince1970 * 1000)
+        if let at = creds.refreshExpiresAt.flatMap(JSONDate.milliseconds) {
+            oauth["refreshTokenExpiresAt"] = at
         }
         if creds.longLived {
             oauth["dashIslandLongLived"] = true
@@ -1186,8 +972,7 @@ struct ClaudeAdapter: VendorAdapter {
 
     /// Decode Claude Code credential JSON (`claudeAiOauth.accessToken`, …).
     static func parseCredentialsJSON(_ data: Data) -> ClaudeCreds? {
-        guard let blob = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let oauth = blob["claudeAiOauth"] as? [String: Any],
+        guard let oauth = data.jsonObject?["claudeAiOauth"] as? [String: Any],
               let access = oauth["accessToken"] as? String,
               !access.isEmpty
         else { return nil }
@@ -1197,8 +982,8 @@ struct ClaudeAdapter: VendorAdapter {
             accessToken: access,
             refreshToken: (refresh?.isEmpty == false) ? refresh : nil,
             subscriptionType: oauth["subscriptionType"] as? String,
-            expiresAt: parseExpiresAt(oauth["expiresAt"] ?? oauth["expires_at"]),
-            refreshExpiresAt: parseExpiresAt(
+            expiresAt: JSONDate.epoch(oauth["expiresAt"] ?? oauth["expires_at"]),
+            refreshExpiresAt: JSONDate.epoch(
                 oauth["refreshTokenExpiresAt"] ?? oauth["refresh_token_expires_at"]
             ),
             longLived: flagged,
@@ -1209,11 +994,6 @@ struct ClaudeAdapter: VendorAdapter {
             creds.longLived = true
         }
         return creds
-    }
-
-    private static func formEncode(_ value: String) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
-        return value.addingPercentEncoding(withAllowedCharacters: allowed) ?? value
     }
 
     /// Token-host 400/401/403 is fatal only for a spent/invalid grant.
@@ -1228,32 +1008,11 @@ struct ClaudeAdapter: VendorAdapter {
         }
     }
 
-    /// Claude Code writes `expiresAt` as epoch **milliseconds**.
-    static func parseExpiresAt(_ value: Any?) -> Date? {
-        if let n = value as? Double {
-            let seconds = n > 1e12 ? n / 1000 : n
-            return Date(timeIntervalSince1970: seconds)
-        }
-        if let n = value as? Int {
-            let seconds = n > 1_000_000_000_000 ? Double(n) / 1000 : Double(n)
-            return Date(timeIntervalSince1970: seconds)
-        }
-        if let n = value as? Int64 {
-            let seconds = n > 1_000_000_000_000 ? Double(n) / 1000 : Double(n)
-            return Date(timeIntervalSince1970: seconds)
-        }
-        return nil
-    }
-
     /// Claude Code 2.1+ scopes Keychain as
     /// `Claude Code-credentials-<sha256(CLAUDE_CONFIG_DIR)[0:8]>`.
     /// Login harvest only — never used for usage polling.
     static func scopedKeychainService(for configDir: URL) -> String {
-        let path = configDir.path
-        let digest = SHA256.hash(data: Data(path.utf8))
-        let hex = digest.map { String(format: "%02x", $0) }.joined()
-        let suffix = String(hex.prefix(8))
-        return "\(keychainServiceBase)-\(suffix)"
+        "\(keychainServiceBase)-\(Data(configDir.path.utf8).sha256Hex.prefix(8))"
     }
 
     private static func deleteScopedKeychainItem(configDir: URL) {
@@ -1294,49 +1053,30 @@ struct ClaudeAdapter: VendorAdapter {
 
     // MARK: - Usage HTTP
 
-    static func probeUsage(token: String, plan: String?, fetchedAt: Date) async -> UsageSnapshot {
-        var req = URLRequest(url: usageURL)
+    /// Anthropic gates its OAuth endpoints on a CLI User-Agent. Usage and
+    /// limit resets accept different ones.
+    static func oauthRequest(url: URL, token: String, userAgent: String) -> URLRequest {
+        var req = URLRequest(url: url)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue(betaHeader, forHTTPHeaderField: "anthropic-beta")
         req.setValue("application/json", forHTTPHeaderField: "Accept")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // Anthropic gates this endpoint on a CLI User-Agent.
-        req.setValue(cliUserAgent, forHTTPHeaderField: "User-Agent")
-        // Default is 60s; a stalled host held a poll slot that long.
-        req.timeoutInterval = 20
+        req.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        return req
+    }
 
-        do {
-            let (data, response) = try await URLSession.shared.data(for: req)
-            guard let http = response as? HTTPURLResponse else {
-                return errorSnapshot(.network("bad response"), fetchedAt: fetchedAt)
-            }
-            switch http.statusCode {
-            case 200:
-                break
-            case 401:
-                return errorSnapshot(.authRequired, fetchedAt: fetchedAt)
-            case 403:
-                // Scope insufficient (e.g. missing user:profile) — only fresh login helps.
-                return errorSnapshot(.authRequired, fetchedAt: fetchedAt)
-            case 429:
-                let retry = retryAfterDate(from: http)
-                return errorSnapshot(.rateLimited(retryAfter: retry), fetchedAt: fetchedAt)
-            default:
-                return errorSnapshot(.network("HTTP \(http.statusCode)"), fetchedAt: fetchedAt)
-            }
-
+    static func probeUsage(token: String, plan: String?, fetchedAt: Date) async -> UsageSnapshot {
+        switch await usageBody(oauthRequest(url: usageURL, token: token, userAgent: cliUserAgent)) {
+        case .failure(let error):
+            return errorSnapshot(error, fetchedAt: fetchedAt)
+        case .success(let data):
             // 200 body may still be a rate_limit_error.
-            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let err = obj["error"] as? [String: Any],
-               let type = err["type"] as? String,
-               type == "rate_limit_error"
+            if let error = data.jsonObject?["error"] as? [String: Any],
+               error["type"] as? String == "rate_limit_error"
             {
                 return errorSnapshot(.rateLimited(retryAfter: nil), fetchedAt: fetchedAt)
             }
-
             return parseUsageResponse(data: data, plan: plan, fetchedAt: fetchedAt)
-        } catch {
-            return errorSnapshot(.network(error.localizedDescription), fetchedAt: fetchedAt)
         }
     }
 
@@ -1345,7 +1085,7 @@ struct ClaudeAdapter: VendorAdapter {
     /// Maps `five_hour` + `seven_day` rings; promotes Fable (or first scoped
     /// model limit) to the tertiary ring; remaining scopes stay hover-only.
     static func parseUsageResponse(data: Data, plan: String?, fetchedAt: Date = Date()) -> UsageSnapshot {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+        guard let obj = data.jsonObject else {
             return errorSnapshot(.parse("parse error"), fetchedAt: fetchedAt)
         }
         // JSON null / no reading is "not reported", never a real 0% (a null
@@ -1391,23 +1131,20 @@ struct ClaudeAdapter: VendorAdapter {
     /// still carry a real percent/resets_at (live Max accounts often send
     /// `is_active: false` with `display_name: Fable`). Do **not** drop them.
     static func parseScopedLimitExtras(_ raw: Any?) -> [WindowUsage] {
-        guard let rows = raw as? [Any] else { return [] }
         var out: [WindowUsage] = []
         var seen = Set<String>()
-        for row in rows {
-            guard let d = row as? [String: Any] else { continue }
+        for d in jsonObjects(raw) {
             let kind = (d["kind"] as? String)?.lowercased() ?? ""
             guard kind == "weekly_scoped" else { continue }
             let name = scopedModelDisplayName(d)
             guard let name, !name.isEmpty else { continue }
             let key = name.lowercased()
             guard !seen.contains(key) else { continue }
-            guard let percent = jsonNumber(d["percent"]) ?? jsonNumber(d["utilization"]) else {
+            guard let percent = JSONNumber.double(d["percent"]) ?? JSONNumber.double(d["utilization"]) else {
                 continue
             }
-            guard percent.isFinite else { continue }
             let fraction = min(1, max(0, percent / 100.0))
-            let resetAt = parseResetsAt(d["resets_at"])
+            let resetAt = JSONDate().date(d["resets_at"])
             seen.insert(key)
             out.append(
                 WindowUsage(
@@ -1440,112 +1177,14 @@ struct ClaudeAdapter: VendorAdapter {
     /// `nil` when the window is absent, JSON null, or carries no reading.
     static func parseWindow(_ obj: Any?, kind: UsageWindowKind) -> WindowUsage? {
         guard let d = obj as? [String: Any] else { return nil }
-        let usedTok = jsonInt64(d["used_tokens"])
-            ?? jsonInt64(d["tokens_used"])
-            ?? jsonInt64(d["used"])
-        let limitTok = jsonInt64(d["limit_tokens"])
-            ?? jsonInt64(d["tokens_limit"])
-            ?? jsonInt64(d["limit"])
-        let raw = jsonNumber(d["utilization"])
-            ?? jsonNumber(d["used_percentage"])
-            ?? jsonNumber(d["used_percent"])
-        // API percent is always [0, 100] (0.5 = half a percent, not 50%).
-        let fromPercent = raw.map { $0 / 100.0 }
-        let fromAbs: Double? = {
-            guard let u = usedTok, let lim = limitTok, lim > 0 else { return nil }
-            return min(1, max(0, Double(u) / Double(lim)))
-        }()
-        guard let fraction = fromAbs ?? fromPercent, fraction.isFinite else { return nil }
-        let normalized = min(1, max(0, fraction))
-        let resetAt = parseResetsAt(d["resets_at"])
         return WindowUsage(
-            usedFraction: normalized,
-            resetAt: resetAt,
-            usedTokens: usedTok,
-            limitTokens: limitTok,
+            json: d,
+            percent: JSONNumber.double(d["utilization"])
+                ?? JSONNumber.double(d["used_percentage"])
+                ?? JSONNumber.double(d["used_percent"]),
+            resetAt: JSONDate().date(d["resets_at"]),
             kind: kind
         )
-    }
-
-    static func jsonInt64(_ value: Any?) -> Int64? {
-        JSONNumber.int64(value)
-    }
-
-    /// JSONSerialization may box numbers as Int / Double / NSNumber.
-    static func jsonNumber(_ value: Any?) -> Double? {
-        JSONNumber.double(value)
-    }
-
-    static func parseResetsAt(_ value: Any?) -> Date? {
-        if let r = value as? Double {
-            // ms vs sec heuristic
-            let seconds = r > 1e12 ? r / 1000 : r
-            return Date(timeIntervalSince1970: seconds)
-        }
-        if let r = value as? Int {
-            let seconds = r > 1_000_000_000_000 ? Double(r) / 1000 : Double(r)
-            return Date(timeIntervalSince1970: seconds)
-        }
-        if let s = value as? String {
-            let fractional = ISO8601DateFormatter()
-            fractional.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            if let d = fractional.date(from: s) { return d }
-            let plain = ISO8601DateFormatter()
-            plain.formatOptions = [.withInternetDateTime]
-            if let d = plain.date(from: s) { return d }
-            // Some payloads use `+00:00` without a timezone form plain accepts.
-            let zulu = s
-                .replacingOccurrences(of: "+00:00", with: "Z")
-                .replacingOccurrences(of: "+0000", with: "Z")
-            if let d = fractional.date(from: zulu) { return d }
-            return plain.date(from: zulu)
-        }
-        return nil
-    }
-
-    private static func retryAfterDate(from http: HTTPURLResponse) -> Date? {
-        guard let raw = http.value(forHTTPHeaderField: "Retry-After") else { return nil }
-        if let seconds = TimeInterval(raw) {
-            return Date().addingTimeInterval(seconds)
-        }
-        return nil
-    }
-
-    private static func errorSnapshot(_ error: UsageError, fetchedAt: Date) -> UsageSnapshot {
-        UsageSnapshot(
-            primary: WindowUsage(usedFraction: 0, kind: .unknown),
-            secondary: nil,
-            plan: nil,
-            fetchedAt: fetchedAt,
-            error: error
-        )
-    }
-
-    // MARK: - CLI locate
-
-    /// Common install locations (LaunchServices PATH is too stripped for `which`).
-    static func locateClaudeBinary() -> String? {
-        let home = NSHomeDirectory()
-        let candidates = [
-            "/opt/homebrew/bin/claude",
-            "/usr/local/bin/claude",
-            "\(home)/.local/bin/claude",
-            "\(home)/.bun/bin/claude",
-            "\(home)/.npm-global/bin/claude",
-        ]
-        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
-            return path
-        }
-        let nvmRoot = "\(home)/.nvm/versions/node"
-        if let versions = try? FileManager.default.contentsOfDirectory(atPath: nvmRoot) {
-            for version in versions.sorted(by: >) {
-                let candidate = "\(nvmRoot)/\(version)/bin/claude"
-                if FileManager.default.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        return nil
     }
 }
 

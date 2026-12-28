@@ -12,14 +12,9 @@ extension ClaudeAdapter: LimitResetting {
         guard Self.pingPendingSnapshot(configDir: dir) == nil,
               let creds = Self.readCredentials(configDir: dir)
         else { return .failure(.unavailable) }
-        var req = Self.oauthRequest(url: Self.limitResetOfferURL, token: creds.accessToken)
+        var req = Self.resetRequest(url: Self.limitResetOfferURL, token: creds.accessToken)
         req.timeoutInterval = 10
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse
-        else { return .failure(.network) }
-        if let failure = LimitResetFailure.from(status: http.statusCode) { return .failure(failure) }
-        guard let offer = Self.parseLimitResetOffer(data) else { return .failure(.parse) }
-        return .success(offer)
+        return await Self.limitResetCall(req, parse: Self.parseLimitResetOffer)
     }
 
     func useLimitReset(
@@ -35,30 +30,19 @@ extension ClaudeAdapter: LimitResetting {
               let req = Self.limitResetRequest(token: creds.accessToken, organizationID: org,
                                                grantID: grantID, requestID: requestID)
         else { return .failure(.unavailable) }
-        guard let (data, response) = try? await URLSession.shared.data(for: req),
-              let http = response as? HTTPURLResponse
-        else { return .failure(.network) }
-        if let failure = LimitResetFailure.from(status: http.statusCode) { return .failure(failure) }
-        guard let result = Self.parseLimitResetResult(data) else { return .failure(.parse) }
-        return .success(result)
+        return await Self.limitResetCall(req, parse: Self.parseLimitResetResult)
     }
 
-    static func oauthRequest(url: URL, token: String) -> URLRequest {
-        var req = URLRequest(url: url)
-        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-        req.setValue(betaHeader, forHTTPHeaderField: "anthropic-beta")
-        req.setValue("application/json", forHTTPHeaderField: "Accept")
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        // The reset program is gated on the client surface, read from this
-        // header: the CLI sends `claude-cli/<ver> (external, cli)` here, and
-        // `claude-code/…` answers `ineligible_reason: surface`.
-        req.setValue(resetUserAgent(), forHTTPHeaderField: "User-Agent")
-        return req
+    static func resetRequest(url: URL, token: String) -> URLRequest {
+        oauthRequest(url: url, token: token, userAgent: resetUserAgent())
     }
 
     /// Fallback when no CLI install is found; the vendor may also gate on version.
     static let resetFallbackCLIVersion = "2.1.281"
 
+    /// The reset program is gated on the client surface, read from this header:
+    /// the CLI sends `claude-cli/<ver> (external, cli)` here, and `claude-code/…`
+    /// answers `ineligible_reason: surface`.
     static func resetUserAgent(versionsDir: URL = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/share/claude/versions", isDirectory: true)) -> String {
         let installed = (try? FileManager.default.contentsOfDirectory(atPath: versionsDir.path)) ?? []
@@ -87,7 +71,7 @@ extension ClaudeAdapter: LimitResetting {
               requestID.range(of: #"^[A-Za-z0-9_-]{1,64}$"#, options: .regularExpression) != nil,
               let url = URL(string: "https://api.anthropic.com/api/organizations/\(organizationID)/reset_rate_limits")
         else { return nil }
-        var req = oauthRequest(url: url, token: token)
+        var req = resetRequest(url: url, token: token)
         req.httpMethod = "POST"
         req.httpBody = try? JSONSerialization.data(withJSONObject: [
             "program": "cedar_ember", "grant_id": grantID, "request_id": requestID,
@@ -100,9 +84,7 @@ extension ClaudeAdapter: LimitResetting {
     /// writes it at login). Not a credential file.
     static func organizationID(configDir: URL) -> String? {
         let url = configDir.appendingPathComponent(".claude.json", isDirectory: false)
-        guard let data = try? Data(contentsOf: url),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let account = obj["oauthAccount"] as? [String: Any],
+        guard let account = (try? Data(contentsOf: url))?.jsonObject?["oauthAccount"] as? [String: Any],
               let org = account["organizationUuid"] as? String, !org.isEmpty
         else { return nil }
         return org
@@ -123,16 +105,14 @@ extension ClaudeAdapter: LimitResetting {
             let unavailable = grant["usable_now"] as? Bool == false || block["eligible"] as? Bool == false || grant["paused"] as? Bool == true ||
                 next == nil || grant["id"] as? String != next ||
                 ((grant["use_requires_limit"] as? Bool ?? true) && block["at_limit"] as? Bool != true)
-            return ResetPass(scope: scope, count: count, expiry: parseDate(grant["ends_at"]), unavailable: unavailable)
+            return ResetPass(scope: scope, count: count, expiry: JSONDate().date(grant["ends_at"]), unavailable: unavailable)
         }
     }
 
     /// The `cedar_ember` block of `/api/oauth/usage?cedar_ember=1`. Nil when the
     /// block is missing (feature off for this account or this client).
     static func parseLimitResetOffer(_ data: Data) -> LimitResetOffer? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let block = obj["cedar_ember"] as? [String: Any]
-        else { return nil }
+        guard let block = data.jsonObject?["cedar_ember"] as? [String: Any] else { return nil }
         if (block["eligible"] as? Bool) == false {
             return LimitResetOffer(available: 0, ineligibleReason: block["ineligible_reason"] as? String ?? "unknown")
         }
@@ -151,7 +131,7 @@ extension ClaudeAdapter: LimitResetting {
         offer.grantID = nextID
         offer.requiresLimit = next["use_requires_limit"] as? Bool ?? true
         offer.clears = next["clears"] as? [String] ?? []
-        offer.expiresAt = parseDate(next["ends_at"])
+        offer.expiresAt = JSONDate().date(next["ends_at"])
         if (next["paused"] as? Bool) == true {
             offer.ineligibleReason = "paused"
         } else if (next["usable_now"] as? Bool) == false, !(offer.requiresLimit && offer.atLimit == false) {
@@ -163,9 +143,7 @@ extension ClaudeAdapter: LimitResetting {
     /// `{"result": "reset" | "already_used" | "not_limited" | "cooldown" | "ineligible" | "unavailable", …}`.
     /// An unknown result is nil: the caller treats the outcome as unknown.
     static func parseLimitResetResult(_ data: Data) -> LimitResetResult? {
-        guard let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let result = obj["result"] as? String
-        else { return nil }
+        guard let obj = data.jsonObject, let result = obj["result"] as? String else { return nil }
         switch result {
         case "reset": return .reset(left: (obj["resets_left"] as? NSNumber)?.intValue)
         case "already_used": return .alreadyDone
@@ -174,15 +152,5 @@ extension ClaudeAdapter: LimitResetting {
             return .refused(reason: obj["reason"] as? String ?? result)
         default: return nil
         }
-    }
-
-    private static func parseDate(_ value: Any?) -> Date? {
-        if let seconds = value as? NSNumber { return Date(timeIntervalSince1970: seconds.doubleValue) }
-        guard let text = value as? String else { return nil }
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = iso.date(from: text) { return date }
-        iso.formatOptions = [.withInternetDateTime]
-        return iso.date(from: text)
     }
 }

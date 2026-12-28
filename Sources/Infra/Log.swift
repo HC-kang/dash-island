@@ -180,6 +180,11 @@ final class LogFile: @unchecked Sendable {
     }
 }
 
+extension String {
+    /// Enough of an account ref to tell folders apart in a log line.
+    var short: String { String(prefix(8)) }
+}
+
 extension UUID {
-    var short: String { String(uuidString.prefix(8)) }
+    var short: String { uuidString.short }
 }

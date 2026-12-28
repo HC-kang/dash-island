@@ -63,15 +63,12 @@ struct CodexAppServer: VendorAdapter {
 
     func fetchUsage(_ ref: CredentialRef) async -> UsageSnapshot {
         let dir = CredentialStore.directoryURL(for: ref)
-        func failed(_ cause: UsageError) -> UsageSnapshot {
-            UsageSnapshot(primary: .init(usedFraction: 0), secondary: nil, plan: nil,
-                          fetchedAt: Date(), error: cause)
-        }
+        func failed(_ cause: UsageError) -> UsageSnapshot { UsageSnapshot(failed: cause, fetchedAt: Date()) }
         guard let expected = Self.boundID(dir) else { return failed(.parse(Self.mismatch)) }
         guard let current = Self.localID(dir) else { return failed(.authRequired) }
         guard current == expected else { return failed(.parse(Self.mismatch)) }
         do {
-            guard let path = CodexAdapter.locateCodexBinary() else { throw Failure.unavailable }
+            guard let path = CodexAdapter.cli.locate() else { throw Failure.unavailable }
             let data = try await Self.read(binary: path, home: dir)
             guard Self.localID(dir) == expected else { throw Failure.identity }
             return try Self.parse(data, expected: expected)

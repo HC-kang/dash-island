@@ -24,7 +24,11 @@ import AppKit
         panel.toggle(model: first)
         precondition(panel.isOpen && panel.window!.isVisible)
         panel.toggle(model: first)
-        precondition(!panel.isOpen && !panel.window!.isVisible)
+        precondition(!panel.isOpen)
+        // It closes at once, but the window leaves the screen after a 0.14 s fade.
+        let limit = Date().addingTimeInterval(1)
+        while panel.window!.isVisible, Date() < limit { RunLoop.main.run(until: Date().addingTimeInterval(0.01)) }
+        precondition(!panel.window!.isVisible)
         panel.toggle(model: first)
         panel.toggle(model: second)
         precondition(panel.isOpen && panel.window!.title == "Second usage")

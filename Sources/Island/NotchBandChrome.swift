@@ -9,6 +9,12 @@ extension IslandGlance {
         case .critical: return Color(red: 1.0, green: 0.32, blue: 0.30)
         }
     }
+
+    /// User accent while healthy; amber / red when an account nears its limit or needs sign-in.
+    @MainActor func rimColor(_ preferences: PreferencesStore) -> Color {
+        let accent = preferences.rimAccent.color
+        return preferences.glanceRim ? color(normal: accent) : accent
+    }
 }
 
 /// Controls that live in the expanded ears beside the physical notch —
@@ -33,16 +39,11 @@ struct NotchBandChrome: View {
     @State private var syncHot = false
     @State private var statusOpen = false
 
-    private var folder: DashboardBook.Folder? {
-        dashboard.book.folders.first { $0.id == dashboard.focus }
-    }
-
     private var dashboardButton: some View {
-        let name = folder?.name ?? String(localized: "All groups")
-        return Button { UsageOverviewWindow.open() } label: {
+        Button { UsageOverviewWindow.open() } label: {
             Image(systemName: "square.grid.2x2")
                 .overlay(alignment: .topTrailing) {
-                    if let folder {
+                    if let folder = dashboard.book.folder(dashboard.focus) {
                         Circle().fill(dashboard.book.accent(folder.id))
                             .frame(width: 5, height: 5).offset(x: 3, y: -2)
                     }
@@ -50,19 +51,18 @@ struct NotchBandChrome: View {
         }
         .buttonStyle(BandButtonStyle())
         .accessibilityLabel("Dashboard")
-        .accessibilityValue(Text(name))
+        .accessibilityValue(Text(dashboard.book.groupName(dashboard.focus)))
         .help("Open dashboard. Scroll up or down on the island to switch groups. Right-click for all groups.")
         .contextMenu {
             if !dashboard.book.folders.isEmpty {
                 groupChoice(nil)
-                ForEach(dashboard.book.folders) { group in groupChoice(group) }
+                ForEach(dashboard.book.folders) { group in groupChoice(group.id) }
             }
         }
     }
 
-    private func groupChoice(_ group: DashboardBook.Folder?) -> some View {
-        let id = group?.id
-        let name = group?.name ?? String(localized: "All groups")
+    private func groupChoice(_ id: UUID?) -> some View {
+        let name = dashboard.book.groupName(id)
         return Button { dashboard.focus = id } label: {
             if dashboard.focus == id { Label(name, systemImage: "checkmark") }
             else { Text(name) }
@@ -115,7 +115,7 @@ struct NotchBandChrome: View {
     }
 
     private func leadingSummary(_ id: UUID?, info: IslandGlance?) -> some View {
-        let name = dashboard.book.folders.first(where: { $0.id == id }).map { folder in
+        let name = dashboard.book.folder(id).map { folder in
             Text(folder.name).font(.system(size: 10, weight: .medium))
                 .foregroundStyle(dashboard.book.accent(folder.id))
                 .lineLimit(1).frame(maxWidth: 45).fixedSize(horizontal: true, vertical: false)
@@ -125,13 +125,13 @@ struct NotchBandChrome: View {
             Circle().fill(color).frame(width: Typography.glanceDot, height: Typography.glanceDot)
         }
         return ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) {
+            HStack(spacing: Typography.glanceDotGap) {
                 name
                 dot
                 if let leading = info?.leading { bandText(leading).fixedSize() }
             }
             .padding(.leading, 4)
-            HStack(spacing: 5) { name; dot }
+            HStack(spacing: Typography.glanceDotGap) { name; dot }
             dot
         }
     }
@@ -146,12 +146,12 @@ struct NotchBandChrome: View {
     private var trailingControls: some View {
         HStack(spacing: 0) {
             if let risk = urgent {
+                let tip = OrcaBrief.risk(risk, now: Date()).tooltip
                 Button {
                     let current = work.currentRisk(risk.id)
                     guard ActiveQuotaRisk.firstVisible([risk], group: dashboard.focus,
                         book: dashboard.book, now: Date()) != nil else { return }
-                    let target = current?.backup?.id == risk.backup?.id ? current?.destination(at: Date()) : nil
-                    UsageOverviewWindow.open(risk.route(target))
+                    UsageOverviewWindow.open(risk.route(risk.target(after: current, at: Date())))
                 } label: {
                     let detail = risk.out.map { String(localized: "Risk at \(UsagePace.clock($0, now: Date()))") }
                         ?? String(localized: "Limit reached")
@@ -167,8 +167,7 @@ struct NotchBandChrome: View {
                         mark.frame(width: 22)
                     }.font(.system(size: 10, weight: .semibold)).monospacedDigit()
                         .foregroundStyle(IslandColor.warning).frame(height: 22).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(OrcaBrief.risk(risk, now: Date()).tooltip)
-                    .accessibilityLabel(OrcaBrief.risk(risk, now: Date()).tooltip)
+                }.buttonStyle(.plain).help(tip).accessibilityLabel(tip)
             } else {
                 if work.risks.isEmpty, let summary = work.summary {
                     Button { UsageOverviewWindow.open(.orca) } label: {
@@ -252,10 +251,7 @@ struct NotchBandChrome: View {
                 )
             }
             .onChange(of: statusOpen) { open in
-                NotificationCenter.default.post(
-                    name: .dashIslandStatusPanelOpenChanged,
-                    object: open
-                )
+                NotificationCenter.default.post(.dashIslandStatusPanelOpenChanged, open)
             }
             .padding(.trailing, 8)
         }
@@ -266,24 +262,16 @@ struct NotchBandChrome: View {
             }
             if statusOpen {
                 statusOpen = false
-                NotificationCenter.default.post(
-                    name: .dashIslandStatusPanelOpenChanged,
-                    object: false
-                )
+                NotificationCenter.default.post(.dashIslandStatusPanelOpenChanged, false)
             }
         }
     }
 
     private var effectiveUpdated: Date? {
-        if DemoWidgets.isForced && AccountStore.shared.accounts.isEmpty {
-            return Date().addingTimeInterval(-46)
-        }
-        return orchestrator.lastUpdated
+        DemoWidgets.isEnabled ? Date().addingTimeInterval(-46) : orchestrator.lastUpdated
     }
 
-    private var isLoading: Bool {
-        !(DemoWidgets.isForced && AccountStore.shared.accounts.isEmpty) && orchestrator.loading
-    }
+    private var isLoading: Bool { !DemoWidgets.isEnabled && orchestrator.loading }
 
     private var statusColor: Color {
         if isLoading { return Color.white.opacity(0.35) }
@@ -364,13 +352,7 @@ private struct FetchStatusPopover: View {
                 Spacer().frame(height: 4)
             }
 
-            LinearGradient(
-                colors: [.clear, .white.opacity(0.06), .white.opacity(0.06), .clear],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 1)
-            .padding(.horizontal, 10)
+            FadingRule(inset: 10)
 
             if statuses.isEmpty {
                 Text("No accounts yet")
@@ -393,13 +375,7 @@ private struct FetchStatusPopover: View {
                 }
             }
 
-            LinearGradient(
-                colors: [.clear, .white.opacity(0.06), .white.opacity(0.06), .clear],
-                startPoint: .leading,
-                endPoint: .trailing
-            )
-            .frame(height: 1)
-            .padding(.horizontal, 10)
+            FadingRule(inset: 10)
             .padding(.top, 4)
 
             Button(action: onRefreshAll) {
@@ -442,38 +418,35 @@ private struct FetchStatusPopover: View {
                 }
 
                 if let attempt = row.lastAttemptAt {
-                    Text("requested \(Self.relativeFormatter.localizedString(for: attempt, relativeTo: now))")
-                        .font(.system(size: 9, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.42))
+                    detail("requested \(relative(attempt, to: now))", 0.42)
                 } else {
-                    Text("not requested yet")
-                        .font(.system(size: 9, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.35))
+                    detail("not requested yet")
                 }
 
                 if case .failure = row.outcome, let ok = row.lastSuccessAt {
-                    Text("last ok \(Self.relativeFormatter.localizedString(for: ok, relativeTo: now))")
-                        .font(.system(size: 9, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.35))
+                    detail("last ok \(relative(ok, to: now))")
                 }
 
                 if let cool = row.cooldownUntil, cool > now {
-                    Text("cooldown \(Self.relativeFormatter.localizedString(for: cool, relativeTo: now))")
-                        .font(.system(size: 9, weight: .regular, design: .monospaced))
-                        .foregroundStyle(IslandColor.warning.opacity(0.85))
+                    detail("cooldown \(relative(cool, to: now))", color: IslandColor.warning.opacity(0.85))
                 } else if let next = row.nextDueAt {
-                    let label = next <= now
-                        ? String(localized: "due now")
-                        : String(localized: "next \(Self.relativeFormatter.localizedString(for: next, relativeTo: now))")
-                    Text(label)
-                        .font(.system(size: 9, weight: .regular, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.35))
+                    if next <= now { detail("due now") } else { detail("next \(relative(next, to: now))") }
                 }
             }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
+    }
+
+    private func detail(_ text: LocalizedStringKey, _ opacity: Double = 0.35, color: Color? = nil) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .regular, design: .monospaced))
+            .foregroundStyle(color ?? .white.opacity(opacity))
+    }
+
+    private func relative(_ date: Date, to now: Date) -> String {
+        Self.relativeFormatter.localizedString(for: date, relativeTo: now)
     }
 
     private func outcomeDot(_ outcome: AccountFetchStatus.Outcome) -> some View {

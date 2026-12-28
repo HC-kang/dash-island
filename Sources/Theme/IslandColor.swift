@@ -13,4 +13,9 @@ enum IslandColor {
     static let critical = Color(red: 0.97, green: 0.44, blue: 0.44)
     static let warning = Color(red: 0.95, green: 0.78, blue: 0.35)
     static let ok = liveTeal
+
+    /// Full is critical, nearly full is a warning.
+    static func usage(_ used: Double, normal: Color) -> Color {
+        used >= 1 ? critical : used >= IslandGlance.warnAt ? warning : normal
+    }
 }

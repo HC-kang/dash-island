@@ -27,10 +27,6 @@ struct IslandRootView: View {
     @State private var showExpandedShell = false
     @State private var openingSweepFinished = false
 
-    private let bodyOutset: CGFloat = 1.0
-    /// Hover must rest this long before expanding — a pointer crossing the
-    /// notch on its way to the menu bar should not open the island.
-    private let hoverExpandDwellNs: UInt64 = 200_000_000
     /// Match add-rail dwell philosophy — intentional expand, not mouse graze.
     private let expandRefreshDwellNs: UInt64 = 400_000_000
     /// Re-ask while the island stays open. `expandInterval` is the real gate.
@@ -97,28 +93,20 @@ struct IslandRootView: View {
                 // (nearly) grown and leave first on collapse.
                 expandedShadow.transition(glowTransition)
                 expandedChrome
-                    .transition(reduceMotion ? .opacity : .modifier(
-                        active: IslandReveal(progress: 0, start: compactBodySize, end: expandedBodySize, endRadius: expandedRadius),
-                        identity: IslandReveal(progress: 1, start: compactBodySize, end: expandedBodySize, endRadius: expandedRadius)
-                    ))
+                    .transition(reduceMotion ? .opacity : bodyReveal)
                 expandedRim.transition(glowTransition)
                 // Content is clipped by the same growing mask, so no widget floats over
                 // the desktop outside the black while the body is still growing.
                 expandedContent
-                    .transition(reduceMotion ? .opacity : AnyTransition.modifier(
-                        active: IslandReveal(progress: 0, start: compactBodySize, end: expandedBodySize, endRadius: expandedRadius),
-                        identity: IslandReveal(progress: 1, start: compactBodySize, end: expandedBodySize, endRadius: expandedRadius)
-                    ).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : bodyReveal.combined(with: .opacity))
             }
         }
         .environment(\.islandTheme, preferences.islandTheme)
         .environment(\.islandMotion, motion)
         // Hover target = black body (not bleed). Outer frames only reserve canvas space.
-        .frame(width: hoverWidth, height: hoverHeight, alignment: .top)
+        .frame(width: model.hitSize.width, height: model.hitSize.height, alignment: .top)
         .contentShape(Rectangle())
-        .onReceive(NotificationCenter.default.publisher(for: .dashIslandPointerInsideChanged)) { note in
-            handleHover((note.object as? Bool) ?? false)
-        }
+        .onSignal(.dashIslandPointerInsideChanged) { handleHover($0) }
         .frame(width: model.size.width, height: model.size.height, alignment: .top)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(nil, value: model.size)
@@ -163,12 +151,7 @@ struct IslandRootView: View {
                 expandRefreshTask?.cancel()
                 expandRefreshTask = nil
             } else if newState == .expanded {
-                if !showExpandedShell {
-                    // Shell fade only — size already applied without this animation.
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-                        showExpandedShell = true
-                    }
-                }
+                revealShell()
                 scheduleExpandRefresh()
             }
         }
@@ -189,18 +172,9 @@ struct IslandRootView: View {
                 scheduleCollapse()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .dashIslandStatusPanelOpenChanged)) { note in
-            statusPanelOpen = (note.object as? Bool) ?? false
-            handleOverlayChange()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dashIslandDetailsOpenChanged)) { note in
-            detailsOpen = (note.object as? Bool) ?? false
-            handleOverlayChange()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .dashIslandDragActive)) { note in
-            dragActive = (note.object as? Bool) ?? false
-            handleOverlayChange()
-        }
+        .onSignal(.dashIslandStatusPanelOpenChanged) { statusPanelOpen = $0; handleOverlayChange() }
+        .onSignal(.dashIslandDetailsOpenChanged) { detailsOpen = $0; handleOverlayChange() }
+        .onSignal(.dashIslandDragActive) { dragActive = $0; handleOverlayChange() }
     }
 
     private func handleOverlayChange() {
@@ -222,7 +196,7 @@ struct IslandRootView: View {
     }
 
     private func groupNeighbors(_ id: UUID?) -> IslandGroupNeighbors {
-        guard !useDemoWidgets, !dashboard.readError else { return .init() }
+        guard !DemoWidgets.isEnabled, !dashboard.readError else { return .init() }
         return dashboard.book.islandNeighbors(from: id, widgets: orchestrator.widgets)
     }
 
@@ -231,30 +205,15 @@ struct IslandRootView: View {
     /// Physical-notch cover only. Geometry from `notch` alone — never tracks
     /// expanded panel height, so hover in/out must not move it vertically.
     private var compactNotchBase: some View {
-        let notch = model.notch
-        let bodyW = notch.width + bodyOutset * 2
-        let bodyH = notch.height + bodyOutset
-        let radius = cornerRadius(forHeight: bodyH)
+        let body = model.compactBody
+        let radius = IslandGeometry.compactRadius(height: body.height)
 
         return ZStack {
             IslandShape(bottomRadius: radius)
                 .fill(Color.black)
-            NotchRimGlow(
-                bottomRadius: radius,
-                lineWidth: 1.35,
-                peakOpacity: 0.95,
-                baseOpacity: 0.28,
-                accent: compactRimColor,
-                // Hidden under the expanded body while the shell is up.
-                frameInterval: MotionPolicy.rimFrameInterval(
-                    motion,
-                    expanded: false,
-                    fetching: orchestrator.loading && !showExpandedShell && !model.compactHidden
-                )
-            )
-            .opacity(earsVisible && !showExpandedShell ? 0 : 1)
+            compactRim(radius).opacity(earsVisible && !showExpandedShell ? 0 : 1)
         }
-        .frame(width: bodyW, height: bodyH, alignment: .top)
+        .frame(width: body.width, height: body.height, alignment: .top)
         // Fill parent width only for centering; height stays notch-sized (not model.size.height).
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .contentShape(IslandShape(bottomRadius: radius))
@@ -267,13 +226,20 @@ struct IslandRootView: View {
         .accessibilityValue(compactLabel)
     }
 
+    private func compactRim(_ radius: CGFloat) -> some View {
+        NotchRimGlow(
+            bottomRadius: radius,
+            accent: glance.rimColor(preferences),
+            // Hidden under the expanded body while the shell is up.
+            frameInterval: MotionPolicy.rimFrameInterval(
+                motion,
+                expanded: false,
+                fetching: orchestrator.loading && !showExpandedShell && !model.compactHidden
+            )
+        )
+    }
+
     // MARK: - Expanded
-
-    /// Tight hover/hit rect — matches `model.hitSize` (black body, not canvas bleed).
-    private var hoverWidth: CGFloat { model.hitSize.width }
-    private var hoverHeight: CGFloat { model.hitSize.height }
-
-    private static let railSpring = Animation.spring(response: 0.38, dampingFraction: 0.86)
 
     private var slide: IslandGroupSlide? {
         guard motion.allowsMotion, model.groupSlide?.to == dashboard.focus else { return nil }
@@ -284,15 +250,31 @@ struct IslandRootView: View {
         slide == nil ? nil : IslandGroupSlide.animation
     }
 
-    private var expandedRadius: CGFloat { min(26, cornerRadius(forHeight: model.notch.height) + 8) }
+    private var expandedRadius: CGFloat {
+        min(26, IslandGeometry.compactRadius(height: model.notch.height) + 8)
+    }
 
-    private var expandedChrome: some View {
-        IslandShape(bottomRadius: expandedRadius)
-            .fill(Color.black)
-            .frame(width: model.expandedContentWidth, height: model.blackHeight, alignment: .top)
-            .animation(Self.railSpring, value: model.addRailOpen)
+    private var bodyReveal: AnyTransition {
+        func step(_ progress: Double) -> IslandReveal {
+            IslandReveal(progress: progress, start: model.compactBody,
+                         end: CGSize(width: model.expandedContentWidth, height: model.blackHeight),
+                         endRadius: expandedRadius)
+        }
+        return .modifier(active: step(0), identity: step(1))
+    }
+
+    /// Fit a layer to the black body. The root drops size animations, so the
+    /// rail and a group change bring their own.
+    private func onBody(_ layer: some View, below: CGFloat = 0) -> some View {
+        layer
+            .frame(width: model.expandedContentWidth, height: model.blackHeight + below, alignment: .top)
+            .animation(AddRail.spring, value: model.addRailOpen)
             .animation(groupAnimation, value: model.expandedContentWidth)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private var expandedChrome: some View {
+        onBody(IslandShape(bottomRadius: expandedRadius).fill(Color.black))
             .allowsHitTesting(false)
     }
 
@@ -305,43 +287,31 @@ struct IslandRootView: View {
 
     /// Drop shadow under the body (a black copy of the shape carries it).
     private var expandedShadow: some View {
-        IslandShape(bottomRadius: expandedRadius)
-            .fill(Color.black)
-            .shadow(color: .black.opacity(0.35), radius: 14, y: 5)
-            .frame(width: model.expandedContentWidth, height: model.blackHeight, alignment: .top)
-            .animation(Self.railSpring, value: model.addRailOpen)
-            .animation(groupAnimation, value: model.expandedContentWidth)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .allowsHitTesting(false)
+        onBody(
+            IslandShape(bottomRadius: expandedRadius)
+                .fill(Color.black)
+                .shadow(color: .black.opacity(0.35), radius: 14, y: 5)
+        )
+        .allowsHitTesting(false)
     }
 
     private var expandedRim: some View {
-        let radius = expandedRadius
-        let contentW = model.expandedContentWidth
-        return ZStack {
-            NotchRimGlow(
-                bottomRadius: radius,
-                lineWidth: 1.4,
-                peakOpacity: 0.92,
-                baseOpacity: 0.24,
-                period: MotionPolicy.openingSweep,
-                accent: preferences.rimAccent.color,
-                frameInterval: MotionPolicy.rimFrameInterval(motion, expanded: true, fetching: false)
-            )
-        }
-        // Black body only; parent hover frame is the same width.
-        .frame(width: contentW, height: model.blackHeight, alignment: .top)
-        .animation(Self.railSpring, value: model.addRailOpen)
-        .animation(groupAnimation, value: contentW)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        onBody(NotchRimGlow(
+            bottomRadius: expandedRadius,
+            lineWidth: 1.4,
+            stops: NotchRimGlow.sweep(peak: 0.92, base: 0.24),
+            period: MotionPolicy.openingSweep,
+            accent: preferences.rimAccent.color,
+            frameInterval: MotionPolicy.rimFrameInterval(motion, expanded: true, fetching: false)
+        ))
         .allowsHitTesting(false)
     }
 
     private var expandedContent: some View {
-        let contentW = model.expandedContentWidth
         let hints = groupNeighbors(dashboard.focus)
         let rowHeight = model.showsGroupHints ? AccountWidget.cellHeight : IslandGeometry.expandedContentHeight
-        return VStack(spacing: 0) {
+        // Tall enough for hang-below tips; black silhouette is only the top band.
+        return onBody(VStack(spacing: 0) {
             NotchBandChrome(
                 notchWidth: model.notch.width,
                 notchHeight: model.notch.height,
@@ -357,20 +327,10 @@ struct IslandRootView: View {
             IslandGroupPages(focus: dashboard.focus, slide: slide, height: rowHeight) {
                 groupRow($0)
             }
-            .frame(width: contentW)
+            .frame(width: model.expandedContentWidth)
             .clipShape(GroupViewport(sliding: slide != nil, radius: model.showsGroupHints ? 0 : expandedRadius))
             if model.showsGroupHints { groupHint(.down, folder: hints.below) }
-        }
-        // Tall enough for hang-below tips; black silhouette is only the top band.
-        .frame(
-            width: contentW,
-            height: model.blackHeight + IslandModel.tooltipHitPad,
-            alignment: .top
-        )
-        // The root drops size animations; the rail opens with its own spring.
-        .animation(Self.railSpring, value: model.addRailOpen)
-        .animation(groupAnimation, value: contentW)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }, below: IslandModel.tooltipHitPad)
     }
 
     private func groupHint(_ direction: IslandGroupScroll.Direction, folder: DashboardBook.Folder?) -> some View {
@@ -389,7 +349,7 @@ struct IslandRootView: View {
 
     private func groupRow(_ id: UUID?) -> some View {
         let items = widgets(in: id)
-        let add = id == nil && !useDemoWidgets && !showEmptyAdd && accountStore.accounts.count < IslandModel.maxItems
+        let add = id == nil && !DemoWidgets.isEnabled && !showEmptyAdd && accountStore.accounts.count < IslandModel.maxItems
         // Keep the layout of each page fixed while the black backdrop changes
         // width. A 4-account page must not turn into a ScrollView mid-slide.
         let width = model.expandedWidth(for: items.count, grouped: id != nil)
@@ -400,15 +360,15 @@ struct IslandRootView: View {
             panelBlackHeight: model.blackHeight,
             onAddRailExpandedChange: { open in
                 guard dashboard.focus == id else { return }
-                withAnimation(Self.railSpring) { model.setAddRailOpen(open) }
+                withAnimation(AddRail.spring) { model.setAddRailOpen(open) }
             }
         )
-        .padding(.leading, 14)
-        .padding(.trailing, add ? 4 : 14)
+        .padding(.leading, IslandGeometry.contentPadLeading)
+        .padding(.trailing, add ? IslandGeometry.rootPadTrailingWithAdd : IslandGeometry.contentPadTrailing)
         .padding(.top, model.showsGroupHints ? 0 : 2)
         .padding(.bottom, model.showsGroupHints ? 0 : 12)
         .frame(width: width, alignment: .top)
-        .animation(Self.railSpring, value: model.addRailOpen)
+        .animation(AddRail.spring, value: model.addRailOpen)
     }
 
     private struct GroupViewport: Shape {
@@ -431,15 +391,10 @@ struct IslandRootView: View {
         )
     }
 
-    /// Reduce Motion: fade only, no slide.
-    private func cornerRadius(forHeight h: CGFloat) -> CGFloat {
-        min(16, max(11, h * 0.40))
-    }
-
     private var compactLabel: String {
-        if useDemoWidgets { return "Demo" }
+        if DemoWidgets.isEnabled { return "Demo" }
         if accountStore.accounts.isEmpty { return "Dash Island" }
-        if let folder = dashboard.book.folders.first(where: { $0.id == dashboard.focus }) {
+        if let folder = dashboard.book.folder(dashboard.focus) {
             return folder.name + ", " + glance.accessibility
         }
         return glance.accessibility
@@ -459,12 +414,11 @@ struct IslandRootView: View {
         let visible = model.showingGroupName
         let fade = visible ? Animation.easeOut(duration: 0.08) : .easeOut(duration: 0.16).delay(0.4)
         return IslandGroupPages(focus: dashboard.focus, slide: slide, height: 22) { id in
-            let name = dashboard.book.folders.first { $0.id == id }?.name ?? String(localized: "All groups")
             let hints = groupNeighbors(id)
             HStack(spacing: 6) {
                 HStack(spacing: 4) {
                     Image(systemName: dashboard.book.icon(id)).fixedSize()
-                    Text(verbatim: name)
+                    Text(verbatim: dashboard.book.groupName(id))
                 }
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(dashboard.book.accent(id))
@@ -496,14 +450,7 @@ struct IslandRootView: View {
     private var glance: IslandGlance { glance(in: dashboard.focus) }
 
     private func glance(in group: UUID?) -> IslandGlance {
-        IslandGlance.make(accounts: widgets(in: group).map(\.glanceAccount), now: Date(),
-                          totalVendors: Set(preferences.glanceTotalVendors))
-    }
-
-    /// User accent while healthy; amber / red when an account nears its limit or needs sign-in.
-    private var compactRimColor: Color {
-        guard preferences.glanceRim else { return preferences.rimAccent.color }
-        return glance.color(normal: preferences.rimAccent.color)
+        IslandGlance.make(widgets: widgets(in: group), totalVendors: preferences.glanceTotalVendors)
     }
 
     private var earsVisible: Bool {
@@ -511,23 +458,13 @@ struct IslandRootView: View {
             && !model.compactHidden && glance.leading != nil
     }
 
-    private var compactBodySize: CGSize {
-        CGSize(width: model.notch.width + bodyOutset * 2, height: model.notch.height + bodyOutset)
-    }
-
-    private var expandedBodySize: CGSize {
-        CGSize(width: model.expandedContentWidth, height: model.blackHeight)
-    }
-
     /// Wings on both sides of the pill, drawn as one black silhouette with one rim.
     /// Both wings take the wider label's width, so the shape stays symmetric and the
     /// middle gap sits exactly on the pill. Visual only — clicks fall through.
     private func compactEars(reveal: Double) -> some View {
         let g = glance
-        let notch = model.notch
-        let bodyW = notch.width + bodyOutset * 2
-        let bodyH = notch.height + bodyOutset
-        let radius = cornerRadius(forHeight: bodyH)
+        let body = model.compactBody
+        let radius = IslandGeometry.compactRadius(height: body.height)
         let dot = g.color()
         let sizing = ZStack {
             earLabel(g.leading ?? "", dot: dot)
@@ -538,42 +475,31 @@ struct IslandRootView: View {
                 sizing
                 if let leading = g.leading { earLabel(leading, dot: dot) }
             }
-            .padding(.leading, 14).padding(.trailing, 12)
-            Color.clear.frame(width: bodyW)
+            .padding(.leading, IslandGeometry.earOuterPad).padding(.trailing, IslandGeometry.earInnerPad)
+            Color.clear.frame(width: body.width)
             ZStack(alignment: .leading) {
                 sizing
                 if let trailing = g.trailing { earLabel(trailing, dot: nil) }
             }
-            .padding(.leading, 12).padding(.trailing, 14)
+            .padding(.leading, IslandGeometry.earInnerPad).padding(.trailing, IslandGeometry.earOuterPad)
         }
-        .frame(height: bodyH)
+        .frame(height: body.height)
         .background {
             ZStack {
                 IslandShape(bottomRadius: radius).fill(Color.black)
-                NotchRimGlow(
-                    bottomRadius: radius,
-                    lineWidth: 1.35,
-                    peakOpacity: 0.95,
-                    baseOpacity: 0.28,
-                    accent: compactRimColor,
-                    frameInterval: MotionPolicy.rimFrameInterval(
-                        motion,
-                        expanded: false,
-                        fetching: orchestrator.loading && !showExpandedShell && !model.compactHidden
-                    )
-                )
+                compactRim(radius)
             }
         }
         .fixedSize()
         // Mask at the wings' own size (the compact root is only pill-wide).
-        .modifier(WingReveal(progress: reveal, hiddenWidth: bodyW, cornerRadius: radius))
+        .modifier(WingReveal(progress: reveal, hiddenWidth: body.width, cornerRadius: radius))
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
 
     private func earLabel(_ text: String, dot: Color?) -> some View {
-        HStack(spacing: 5) {
+        HStack(spacing: Typography.glanceDotGap) {
             if let dot { Circle().fill(dot).frame(width: Typography.glanceDot, height: Typography.glanceDot) }
             Text(text)
                 .font(Typography.glance)
@@ -583,21 +509,14 @@ struct IslandRootView: View {
         .frame(height: model.notch.height)
     }
 
-    /// Demo env is ignored whenever real accounts exist on disk — never mask them.
-    private var useDemoWidgets: Bool {
-        DemoWidgets.isForced && accountStore.accounts.isEmpty
-    }
-
     private var widgets: [WidgetViewModel] { widgets(in: dashboard.focus) }
 
     private func widgets(in id: UUID?) -> [WidgetViewModel] {
-        if useDemoWidgets { return DemoWidgets.make() }
-        guard let id else { return orchestrator.widgets }
-        return orchestrator.widgets.filter { dashboard.book.folderID(for: $0) == id }
+        DemoWidgets.isEnabled ? DemoWidgets.make() : dashboard.book.widgets(orchestrator.widgets, in: id)
     }
 
     private var showEmptyAdd: Bool {
-        !useDemoWidgets && accountStore.accounts.isEmpty
+        !DemoWidgets.isEnabled && accountStore.accounts.isEmpty
     }
 
     /// Hover expands after a short dwell and never activates the app: the
@@ -617,7 +536,7 @@ struct IslandRootView: View {
                 return
             }
             hoverExpandTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: hoverExpandDwellNs)
+                try? await Task.sleep(nanoseconds: IslandModel.hoverDwellNs)
                 guard !Task.isCancelled, pointerInside else { return }
                 expandOpen()
                 requestKeyOnLegacyOS()
@@ -639,9 +558,12 @@ struct IslandRootView: View {
     private func expandOpen() {
         // Do NOT wrap setState in withAnimation — springs on `size` shift content.
         model.setState(.expanded)
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
-            showExpandedShell = true
-        }
+        revealShell()
+    }
+
+    /// Shell fade only — size already applied without this animation.
+    private func revealShell() {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showExpandedShell = true }
     }
 
     /// 1) Tuck expanded shell up (notch base stays put).
@@ -699,7 +621,7 @@ private struct IslandReveal: ViewModifier, Animatable {
 
     func body(content: Content) -> some View {
         let t = CGFloat(min(max(progress, 0), 1))
-        let startRadius = min(26, max(11, start.height * 0.40))
+        let startRadius = IslandGeometry.compactRadius(height: start.height)
         let radius = startRadius + (endRadius - startRadius) * t
         let width = start.width + (end.width - start.width) * t
         let height = start.height + (end.height - start.height) * t

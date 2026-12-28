@@ -39,8 +39,8 @@ enum MotionPolicySuite {
             try assertTrue(MotionPolicy.gaugeFrameInterval(live, burnRatio: 0.1) == nil)
         }
         f += check("gauge breathes at 15fps below cruise energy, 30fps past it") {
-            try assertEqual(MotionPolicy.gaugeFrameInterval(live, burnRatio: 0.3) ?? 0, 1.0 / 15.0, accuracy: 1e-9)
-            try assertEqual(MotionPolicy.gaugeFrameInterval(live, burnRatio: 1.5) ?? 0, 1.0 / 30.0, accuracy: 1e-9)
+            try assertEqual(MotionPolicy.gaugeFrameInterval(live, burnRatio: 0.3), 1.0 / 15.0, accuracy: 1e-9)
+            try assertEqual(MotionPolicy.gaugeFrameInterval(live, burnRatio: 1.5), 1.0 / 30.0, accuracy: 1e-9)
         }
         return f
     }

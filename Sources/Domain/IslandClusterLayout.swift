@@ -6,7 +6,9 @@ import Foundation
 /// `cellHeight` (notably `ScrollView` / `NSClipView`) will hide them — so tips
 /// must be drawn outside the scroll clip, or clipping must be disabled.
 enum IslandClusterLayout {
-    static let defaultMaxVisible = 5
+    static let defaultMaxVisible = IslandGeometry.maxVisibleSlots
+    static let defaultCell = Double(IslandGeometry.cellSize)
+    static let defaultGap = Double(IslandGeometry.cellGap)
     static let defaultTipGap: Double = 8
 
     static func needsHorizontalScroll(
@@ -51,7 +53,7 @@ enum IslandClusterLayout {
     }
 
     /// Row width for `count` cells (no outer padding).
-    static func rowWidth(slotCount: Int, cell: Double = 100, gap: Double = 12) -> Double {
+    static func rowWidth(slotCount: Int, cell: Double = defaultCell, gap: Double = defaultGap) -> Double {
         let n = max(0, slotCount)
         guard n > 0 else { return 0 }
         return Double(n) * cell + Double(n - 1) * gap
@@ -62,11 +64,11 @@ enum IslandClusterLayout {
     static func islandBodyWidth(
         itemCount: Int,
         maxVisible: Int = defaultMaxVisible,
-        minSlots: Int = 3,
-        cell: Double = 100,
-        gap: Double = 12,
-        padLeading: Double = 14,
-        padTrailing: Double = 14,
+        minSlots: Int = IslandGeometry.minSlots,
+        cell: Double = defaultCell,
+        gap: Double = defaultGap,
+        padLeading: Double = Double(IslandGeometry.contentPadLeading),
+        padTrailing: Double = Double(IslandGeometry.contentPadTrailing),
         addChrome: Double = 0,
         notchWidth: Double = 0
     ) -> Double {

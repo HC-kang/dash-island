@@ -34,16 +34,42 @@ enum UsagePace {
         names.locale = .ui
         return names.shortWeekdaySymbols[wd - 1] + " " + hm
     }
+
+    /// "14:00" on any day.
+    static func time(_ date: Date) -> String { clock(date, now: date) }
+
+    /// "Dec 26 14:00".
+    static func stamp(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.abbreviated).day().locale(.ui)) + " " + time(date)
+    }
+
+    /// "14:00" today, "Dec 26 14:00" on another day.
+    static func stamp(_ date: Date, now: Date) -> String {
+        Calendar.current.isDate(date, inSameDayAs: now) ? time(date) : stamp(date)
+    }
+
+    /// "12/26".
+    static func numericDay(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).locale(.ui))
+    }
+
+    /// "12/26 14:00", always on a 24-hour clock.
+    static func numericStamp(_ date: Date) -> String { numericDay(date) + " " + time(date) }
+
+    /// The same, in the reader's own clock format.
+    static func numericTimestamp(_ date: Date) -> String {
+        date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(.ui))
+    }
 }
 
 extension WidgetViewModel {
     /// The animated needle is not evidence of remaining work time.
     func paceLine(now: Date) -> String? {
         if let issue = readingIssue(at: now) { return issue.label }
-        if case .full(let name, let reset) = forecast(minutes: 90, now: now) {
-            let label = String(localized: "\(WorkForecast.windowName(name)) limit reached")
-            guard let reset else { return label }
-            return label + " / " + UsagePace.clock(reset, now: now)
+        let state = forecast(minutes: 90, now: now)
+        if case .full(_, let reset) = state {
+            guard let reset else { return state.label }
+            return state.label + " / " + UsagePace.clock(reset, now: now)
         }
         return nil
     }

@@ -80,18 +80,13 @@ enum GrokUsageReader {
         init(from decoder: Decoder) throws {
             let value = try decoder.singleValueContainer()
             if let text = try? value.decode(String.self) {
-                let formatter = ISO8601DateFormatter()
-                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-                if let parsed = formatter.date(from: text) { date = parsed; return }
-                formatter.formatOptions = [.withInternetDateTime]
-                date = formatter.date(from: text)
+                date = JSONDate().iso(text)
             } else if let number = try? value.decode(Double.self), number.isFinite, number > 0 {
                 date = Date(timeIntervalSince1970: number > 100_000_000_000 ? number / 1000 : number)
             } else { date = nil }
         }
     }
 }
-
 
 enum AntigravityUsageReader {
     // One gen_metadata row is one model call. A call can produce several steps;
@@ -119,14 +114,8 @@ enum AntigravityUsageReader {
     private enum ReadError: Error { case database }
 
     static func read(_ file: URL) throws -> LocalUsageReader.Result {
-        var pointer: OpaquePointer?
-        let status = sqlite3_open_v2(file.path, &pointer, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil)
-        guard status == SQLITE_OK, let db = pointer else {
-            if let pointer { sqlite3_close(pointer) }
-            throw ReadError.database
-        }
+        guard let db = SQLiteReader.open(file, busyMilliseconds: 500) else { throw ReadError.database }
         defer { sqlite3_close(db) }
-        sqlite3_busy_timeout(db, 500)
         guard sqlite3_exec(db, "BEGIN", nil, nil, nil) == SQLITE_OK else { throw ReadError.database }
         defer { sqlite3_exec(db, "ROLLBACK", nil, nil, nil) }
         var dates: [Int: Date] = [:]
@@ -149,10 +138,7 @@ enum AntigravityUsageReader {
     }
 
     private static func rows(_ db: OpaquePointer, sql: String, consume: (Int, Data) -> Void) throws {
-        var statement: OpaquePointer?
-        guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
-            throw ReadError.database
-        }
+        guard let statement = SQLiteReader.prepare(db, sql) else { throw ReadError.database }
         defer { sqlite3_finalize(statement) }
         while true {
             let status = sqlite3_step(statement)

@@ -53,10 +53,9 @@ enum ForecastAudit {
             var previous = list[first]
             for point in list.dropFirst(first + 1) {
                 guard point.at <= end.addingTimeInterval(QuotaHistory.bucket),
-                      point.at > previous.at, point.at.timeIntervalSince(previous.at) <= 2 * QuotaHistory.bucket,
+                      point.at > previous.at, point.at.timeIntervalSince(previous.at) <= QuotaHistory.maxGap,
                       point.basis == basis, point.used >= previous.used, let next = point.resetAt,
-                      DashboardTrend.sameReset(reset, next, vendor: row.vendor, label: w.label,
-                                               observed: point.at, tolerance: row.vendor == "claude" ? 1 : 0),
+                      DashboardTrend.sameReset(reset, next, vendor: row.vendor, label: w.label, observed: point.at),
                       w.label != label || point.scope == scope else { return .unknown }
                 if point.at <= end && point.used > previous.used && (label != "Fable" || w.label == label) {
                     activity = true
@@ -126,7 +125,7 @@ enum ForecastAudit {
                 let fit = TaskFit.assess(past, label: label, now: at, minutes: minutes,
                                          history: history, session: .init(), example: false)
                 if fit.atRisk { totals.atRisk += 1; continue }
-                guard case .likely = fit else { totals.held += 1; continue }
+                guard fit.isLikely else { totals.held += 1; continue }
                 if OrcaPreflight.services.contains(row.vendor) {
                     let readings = DashboardReadings(report: .init(generatedAt: at, accounts: [past]),
                                                       history: [past.dashboardID: history])

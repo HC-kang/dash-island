@@ -62,13 +62,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         let info = notification.request.content.userInfo
-        if info["risk"] as? Bool == true || info["warningTest"] as? Bool == true { return [.banner, .list] }
+        if info[LocalNotice.Key.risk] as? Bool == true || info[LocalNotice.Key.test] as? Bool == true { return [.banner, .list] }
         return [.banner, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
-        if response.notification.request.content.userInfo["globalReset"] as? Bool == true {
+        let info = response.notification.request.content.userInfo
+        if info[LocalNotice.Key.globalReset] as? Bool == true {
             await MainActor.run { UsageOverviewWindow.open() }
             return
         }
@@ -77,17 +78,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             let date = response.notification.date
             await MainActor.run { WarningHistory.shared.mark(request, .opened, delivery: date) }
         }
-        guard let id = UUID(uuidString: response.notification.request.content.userInfo["account"] as? String ?? "") else { return }
-        let risk = response.notification.request.content.userInfo["risk"] as? Bool == true
+        guard let id = UUID(uuidString: info[LocalNotice.Key.account] as? String ?? "") else { return }
+        let risk = info[LocalNotice.Key.risk] as? Bool == true
         await MainActor.run {
             if risk {
                 let account = AlertCenter.shared.destination(for: request, source: id)
-                if let row = AccountStore.shared.accounts.first(where: { $0.id == account }) {
+                if let row = AccountStore.shared.account(account) {
                     UsageOverviewWindow.open(account == id ? .account(row.vendorID, account) : .backup(row.vendorID, account))
                 } else { UsageOverviewWindow.open() }
                 return
             }
-            guard AccountStore.shared.accounts.contains(where: { $0.id == id }),
+            guard AccountStore.shared.account(id) != nil,
                   let widget = UsageOrchestrator.shared.widgets.first(where: { $0.id == id }) else { return }
             UsageDetailPanel.shared.show(model: widget)
         }

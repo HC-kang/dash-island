@@ -35,8 +35,8 @@ struct PollGenerations: Equatable {
     }
 
     mutating func prune(live: Set<AccountID>) {
-        values = values.filter { live.contains($0.key) }
-        holds = holds.filter { live.contains($0.key) }
+        values.keep(live)
+        holds.keep(live)
     }
 }
 

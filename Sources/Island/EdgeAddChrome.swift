@@ -29,8 +29,8 @@ struct CenteredAddButton: View {
                 .popover(isPresented: $example) {
                     WorkPlannerView(widget: exampleWidget, peers: [], example: true)
                         .frame(width: 350).colorScheme(.dark)
-                        .onAppear { NotificationCenter.default.post(name: .dashIslandDetailsOpenChanged, object: true) }
-                        .onDisappear { NotificationCenter.default.post(name: .dashIslandDetailsOpenChanged, object: UsageDetailPanel.shared.isOpen) }
+                        .onAppear { NotificationCenter.default.post(.dashIslandDetailsOpenChanged, true) }
+                        .onDisappear { NotificationCenter.default.post(.dashIslandDetailsOpenChanged, UsageDetailPanel.shared.isOpen) }
                 }
             }
         }
@@ -87,7 +87,7 @@ enum AccountChromeActions {
         activateForUI()
         guard AccountStore.shared.accounts.count < AccountStore.maxAccounts else { return }
         #if ISLAND_PREVIEW
-        guard CodexAdapter.locateCodexBinary() != nil else {
+        guard CodexAdapter.cli.locate() != nil else {
             presentAlert(title: "Codex CLI", message: String(localized: "Install the Codex CLI, then try again."))
             return
         }
@@ -97,48 +97,42 @@ enum AccountChromeActions {
             confirmTitle: "Continue", isDestructive: false
         ) else { return }
         #endif
-        beginAddBrowserLogin(adapter: adapter)
+        startFlow { await runAdd(adapter: adapter) }
     }
 
-    /// Cancel the running add/reauth and hand back its handle. The next task awaits
-    /// it first, so the old cleanup (hideProgress, .prior restore, folder discard)
-    /// cannot land on top of the new flow.
-    private static func cancelRunning() -> Task<Void, Never>? {
+    /// Replace the running add/reauth. The new one waits for it first, so the old
+    /// cleanup (hideProgress, .prior restore, folder discard) cannot land on top.
+    private static func startFlow(_ flow: @escaping @MainActor () async -> Void) {
         let previous = addTask
         previous?.cancel()
-        addTask = nil
-        return previous
-    }
-
-    private static func beginAddBrowserLogin(adapter: any VendorAdapter) {
-        let previous = cancelRunning()
         addTask = Task {
             await previous?.value
             guard !Task.isCancelled else { return }
-            await runAdd(adapter: adapter)
+            await flow()
+        }
+    }
+
+    private static func showProgress(title: String, message: String, vendorID: VendorID) {
+        IslandDialogController.shared.showProgress(title: title, message: message, vendorID: vendorID) {
+            addTask?.cancel()
+            addTask = nil
         }
     }
 
     private static func runAdd(adapter: any VendorAdapter) async {
-        IslandDialogController.shared.showProgress(
+        showProgress(
             title: "Sign in",
             message: adapter.id == "agy"
                 ? "A Terminal window opens for Antigravity. Sign in there, then close it. This window waits up to 3 minutes."
                 : String(localized: "Complete \(adapter.displayName) login in the browser or terminal. This window waits up to 3 minutes."),
-            vendorID: adapter.id,
-            onCancel: {
-                addTask?.cancel()
-                addTask = nil
-            }
+            vendorID: adapter.id
         )
 
         do {
             var createdRef: CredentialRef?
             defer {
                 IslandDialogController.shared.hideProgress()
-                if let ref = createdRef {
-                    discardManagedFolder(ref: ref, vendorID: adapter.id)
-                }
+                if let ref = createdRef { VendorRegistry.discardSession(ref, vendorID: adapter.id) }
             }
 
             do {
@@ -185,13 +179,12 @@ enum AccountChromeActions {
 
     static func rename(accountID: AccountID, currentLabel: String) {
         activateForUI()
-        let vendorID = AccountStore.shared.accounts.first(where: { $0.id == accountID })?.vendorID
         guard let next = IslandDialogController.shared.runTextPrompt(
             title: "Rename",
             message: "Display name for this account on the island.",
             defaultValue: currentLabel,
             confirmTitle: "Save",
-            vendorID: vendorID
+            vendorID: AccountStore.shared.account(accountID)?.vendorID
         ) else { return }
         do {
             try AccountStore.shared.rename(id: accountID, label: next)
@@ -219,20 +212,8 @@ enum AccountChromeActions {
         default:
             message = String(localized: "Complete a fresh \(adapter.displayName) sign-in in the browser (up to 3 minutes). The current sign-in is kept until the new one succeeds.")
         }
-        let previous = cancelRunning()
-        addTask = Task {
-            // Let a cancelled flow finish its cleanup before this one shows or stashes.
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            IslandDialogController.shared.showProgress(
-                title: "Sign in again",
-                message: message,
-                vendorID: adapter.id,
-                onCancel: {
-                    addTask?.cancel()
-                    addTask = nil
-                }
-            )
+        startFlow {
+            showProgress(title: "Sign in again", message: message, vendorID: adapter.id)
             defer { IslandDialogController.shared.hideProgress() }
             // No poll while the adapter has the session files moved aside; a
             // poll there left a red "reauth" for 30m after Cancel.
@@ -277,24 +258,6 @@ enum AccountChromeActions {
     }
 
     // MARK: - Alerts / activation
-
-    /// Drop the managed folder. Vendor wipes leftover session files first.
-    private static func discardManagedFolder(ref: CredentialRef, vendorID: VendorID) {
-        let dir = CredentialStore.directoryURL(for: ref)
-        switch vendorID {
-        case "claude":
-            ClaudeAdapter.clearManagedCredentials(configDir: dir)
-        case "codex":
-            CodexAdapter.clearManagedCredentials(codexHome: dir)
-        case "grok":
-            GrokAdapter.clearManagedCredentials(grokHome: dir)
-        case "agy":
-            AgyAdapter.clearManagedCredentials(home: dir)
-        default:
-            break
-        }
-        try? CredentialStore.removeDirectory(for: ref)
-    }
 
     private static func presentAlert(title: String, message: String) {
         DispatchQueue.main.async {

@@ -15,7 +15,7 @@ enum CurrencyDisplay {
 
     /// `open.er-api.com/v6/latest/USD` → `rates.KRW`, only when sane.
     static func parseKRWRate(_ data: Data) -> Double? {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+        guard let root = data.jsonObject,
               root["result"] as? String == "success",
               let rate = (root["rates"] as? [String: Any])?["KRW"] as? Double,
               rate > 100, rate < 10_000

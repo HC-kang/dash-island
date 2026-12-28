@@ -4,24 +4,21 @@ enum ClaudeAdapterSuite {
     static func run() -> Int {
         print("ClaudeAdapterSuite")
         var failures = 0
-        failures += check("host log fallback only for the account logged in on host") {
-            let fm = FileManager.default
-            let tmp = fm.temporaryDirectory.appendingPathComponent("di-activity-\(UUID().uuidString)")
-            defer { try? fm.removeItem(at: tmp) }
+        func parse(_ json: String, plan: String? = nil) -> UsageSnapshot {
+            ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: plan)
+        }
+        failures += checkInTempDir("host log fallback only for the account logged in on host") { tmp in
             func home(_ name: String, uuid: String) throws -> URL {
                 let dir = tmp.appendingPathComponent(name)
-                try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-                try Data(#"{"oauthAccount":{"accountUuid":"\#(uuid)","organizationUuid":"org"}}"#.utf8)
-                    .write(to: dir.appendingPathComponent(".claude.json"))
+                try writeFile(#"{"oauthAccount":{"accountUuid":"\#(uuid)","organizationUuid":"org"}}"#,
+                              to: dir.appendingPathComponent(".claude.json"))
                 return dir
             }
             let now = Date()
             let host = try home("host", uuid: "a")
-            let projects = host.appendingPathComponent(".claude/projects/p")
-            try fm.createDirectory(at: projects, withIntermediateDirectories: true)
             let stamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-30))
-            try Data(#"{"type":"assistant","timestamp":"\#(stamp)","message":{"usage":{"output_tokens":1000}}}"#.utf8)
-                .write(to: projects.appendingPathComponent("s.jsonl"))
+            try writeFile(#"{"type":"assistant","timestamp":"\#(stamp)","message":{"usage":{"output_tokens":1000}}}"#,
+                          to: host.appendingPathComponent(".claude/projects/p/s.jsonl"))
             let same = try home("same", uuid: "a")
             let other = try home("other", uuid: "b")
             try assertEqual(ClaudeActivity.recentWeightedTokens(now: now, configDir: same, hostHome: host), 1000)
@@ -34,46 +31,42 @@ enum ClaudeAdapterSuite {
               "seven_day": { "utilization": 10, "resets_at": 1721404800 }
             }
             """
-            let data = Data(json.utf8)
-            let snap = ClaudeAdapter.parseUsageResponse(data: data, plan: "pro", fetchedAt: Date(timeIntervalSince1970: 0))
+            let snap = parse(json, plan: "pro")
             try assertEqual(snap.error, nil as UsageError?)
             try assertEqual(snap.plan, "pro")
             try assertEqual(snap.primary.usedFraction, 0.425, accuracy: 0.0001)
-            try assertEqual(snap.secondary?.usedFraction ?? -1, 0.10, accuracy: 0.0001)
+            try assertEqual(snap.secondary?.usedFraction, 0.10, accuracy: 0.0001)
             // ISO8601 without fractional seconds
-            try assertEqual(snap.primary.resetAt?.timeIntervalSince1970 ?? -1, 1_784_462_400, accuracy: 1)
+            try assertEqual(snap.primary.resetAt?.timeIntervalSince1970, 1_784_462_400, accuracy: 1)
             // unix seconds
-            try assertEqual(snap.secondary?.resetAt?.timeIntervalSince1970 ?? -1, 1_721_404_800, accuracy: 0.001)
+            try assertEqual(snap.secondary?.resetAt?.timeIntervalSince1970, 1_721_404_800, accuracy: 0.001)
         }
         failures += check("utilization in (0,1] is percent not already-normalized") {
             // 0.5 means 0.5% used → 0.005 fraction (not 50%).
             let json = """
             { "five_hour": { "utilization": 0.5 }, "seven_day": { "utilization": 1 } }
             """
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 0.005, accuracy: 0.00001)
-            try assertEqual(snap.secondary?.usedFraction ?? -1, 0.01, accuracy: 0.00001)
+            try assertEqual(snap.secondary?.usedFraction, 0.01, accuracy: 0.00001)
         }
         failures += check("missing windows are not reported, never a real 0%") {
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data("{}".utf8), plan: nil)
+            let snap = parse("{}")
             try assertEqual(snap.error, nil as UsageError?)
             try assertTrue(!snap.primary.isReported, "no windows → placeholder, not last-good")
             try assertEqual(snap.primary.kind, UsageWindowKind.fiveHour)
             try assertTrue(snap.secondary == nil)
-            let nulls = ClaudeAdapter.parseUsageResponse(
-                data: Data(#"{"five_hour":null,"seven_day":null}"#.utf8),
-                plan: nil
-            )
+            let nulls = parse(#"{"five_hour":null,"seven_day":null}"#)
             try assertTrue(!nulls.primary.isReported)
             try assertTrue(nulls.secondary == nil)
         }
         failures += check("null seven_day is no weekly ring, not a 0% one") {
             let json = #"{"five_hour":{"utilization":12},"seven_day":null}"#
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 0.12, accuracy: 0.0001)
             try assertTrue(snap.secondary == nil, "JSON null must not become a 0% week")
             let noNumber = #"{"five_hour":{"utilization":12},"seven_day":{"resets_at":null}}"#
-            try assertTrue(ClaudeAdapter.parseUsageResponse(data: Data(noNumber.utf8), plan: nil).secondary == nil)
+            try assertTrue(parse(noNumber).secondary == nil)
         }
         failures += check("null or absent Claude session promotes weekly and keeps Fable separate") {
             for session in ["", #""five_hour":null,"#] {
@@ -81,7 +74,7 @@ enum ClaudeAdapterSuite {
                 {\(session)"seven_day":{"utilization":10,"resets_at":1800500000},
                  "limits":[{"kind":"weekly_scoped","percent":1,"scope":{"model":{"display_name":"Fable"}}}]}
                 """
-                let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: "Max")
+                let snap = parse(json, plan: "Max")
                 try assertTrue(snap.claudeWeeklyOnly == true && snap.secondary == nil)
                 try assertEqual(snap.primary.kind, .weekly)
                 try assertEqual(snap.primary.usedFraction, 0.10, accuracy: 0.0001)
@@ -95,7 +88,7 @@ enum ClaudeAdapterSuite {
         failures += check("reported zero stays a session regardless of plan and after cache restore") {
             for session in [#""five_hour":{"utilization":0}"#, #""limits":[{"kind":"session","percent":0}]"#] {
                 let json = "{\(session),\"seven_day\":{\"utilization\":30}}"
-                let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: "Max")
+                let snap = parse(json, plan: "Max")
                 try assertTrue(snap.primary.isReported && snap.claudeWeeklyOnly != true)
                 try assertEqual(snap.primary.kind, .fiveHour)
                 try assertEqual(snap.primary.usedFraction, 0, accuracy: 0.0001)
@@ -108,30 +101,30 @@ enum ClaudeAdapterSuite {
         }
         failures += check("malformed Claude session never authorizes a weekly-only plan") {
             let json = #"{"five_hour":{"resets_at":1800000001},"seven_day":{"utilization":30}}"#
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: "Max")
+            let snap = parse(json, plan: "Max")
             try assertEqual(snap.primary.kind, .weekly)
             try assertTrue(snap.claudeWeeklyOnly != true)
         }
         failures += check("invalid JSON → parse error") {
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data("not-json".utf8), plan: nil)
+            let snap = parse("not-json")
             try assertEqual(snap.error, UsageError.parse("parse error"))
         }
         failures += check("huge or non-finite numbers never trap") {
-            try assertTrue(ClaudeAdapter.jsonInt64(1e20) == nil)
-            try assertTrue(ClaudeAdapter.jsonInt64(-1e20) == nil)
-            try assertTrue(ClaudeAdapter.jsonInt64("inf") == nil)
-            try assertTrue(ClaudeAdapter.jsonInt64("nan") == nil)
-            try assertEqual(ClaudeAdapter.jsonInt64(42.6), 43)
-            try assertEqual(ClaudeAdapter.jsonInt64("-5"), 0)
-            try assertTrue(ClaudeAdapter.jsonNumber("inf") == nil)
+            try assertTrue(JSONNumber.int64(1e20) == nil)
+            try assertTrue(JSONNumber.int64(-1e20) == nil)
+            try assertTrue(JSONNumber.int64("inf") == nil)
+            try assertTrue(JSONNumber.int64("nan") == nil)
+            try assertEqual(JSONNumber.int64(42.6), 43)
+            try assertEqual(JSONNumber.int64("-5"), 0)
+            try assertTrue(JSONNumber.double("inf") == nil)
             let json = #"{"five_hour":{"used_tokens":1e20,"limit_tokens":"inf","utilization":10}}"#
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 0.10, accuracy: 0.0001)
             try assertTrue(snap.primary.usedTokens == nil)
         }
         failures += check("clamp utilization above 100") {
             let json = #"{ "five_hour": { "utilization": 150 } }"#
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 1.0, accuracy: 0.0001)
         }
         failures += check("limits[] weekly_scoped Fable → tertiary ring") {
@@ -156,11 +149,11 @@ enum ClaudeAdapterSuite {
               ]
             }
             """
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 0.10, accuracy: 0.0001)
-            try assertEqual(snap.secondary?.usedFraction ?? -1, 0.20, accuracy: 0.0001)
+            try assertEqual(snap.secondary?.usedFraction, 0.20, accuracy: 0.0001)
             try assertEqual(snap.tertiary?.displayLabel, "Fable")
-            try assertEqual(snap.tertiary?.usedFraction ?? -1, 0.38, accuracy: 0.0001)
+            try assertEqual(snap.tertiary?.usedFraction, 0.38, accuracy: 0.0001)
             // Non-Fable scoped stays as hover extra.
             try assertEqual(Double(snap.extras.count), 1, accuracy: 0)
             try assertEqual(snap.extras[0].displayLabel, "Other")
@@ -186,9 +179,9 @@ enum ClaudeAdapterSuite {
               ]
             }
             """
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
+            let snap = parse(json)
             try assertEqual(snap.tertiary?.displayLabel, "Fable")
-            try assertEqual(snap.tertiary?.usedFraction ?? -1, 0.01, accuracy: 0.0001)
+            try assertEqual(snap.tertiary?.usedFraction, 0.01, accuracy: 0.0001)
         }
         failures += check("parse credentials JSON") {
             let json = """
@@ -204,18 +197,10 @@ enum ClaudeAdapterSuite {
             let future = now.addingTimeInterval(30 * 60)
             let slightlyPast = now.addingTimeInterval(-10 * 60)
             let hoursPast = now.addingTimeInterval(-3 * 3600)
-            let fresh = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: "r", subscriptionType: nil, expiresAt: future, rawJSON: nil
-            )
-            let softExpired = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: "r", subscriptionType: nil, expiresAt: slightlyPast, rawJSON: nil
-            )
-            let hoursDead = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: "r", subscriptionType: nil, expiresAt: hoursPast, rawJSON: nil
-            )
-            let noRefresh = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: nil, subscriptionType: nil, expiresAt: slightlyPast, rawJSON: nil
-            )
+            let fresh = login("a", refresh: "r", expires: future)
+            let softExpired = login("a", refresh: "r", expires: slightlyPast)
+            let hoursDead = login("a", refresh: "r", expires: hoursPast)
+            let noRefresh = login("a", expires: slightlyPast)
             try assertTrue(!ClaudeAdapter.shouldAttemptRefresh(after: nil, credentials: fresh, now: now))
             try assertTrue(
                 !ClaudeAdapter.shouldAttemptRefresh(
@@ -232,26 +217,14 @@ enum ClaudeAdapterSuite {
             try assertTrue(ClaudeAdapter.shouldRefresh(noRefresh) == false)
         }
         failures += check("managed-file adoption requires a rotated access token") {
-            let current = ClaudeAdapter.ClaudeCreds(
-                accessToken: "new-access",
-                refreshToken: "new-refresh",
-                subscriptionType: "max",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+            let current = login("new-access", refresh: "new-refresh", plan: "max")
             try assertTrue(ClaudeAdapter.shouldAdopt(current, failedAccessToken: "old-access"))
             try assertTrue(!ClaudeAdapter.shouldAdopt(current, failedAccessToken: "new-access"))
             try assertTrue(!ClaudeAdapter.shouldAdopt(current, failedAccessToken: nil))
         }
         failures += check("reauth rejects leftover access even with future expiresAt") {
             // 8148deb: leftover same access after snapshot, even when expiresAt is +1h.
-            let leftover = ClaudeAdapter.ClaudeCreds(
-                accessToken: "old-access",
-                refreshToken: "rt",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+            let leftover = login("old-access", refresh: "rt", plan: "pro")
             try assertTrue(!ClaudeAdapter.isAcceptableLogin(leftover, priorAccessToken: "old-access"))
             try assertTrue(!ClaudeAdapter.isAcceptableLogin(
                 leftover,
@@ -261,38 +234,20 @@ enum ClaudeAdapterSuite {
             // beginAdd (prior nil) still accepts any non-empty harvest.
             try assertTrue(ClaudeAdapter.isAcceptableLogin(leftover, priorAccessToken: nil))
             try assertTrue(!ClaudeAdapter.isAcceptableLogin(
-                ClaudeAdapter.ClaudeCreds(
-                    accessToken: "",
-                    refreshToken: nil,
-                    subscriptionType: nil,
-                    expiresAt: nil,
-                    rawJSON: nil
-                ),
+                login("", expires: nil),
                 priorAccessToken: nil
             ))
         }
         failures += check("reauth rejects leftover session that only rotated access (H1)") {
             // Same refresh_token + new access = leftover grant, not a new login.
-            let rotatedLeftover = ClaudeAdapter.ClaudeCreds(
-                accessToken: "new-access",
-                refreshToken: "rt-same",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+            let rotatedLeftover = login("new-access", refresh: "rt-same", plan: "pro")
             try assertTrue(!ClaudeAdapter.isAcceptableLogin(
                 rotatedLeftover,
                 priorAccessToken: "old-access",
                 priorRefreshToken: "rt-same"
             ))
             // New access *and* new refresh is a real session (browser reauth).
-            let fresh = ClaudeAdapter.ClaudeCreds(
-                accessToken: "new-access",
-                refreshToken: "rt-new",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+            let fresh = login("new-access", refresh: "rt-new", plan: "pro")
             try assertTrue(ClaudeAdapter.isAcceptableLogin(
                 fresh,
                 priorAccessToken: "old-access",
@@ -340,6 +295,16 @@ enum ClaudeAdapterSuite {
             let exp = creds?.expiresAt?.timeIntervalSince1970 ?? -1
             try assertEqual(exp, 1_700_000_000 + 3600, accuracy: 1)
         }
+        failures += check("an absurd token lifetime is ignored, not a crash after the token already rotated") {
+            let existing = Data(#"{"claudeAiOauth":{"accessToken":"old","refreshToken":"rt-old","expiresAt":1}}"#.utf8)
+            for lifetime in [#""1e300""#, "1e300"] {
+                let answer = Data(#"{"access_token":"new-at","refresh_token":"rt-new","expires_in":\#(lifetime)}"#.utf8)
+                let creds = ClaudeAdapter.applyRefreshedToken(existingJSON: existing, responseJSON: answer)
+                    .flatMap(ClaudeAdapter.parseCredentialsJSON)
+                try assertEqual(creds?.refreshToken, "rt-new")
+                try assertEqual(creds?.expiresAt, Date(timeIntervalSince1970: 1))
+            }
+        }
         failures += check("expiresAt milliseconds epoch") {
             // Claude Code stores expiresAt in ms — we only parse and store it.
             let ms = 1_784_481_820_799
@@ -349,16 +314,16 @@ enum ClaudeAdapterSuite {
             let creds = ClaudeAdapter.parseCredentialsJSON(Data(json.utf8))
             let expected = Double(ms) / 1000
             try assertEqual(
-                creds?.expiresAt?.timeIntervalSince1970 ?? -1,
+                creds?.expiresAt?.timeIntervalSince1970,
                 expected,
                 accuracy: 0.001
             )
         }
         failures += check("utilization accepts integer JSON numbers") {
             let json = #"{ "five_hour": { "utilization": 20 }, "seven_day": { "utilization": 3 } }"#
-            let snap = ClaudeAdapter.parseUsageResponse(data: Data(json.utf8), plan: nil)
+            let snap = parse(json)
             try assertEqual(snap.primary.usedFraction, 0.20, accuracy: 0.0001)
-            try assertEqual(snap.secondary?.usedFraction ?? -1, 0.03, accuracy: 0.0001)
+            try assertEqual(snap.secondary?.usedFraction, 0.03, accuracy: 0.0001)
         }
         failures += check("empty access token rejected") {
             let json = #"{"claudeAiOauth":{"accessToken":""}}"#
@@ -367,7 +332,7 @@ enum ClaudeAdapterSuite {
         failures += check("credentials are file-only (no keychain helper)") {
             let dir = URL(fileURLWithPath: "/tmp/dash-island-test-config-missing", isDirectory: true)
             try assertTrue(ClaudeAdapter.readCredentials(configDir: dir) == nil)
-            try assertTrue(ClaudeAdapter.readCredentialsFile(configDir: dir) == nil)
+            try assertTrue(ClaudeAdapter.readCredentials(configDir: dir) == nil)
         }
         failures += check("scoped keychain service is stable 8-hex suffix") {
             let dir = URL(fileURLWithPath: "/tmp/dash-island-test-config", isDirectory: true)
@@ -378,7 +343,7 @@ enum ClaudeAdapterSuite {
             try assertEqual(ClaudeAdapter.scopedKeychainService(for: dir), service)
         }
         failures += check("resets_at fractional ISO8601") {
-            let date = ClaudeAdapter.parseResetsAt("2026-07-19T12:00:00.500Z")
+            let date = JSONDate().date("2026-07-19T12:00:00.500Z")
             try assertTrue(date != nil)
         }
         failures += check("registry includes claude") {
@@ -416,20 +381,9 @@ enum ClaudeAdapterSuite {
             try assertTrue(!ClaudeAdapter.canAttemptRefresh(creds))
         }
         failures += check("soft error must not become last-good retainable") {
-            let errSnap = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0, kind: .fiveHour),
-                secondary: nil,
-                plan: nil,
-                fetchedAt: Date(),
-                error: .rateLimited(retryAfter: nil)
-            )
+            let errSnap = UsageSnapshot(primary: WindowUsage(usedFraction: 0, kind: .fiveHour), fetchedAt: Date(), error: .rateLimited(retryAfter: nil))
             try assertTrue(!UsageSnapshotMerge.shouldRetainPreviousRings(previous: errSnap))
-            let good = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0.42, kind: .fiveHour),
-                secondary: nil,
-                plan: "pro",
-                fetchedAt: Date()
-            )
+            let good = UsageSnapshot(primary: WindowUsage(usedFraction: 0.42, kind: .fiveHour), plan: "pro", fetchedAt: Date())
             try assertTrue(UsageSnapshotMerge.shouldRetainPreviousRings(previous: good))
         }
         failures += check("setup-token is long-lived and skips refresh") {
@@ -465,12 +419,7 @@ enum ClaudeAdapterSuite {
             try assertTrue(ClaudeAdapter.readCredentials(configDir: b) == nil)
         }
         failures += check("scoped keychain service never targets the unsuffixed default item") {
-            let a = try makeTempDir()
-            let b = try makeTempDir()
-            defer {
-                try? FileManager.default.removeItem(at: a)
-                try? FileManager.default.removeItem(at: b)
-            }
+            let a = URL(fileURLWithPath: "/tmp/dash-claude-acct-a"), b = URL(fileURLWithPath: "/tmp/dash-claude-acct-b")
             let svcA = ClaudeAdapter.scopedKeychainService(for: a)
             let svcB = ClaudeAdapter.scopedKeychainService(for: b)
             try assertTrue(svcA != svcB, "distinct dirs must hash to distinct services")
@@ -481,42 +430,18 @@ enum ClaudeAdapterSuite {
             try assertTrue(svcB != "Claude Code-credentials")
             try assertTrue(!svcA.hasSuffix("-"))
         }
-        failures += check("existingCredentials / capture prefer the managed file") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            try assertTrue(ClaudeAdapter.existingCredentials(configDir: dir) == nil)
-            try assertTrue(ClaudeAdapter.captureLoginCredentials(configDir: dir) == nil)
+        failures += checkInTempDir("readCredentials reads the managed file") { dir in
             try assertTrue(ClaudeAdapter.readCredentials(configDir: dir) == nil)
 
-            let written = ClaudeAdapter.ClaudeCreds(
-                accessToken: "file-access-A",
-                refreshToken: "file-refresh-A",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+            let written = login("file-access-A", refresh: "file-refresh-A", plan: "pro")
             ClaudeAdapter.persistCredentialsFile(creds: written, configDir: dir, overwrite: true)
-            try assertEqual(ClaudeAdapter.existingCredentials(configDir: dir)?.accessToken, "file-access-A")
-            try assertEqual(ClaudeAdapter.captureLoginCredentials(configDir: dir)?.accessToken, "file-access-A")
+            try assertEqual(ClaudeAdapter.readCredentials(configDir: dir)?.accessToken, "file-access-A")
             try assertEqual(ClaudeAdapter.readCredentials(configDir: dir)?.refreshToken, "file-refresh-A")
         }
-        failures += check("clearManagedCredentials deletes the file and last-good (H6)") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let creds = ClaudeAdapter.ClaudeCreds(
-                accessToken: "wipe-me",
-                refreshToken: "rt",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+        failures += checkInTempDir("clearManagedCredentials deletes the file and last-good (H6)") { dir in
+            let creds = login("wipe-me", refresh: "rt", plan: "pro")
             ClaudeAdapter.persistCredentialsFile(creds: creds, configDir: dir, overwrite: true)
-            let good = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0.42, kind: .fiveHour),
-                secondary: nil,
-                plan: "pro",
-                fetchedAt: Date()
-            )
+            let good = UsageSnapshot(primary: WindowUsage(usedFraction: 0.42, kind: .fiveHour), plan: "pro", fetchedAt: Date())
             let lastGoodURL = CredentialStore.lastGoodUsageURL(inDirectory: dir)
             // Placeholder (vendor reported no windows) must never be written as last-good.
             var placeholder = good
@@ -528,113 +453,47 @@ enum ClaudeAdapterSuite {
 
             ClaudeAdapter.clearManagedCredentials(configDir: dir)
 
-            try assertTrue(ClaudeAdapter.readCredentialsFile(configDir: dir) == nil)
-            try assertTrue(ClaudeAdapter.existingCredentials(configDir: dir) == nil)
+            try assertTrue(ClaudeAdapter.readCredentials(configDir: dir) == nil)
             try assertTrue(!FileManager.default.fileExists(atPath: lastGoodURL.path))
             // Wipe must not invent a global Keychain service name.
             try assertTrue(ClaudeAdapter.scopedKeychainService(for: dir) != "Claude Code-credentials")
         }
-        failures += check("credential file is 0600 and a failed write is reported") {
-            let dir = try makeTempDir()
-            defer {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-                try? FileManager.default.removeItem(at: dir)
-            }
-            let creds = ClaudeAdapter.ClaudeCreds(
-                accessToken: "at", refreshToken: "rt", subscriptionType: nil, expiresAt: nil, rawJSON: nil
-            )
+        failures += checkInTempDir("credential file is 0600 and a failed write is reported") { dir in
+            let creds = login("at", refresh: "rt", expires: nil)
             try assertTrue(ClaudeAdapter.persistCredentialsFile(creds: creds, configDir: dir, overwrite: true))
             let file = dir.appendingPathComponent(".credentials.json")
-            let mode = (try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? NSNumber)?.intValue
-            try assertEqual(mode, 0o600)
+            try assertEqual(fileMode(file), 0o600)
             try FileManager.default.removeItem(at: file)
-            try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: dir.path)
+            try setMode(0o500, dir)
             // commitHarvestedCredentials deletes the Keychain copy only after this is true.
             try assertTrue(!ClaudeAdapter.persistCredentialsFile(creds: creds, configDir: dir, overwrite: true))
         }
-        failures += check("reauth composition: snapshot → wipe → leftover vs new session") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let prior = ClaudeAdapter.ClaudeCreds(
-                accessToken: "access-A",
-                refreshToken: "refresh-A",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+        failures += checkInTempDir("reauth composition: snapshot → wipe → leftover vs new session") { dir in
+            let prior = login("access-A", refresh: "refresh-A", plan: "pro")
             ClaudeAdapter.persistCredentialsFile(creds: prior, configDir: dir, overwrite: true)
-            let snap = ClaudeAdapter.existingCredentials(configDir: dir)
+            let snap = ClaudeAdapter.readCredentials(configDir: dir)
             try assertEqual(snap?.accessToken, "access-A")
             try assertEqual(snap?.refreshToken, "refresh-A")
 
             ClaudeAdapter.clearManagedCredentials(configDir: dir)
             try assertTrue(ClaudeAdapter.readCredentials(configDir: dir) == nil)
 
-            let leftoverSameAccess = ClaudeAdapter.ClaudeCreds(
-                accessToken: "access-A",
-                refreshToken: "refresh-A",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(7200),
-                rawJSON: nil
-            )
-            try assertTrue(!ClaudeAdapter.isAcceptableLogin(
-                leftoverSameAccess,
-                priorAccessToken: snap?.accessToken,
-                priorRefreshToken: snap?.refreshToken
-            ))
-
-            let leftoverRotatedAccess = ClaudeAdapter.ClaudeCreds(
-                accessToken: "access-B",
-                refreshToken: "refresh-A",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(7200),
-                rawJSON: nil
-            )
-            try assertTrue(!ClaudeAdapter.isAcceptableLogin(
-                leftoverRotatedAccess,
-                priorAccessToken: snap?.accessToken,
-                priorRefreshToken: snap?.refreshToken
-            ))
-
-            let fresh = ClaudeAdapter.ClaudeCreds(
-                accessToken: "access-B",
-                refreshToken: "refresh-B",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(7200),
-                rawJSON: nil
-            )
-            try assertTrue(ClaudeAdapter.isAcceptableLogin(
-                fresh,
-                priorAccessToken: snap?.accessToken,
-                priorRefreshToken: snap?.refreshToken
-            ))
+            func accepts(_ next: ClaudeAdapter.ClaudeCreds) -> Bool {
+                ClaudeAdapter.isAcceptableLogin(next, priorAccessToken: snap?.accessToken, priorRefreshToken: snap?.refreshToken)
+            }
+            let later = Date().addingTimeInterval(7200)
+            let fresh = login("access-B", refresh: "refresh-B", plan: "pro", expires: later)
+            try assertTrue(!accepts(login("access-A", refresh: "refresh-A", plan: "pro", expires: later)), "same session")
+            try assertTrue(!accepts(login("access-B", refresh: "refresh-A", plan: "pro", expires: later)), "only a rotated access")
+            try assertTrue(accepts(fresh))
             ClaudeAdapter.persistCredentialsFile(creds: fresh, configDir: dir, overwrite: true)
             try assertEqual(ClaudeAdapter.readCredentials(configDir: dir)?.accessToken, "access-B")
         }
         failures += check("shouldAttemptRefresh: 401 only; never 429/nil; long-lived and 7d stale") {
             let now = Date()
-            let live = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a",
-                refreshToken: "r",
-                subscriptionType: nil,
-                expiresAt: now.addingTimeInterval(3600),
-                rawJSON: nil
-            )
-            let longLived = ClaudeAdapter.ClaudeCreds(
-                accessToken: "sk-ant-oat01-" + String(repeating: "x", count: 80),
-                refreshToken: nil,
-                subscriptionType: nil,
-                expiresAt: nil,
-                longLived: true,
-                rawJSON: nil
-            )
-            let weekStale = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a",
-                refreshToken: "r",
-                subscriptionType: nil,
-                expiresAt: now.addingTimeInterval(-8 * 24 * 3600),
-                rawJSON: nil
-            )
+            let live = login("a", refresh: "r", expires: now.addingTimeInterval(3600))
+            let longLived = login("sk-ant-oat01-" + String(repeating: "x", count: 80), expires: nil, longLived: true)
+            let weekStale = login("a", refresh: "r", expires: now.addingTimeInterval(-8 * 24 * 3600))
             try assertTrue(!ClaudeAdapter.shouldAttemptRefresh(after: nil, credentials: live, now: now))
             try assertTrue(!ClaudeAdapter.shouldAttemptRefresh(
                 after: .rateLimited(retryAfter: nil),
@@ -648,13 +507,7 @@ enum ClaudeAdapterSuite {
             try assertTrue(!ClaudeAdapter.canAttemptRefresh(weekStale, now: now))
         }
         failures += check("shouldAdopt only when failed access is set and differs") {
-            let creds = ClaudeAdapter.ClaudeCreds(
-                accessToken: "live",
-                refreshToken: "r",
-                subscriptionType: nil,
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+            let creds = login("live", refresh: "r")
             try assertTrue(ClaudeAdapter.shouldAdopt(creds, failedAccessToken: "dead"))
             try assertTrue(!ClaudeAdapter.shouldAdopt(creds, failedAccessToken: "live"))
             try assertTrue(!ClaudeAdapter.shouldAdopt(creds, failedAccessToken: nil))
@@ -663,58 +516,18 @@ enum ClaudeAdapterSuite {
             // Locked here as the helper contract (no live token host).
         }
         failures += check("usage smoke decision: 401 reject; 429/network soft keep; 200 pass (H2)") {
-            let ok = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0.1, kind: .fiveHour),
-                secondary: nil,
-                plan: "pro",
-                fetchedAt: Date()
-            )
-            try assertEqual(ClaudeAdapter.usageSmokeDecision(ok), ClaudeAdapter.UsageSmokeDecision.pass)
-            try assertEqual(
-                ClaudeAdapter.usageSmokeDecision(
-                    UsageSnapshot(
-                        primary: WindowUsage(usedFraction: 0, kind: .unknown),
-                        secondary: nil,
-                        plan: nil,
-                        fetchedAt: Date(),
-                        error: .authRequired
-                    )
-                ),
-                ClaudeAdapter.UsageSmokeDecision.reject
-            )
-            try assertEqual(
-                ClaudeAdapter.usageSmokeDecision(
-                    UsageSnapshot(
-                        primary: WindowUsage(usedFraction: 0, kind: .unknown),
-                        secondary: nil,
-                        plan: nil,
-                        fetchedAt: Date(),
-                        error: .rateLimited(retryAfter: nil)
-                    )
-                ),
-                ClaudeAdapter.UsageSmokeDecision.softKeep
-            )
-            try assertEqual(
-                ClaudeAdapter.usageSmokeDecision(
-                    UsageSnapshot(
-                        primary: WindowUsage(usedFraction: 0, kind: .unknown),
-                        secondary: nil,
-                        plan: nil,
-                        fetchedAt: Date(),
-                        error: .network("timeout")
-                    )
-                ),
-                ClaudeAdapter.UsageSmokeDecision.softKeep
-            )
+            let ok = UsageSnapshot(primary: WindowUsage(usedFraction: 0.1, kind: .fiveHour), plan: "pro", fetchedAt: Date())
+            try assertEqual(ClaudeAdapter.usageSmokeDecision(ok), UsageSmokeDecision.pass)
+            let failures: [(UsageError, UsageSmokeDecision)] = [
+                (.authRequired, .reject), (.rateLimited(retryAfter: nil), .softKeep), (.network("timeout"), .softKeep),
+            ]
+            for (error, decision) in failures {
+                try assertEqual(ClaudeAdapter.usageSmokeDecision(UsageSnapshot(failed: error, fetchedAt: Date())), decision)
+            }
         }
-        failures += check("stored setup-token file stays long-lived in a temp dir") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("stored setup-token file stays long-lived in a temp dir") { dir in
             let tok = "sk-ant-oat01-" + String(repeating: "z", count: 80)
-            let pasted = ClaudeAdapter.ClaudeCreds(
-                accessToken: tok, refreshToken: nil, subscriptionType: nil, expiresAt: nil,
-                longLived: true, rawJSON: nil
-            )
+            let pasted = login(tok, expires: nil, longLived: true)
             try assertTrue(ClaudeAdapter.persistCredentialsFile(creds: pasted, configDir: dir, overwrite: true))
             let installed = ClaudeAdapter.readCredentials(configDir: dir)
             try assertTrue(installed != nil)
@@ -723,59 +536,32 @@ enum ClaudeAdapterSuite {
                 after: .authRequired,
                 credentials: installed!
             ))
-            let oatWithRefresh = ClaudeAdapter.ClaudeCreds(
-                accessToken: tok,
-                refreshToken: "sk-ant-ort01-refresh-token-value-here",
-                subscriptionType: nil,
-                expiresAt: Date().addingTimeInterval(-60),
-                rawJSON: nil
-            )
+            let oatWithRefresh = login(tok, refresh: "sk-ant-ort01-refresh-token-value-here", expires: Date().addingTimeInterval(-60))
             try assertTrue(ClaudeAdapter.looksLikeSetupToken(tok))
             try assertTrue(!ClaudeAdapter.isLongLived(oatWithRefresh))
         }
-        failures += check("requireCredentials is file-only (H10)") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("requireCredentials is file-only (H10)") { dir in
             do {
                 _ = try ClaudeAdapter.requireCredentials(configDir: dir)
                 try assertTrue(false, "empty dir must not harvest a leftover session")
-            } catch let error as ClaudeAdapterError {
-                try assertEqual(error, ClaudeAdapterError.credentialsMissing(configDir: dir.path))
+            } catch let error as VendorLoginError {
+                try assertEqual(error, .noSession(ClaudeAdapter.cli, home: dir.path))
             }
             ClaudeAdapter.persistCredentialsFile(
-                creds: ClaudeAdapter.ClaudeCreds(
-                    accessToken: "file-only",
-                    refreshToken: "rt",
-                    subscriptionType: "pro",
-                    expiresAt: Date().addingTimeInterval(3600),
-                    rawJSON: nil
-                ),
+                creds: login("file-only", refresh: "rt", plan: "pro"),
                 configDir: dir,
                 overwrite: true
             )
             try assertEqual(try ClaudeAdapter.requireCredentials(configDir: dir).accessToken, "file-only")
         }
-        failures += check("failed reauth rollback wipes a smoke-rejected harvest") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("failed reauth rollback wipes a smoke-rejected harvest") { dir in
             ClaudeAdapter.persistCredentialsFile(
-                creds: ClaudeAdapter.ClaudeCreds(
-                    accessToken: "rejected-harvest",
-                    refreshToken: "rt-new",
-                    subscriptionType: "pro",
-                    expiresAt: Date().addingTimeInterval(3600),
-                    rawJSON: nil
-                ),
+                creds: login("rejected-harvest", refresh: "rt-new", plan: "pro"),
                 configDir: dir,
                 overwrite: true
             )
             let lastGood = CredentialStore.lastGoodUsageURL(inDirectory: dir)
-            let snap = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0.2, kind: .fiveHour),
-                secondary: nil,
-                plan: "pro",
-                fetchedAt: Date()
-            )
+            let snap = UsageSnapshot(primary: WindowUsage(usedFraction: 0.2, kind: .fiveHour), plan: "pro", fetchedAt: Date())
             try assertTrue(UsageOrchestrator.saveLastGood(snap, to: lastGood))
             // Same helper reauthenticate/beginAdd catch now call after smoke reject.
             ClaudeAdapter.clearManagedCredentials(configDir: dir)
@@ -783,20 +569,9 @@ enum ClaudeAdapterSuite {
             try assertTrue(!FileManager.default.fileExists(atPath: lastGood.path))
         }
         failures += check("last-good encode/decode refuses error snapshots") {
-            let errSnap = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0, kind: .fiveHour),
-                secondary: nil,
-                plan: nil,
-                fetchedAt: Date(),
-                error: .authRequired
-            )
+            let errSnap = UsageSnapshot(primary: WindowUsage(usedFraction: 0, kind: .fiveHour), fetchedAt: Date(), error: .authRequired)
             try assertTrue(UsageOrchestrator.encodeLastGood(errSnap) == nil)
-            let good = UsageSnapshot(
-                primary: WindowUsage(usedFraction: 0.5, kind: .fiveHour),
-                secondary: nil,
-                plan: "max",
-                fetchedAt: Date(timeIntervalSince1970: 1_700_000_000)
-            )
+            let good = UsageSnapshot(primary: WindowUsage(usedFraction: 0.5, kind: .fiveHour), plan: "max", fetchedAt: Date(timeIntervalSince1970: 1_700_000_000))
             guard let data = UsageOrchestrator.encodeLastGood(good) else {
                 try assertTrue(false, "expected encode")
                 return
@@ -821,47 +596,21 @@ enum ClaudeAdapterSuite {
         }
         failures += check("week-old access still refreshable when refreshTokenExpiresAt is live") {
             let now = Date()
-            let creds = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a",
-                refreshToken: "r",
-                subscriptionType: nil,
-                expiresAt: now.addingTimeInterval(-10 * 24 * 3600),
-                refreshExpiresAt: now.addingTimeInterval(20 * 24 * 3600),
-                rawJSON: nil
-            )
+            let creds = login("a", refresh: "r", expires: now.addingTimeInterval(-10 * 24 * 3600), refreshExpires: now.addingTimeInterval(20 * 24 * 3600))
             try assertTrue(ClaudeAdapter.canAttemptRefresh(creds, now: now))
         }
         failures += check("proactive refresh: 5m access skew + 24h refresh-rotate") {
             let now = Date()
-            let live = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: "r", subscriptionType: nil,
-                expiresAt: now.addingTimeInterval(30 * 60), rawJSON: nil
-            )
-            let fourMin = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: "r", subscriptionType: nil,
-                expiresAt: now.addingTimeInterval(4 * 60), rawJSON: nil
-            )
-            let refreshDying = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: "r", subscriptionType: nil,
-                expiresAt: now.addingTimeInterval(8 * 3600),
-                refreshExpiresAt: now.addingTimeInterval(12 * 3600),
-                rawJSON: nil
-            )
+            let live = login("a", refresh: "r", expires: now.addingTimeInterval(30 * 60))
+            let fourMin = login("a", refresh: "r", expires: now.addingTimeInterval(4 * 60))
+            let refreshDying = login("a", refresh: "r", expires: now.addingTimeInterval(8 * 3600), refreshExpires: now.addingTimeInterval(12 * 3600))
             try assertTrue(!ClaudeAdapter.shouldProactiveRefresh(live, now: now))
             try assertTrue(ClaudeAdapter.shouldProactiveRefresh(fourMin, now: now))
             try assertTrue(ClaudeAdapter.shouldProactiveRefresh(refreshDying, now: now))
             try assertTrue(!ClaudeAdapter.shouldAttemptRefresh(after: nil, credentials: fourMin, now: now))
         }
-        failures += check("harvestLogin ignores leftover file matching prior tokens") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
-            let prior = ClaudeAdapter.ClaudeCreds(
-                accessToken: "access-A",
-                refreshToken: "refresh-A",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+        failures += checkInTempDir("harvestLogin ignores leftover file matching prior tokens") { dir in
+            let prior = login("access-A", refresh: "refresh-A", plan: "pro")
             ClaudeAdapter.persistCredentialsFile(creds: prior, configDir: dir, overwrite: true)
             try assertTrue(
                 ClaudeAdapter.harvestLoginCredentials(
@@ -870,13 +619,7 @@ enum ClaudeAdapterSuite {
                     priorRefreshToken: "refresh-A"
                 ) == nil
             )
-            let fresh = ClaudeAdapter.ClaudeCreds(
-                accessToken: "access-B",
-                refreshToken: "refresh-B",
-                subscriptionType: "pro",
-                expiresAt: Date().addingTimeInterval(3600),
-                rawJSON: nil
-            )
+            let fresh = login("access-B", refresh: "refresh-B", plan: "pro")
             ClaudeAdapter.commitHarvestedCredentials(creds: fresh, configDir: dir)
             try assertEqual(
                 ClaudeAdapter.harvestLoginCredentials(
@@ -915,38 +658,13 @@ enum ClaudeAdapterSuite {
             )
         }
         failures += check("reauth 429/unavailable keeps the session; rejected goes to browser") {
-            let live = ClaudeAdapter.ClaudeCreds(
-                accessToken: "a", refreshToken: "r", subscriptionType: nil,
-                expiresAt: Date().addingTimeInterval(3600), rawJSON: nil
-            )
-            try assertEqual(
-                ClaudeAdapter.reauthStep(for: .success(live)),
-                ClaudeAdapter.ReauthStep.finished
-            )
-            try assertEqual(
-                ClaudeAdapter.reauthStep(for: .adopted(live)),
-                ClaudeAdapter.ReauthStep.finished
-            )
-            try assertEqual(
-                ClaudeAdapter.reauthStep(for: .rateLimited(nil)),
-                ClaudeAdapter.ReauthStep.keepExisting
-            )
-            try assertEqual(
-                ClaudeAdapter.reauthStep(for: .unavailable("token quiet")),
-                ClaudeAdapter.ReauthStep.keepExisting
-            )
-            try assertEqual(
-                ClaudeAdapter.reauthStep(for: .rejected),
-                ClaudeAdapter.ReauthStep.needBrowser
-            )
-            try assertEqual(
-                ClaudeAdapter.reauthStep(for: .skipped),
-                ClaudeAdapter.ReauthStep.needBrowser
-            )
-            try assertEqual(
-                ClaudeAdapter.reauthStep(for: .deferred(Date())),
-                ClaudeAdapter.ReauthStep.keepExisting
-            )
+            let live = login("a", refresh: "r")
+            let steps: [(ClaudeAdapter.RefreshOutcome, ClaudeAdapter.ReauthStep)] = [
+                (.success(live), .finished), (.adopted(live), .finished),
+                (.rateLimited(nil), .keepExisting), (.unavailable("token quiet"), .keepExisting), (.deferred(Date()), .keepExisting),
+                (.rejected, .needBrowser), (.skipped, .needBrowser),
+            ]
+            for (outcome, step) in steps { try assertEqual(ClaudeAdapter.reauthStep(for: outcome), step) }
         }
         return failures
     }
@@ -954,10 +672,9 @@ enum ClaudeAdapterSuite {
     /// Refresh spacing is per account; only a token-host 429 quiets everyone.
     static func runGate() async -> Int {
         var failures = 0
-        let suite = "DashIsland.tests.refreshGate.\(UUID().uuidString)"
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let gate = ClaudeRefreshGate(defaults: defaults)
+        let defaults = TestDefaults()
+        defer { defaults.remove() }
+        let gate = ClaudeRefreshGate(defaults: defaults.store)
         let now = Date()
         let a = await gate.reserveAttempt(key: "a", gap: 900, now: now)
         let b = await gate.reserveAttempt(key: "b", gap: 900, now: now)
@@ -966,28 +683,16 @@ enum ClaudeAdapterSuite {
             try assertTrue(a == nil && b == nil, "first attempt per account reserves immediately")
             // Gate dates round-trip through UserDefaults as doubles — compare with
             // tolerance, not identity, or this check flakes about once in three runs.
-            try assertEqual(
-                aAgain?.timeIntervalSince1970 ?? 0,
-                now.addingTimeInterval(900).timeIntervalSince1970,
-                accuracy: 0.001
-            )
+            try assertEqual(aAgain?.timeIntervalSince(now), 900, accuracy: 0.001)
         }
         await gate.noteRateLimited(until: now.addingTimeInterval(600), now: now)
         let c = await gate.reserveAttempt(key: "c", gap: 900, now: now)
-        let reloaded = ClaudeRefreshGate(defaults: defaults)
+        let reloaded = ClaudeRefreshGate(defaults: defaults.store)
         let bLater = await reloaded.reserveAttempt(key: "b", gap: 900, now: now.addingTimeInterval(700))
         let bOpen = await reloaded.reserveAttempt(key: "b", gap: 900, now: now.addingTimeInterval(901))
         failures += check("token host 429 quiets every account; gate state survives relaunch") {
-            try assertEqual(
-                c?.timeIntervalSince1970 ?? 0,
-                now.addingTimeInterval(600).timeIntervalSince1970,
-                accuracy: 0.001
-            )
-            try assertEqual(
-                bLater?.timeIntervalSince1970 ?? 0,
-                now.addingTimeInterval(900).timeIntervalSince1970,
-                accuracy: 0.001
-            )
+            try assertEqual(c?.timeIntervalSince(now), 600, accuracy: 0.001)
+            try assertEqual(bLater?.timeIntervalSince(now), 900, accuracy: 0.001)
             try assertTrue(bOpen == nil, "account may refresh once its own gap elapsed")
         }
         failures += check("pending refresh is soft with no red caption; only a dead refresh path demands reconnect") {
@@ -998,10 +703,16 @@ enum ClaudeAdapterSuite {
         return failures
     }
 
-    private static func makeTempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dash-island-claude-auth-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
+    /// Credentials with only what the test is about; the access token lasts another hour.
+    private static func login(
+        _ access: String,
+        refresh: String? = nil,
+        plan: String? = nil,
+        expires: Date? = Date().addingTimeInterval(3600),
+        refreshExpires: Date? = nil,
+        longLived: Bool = false
+    ) -> ClaudeAdapter.ClaudeCreds {
+        .init(accessToken: access, refreshToken: refresh, subscriptionType: plan, expiresAt: expires,
+              refreshExpiresAt: refreshExpires, longLived: longLived)
     }
 }

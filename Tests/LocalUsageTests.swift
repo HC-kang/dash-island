@@ -1,13 +1,10 @@
 import Foundation
-import SQLite3
 
 enum LocalUsageSuite {
     static func run() async -> Int {
         var failures = 0
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        do { try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true) }
-        catch { return 1 }
+        guard let root = try? makeTempDir() else { return 1 }
+        defer { removeTempDir(root) }
         let now = Date()
         let timestamp = ISO8601DateFormatter().string(from: now.addingTimeInterval(-60))
         let logs = root.appendingPathComponent("logs")
@@ -98,7 +95,7 @@ enum LocalUsageSuite {
             let today = LocalUsageSummary.make(events: events, catalog: catalog, period: .today, now: now, calendar: calendar)
             try assertEqual(today.tokens.total, 1300)
             try assertEqual(today.unpricedTokens, 650)
-            try assertEqual(today.dollars ?? -1, 0.00028, accuracy: 0.000001)
+            try assertEqual(today.dollars, 0.00028, accuracy: 0.000001)
             try assertEqual(today.trend.reduce(0) { $0 + $1.tokens }, today.tokens.total)
             try assertTrue(catalog.price(for: "invented") == nil)
             let week = LocalUsageSummary.make(events: events, catalog: catalog, period: .week, now: now, calendar: calendar)
@@ -194,31 +191,30 @@ enum LocalUsageSuite {
             let current = #"{"timestamp":1789089113,"params":{"sessionId":"s","_meta":{"eventId":"e"},"update":{"sessionUpdate":"turn_completed","prompt_id":"p","usage":{"modelUsage":{"grok-4.6-build":{"inputTokens":5000,"outputTokens":200,"cachedReadTokens":4000,"costUsdTicks":9474185000}}}}}}"#
             let event = GrokUsageReader.parse(Data(current.utf8)).first
             try assertEqual(event?.tokens, UsageTokens(input: 1000, output: 200, cacheRead: 4000))
-            try assertEqual(event?.reportedDollars ?? -1, 0.9474185, accuracy: 0.0000001)
+            try assertEqual(event?.reportedDollars, 0.9474185, accuracy: 0.0000001)
             let summary = LocalUsageSummary.make(events: [event!], catalog: nil, period: .month,
                 now: Date(timeIntervalSince1970: 1789089213))
-            try assertEqual(summary.dollars ?? -1, 0.9474185, accuracy: 0.0000001)
+            try assertEqual(summary.dollars, 0.9474185, accuracy: 0.0000001)
             try assertEqual(summary.unpricedTokens, 0)
         }
         failures += check("Gemini introductory prices follow call date, not today's date") {
             let catalog = UsagePriceCatalog(schemaVersion: 1, generatedAt: "2026-09-12", models: [:])
             let before = catalog.price(for: "gemini-3.7-flash", at: Date(timeIntervalSince1970: 1_798_761_599))
             let after = catalog.price(for: "gemini-3.7-flash", at: Date(timeIntervalSince1970: 1_798_761_600))
-            try assertEqual(before?.inputPerMillion ?? -1, 0.75, accuracy: 0.001)
-            try assertEqual(after?.inputPerMillion ?? -1, 1.5, accuracy: 0.001)
+            try assertEqual(before?.inputPerMillion, 0.75, accuracy: 0.001)
+            try assertEqual(after?.inputPerMillion, 1.5, accuracy: 0.001)
         }
         let agyFile = logs.appendingPathComponent("agy.db")
-        var db: OpaquePointer?
+        var db: TestDatabase?
         failures += check("Agy reads one generation across multiple steps without double-counting thinking") {
-            try assertEqual(sqlite3_open(agyFile.path, &db), SQLITE_OK)
+            db = try TestDatabase(agyFile)
             let metadata = bytes(1, integer(1, Int(now.addingTimeInterval(-60).timeIntervalSince1970)))
-            let sql = """
-            CREATE TABLE steps(idx INTEGER, metadata BLOB);
-            CREATE TABLE gen_metadata(idx INTEGER, data BLOB);
-            INSERT INTO steps VALUES(1, X'\(hex(metadata))'),(2, X'\(hex(metadata))');
-            INSERT INTO gen_metadata VALUES(0, X'\(hex(generation(id: "call-1")))');
-            """
-            try assertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            try db?.run("""
+                CREATE TABLE steps(idx INTEGER, metadata BLOB);
+                CREATE TABLE gen_metadata(idx INTEGER, data BLOB);
+                INSERT INTO steps VALUES(1, X'\(hex(metadata))'),(2, X'\(hex(metadata))');
+                INSERT INTO gen_metadata VALUES(0, X'\(hex(generation(id: "call-1")))');
+                """)
             let result = try AntigravityUsageReader.read(agyFile)
             try assertEqual(result.events.count, 1)
             try assertEqual(result.events.first?.tokens, UsageTokens(input: 1000, output: 200, cacheRead: 4000))
@@ -228,10 +224,10 @@ enum LocalUsageSuite {
         }
         let agyFirst = await archive.refresh(provider: "agy", roots: [logs], now: now)
         // A committed WAL write need not change the main DB's mtime or size.
-        sqlite3_exec(db, "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;", nil, nil, nil)
-        sqlite3_exec(db, "INSERT INTO gen_metadata VALUES(1, X'\(hex(generation(id: "call-2")))');", nil, nil, nil)
+        try? db?.run("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        try? db?.run("INSERT INTO gen_metadata VALUES(1, X'\(hex(generation(id: "call-2")))');")
         let agySecond = await archive.refresh(provider: "agy", roots: [logs], now: now)
-        sqlite3_close(db)
+        db?.close()
         let grokSaved = await archive.refresh(provider: "grok", roots: [logs], now: now)
         try? FileManager.default.removeItem(at: agyFile)
         try? FileManager.default.removeItem(at: grokFile)
@@ -317,25 +313,20 @@ enum LocalUsageSuite {
 
         failures += check("live account telemetry joins provider identity and excludes other accounts") {
             let directory = root.appendingPathComponent("tracking")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(directory.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
-            defer { sqlite3_close(db) }
+            let db = try TestDatabase.calls(in: directory)
             let a = AccountUsageReader.identity(provider: "codex", account: "a")!
             let b = AccountUsageReader.identity(provider: "codex", account: "b")!
             try assertTrue(a != b)
             try assertEqual(a, AccountUsageReader.identity(provider: "codex", account: "A"))
             try assertEqual(a, "22c77d32389abfdb529c5ad70e72da2e092773971d842e82d94d8a39e78ec629")
-            let sql = """
-            CREATE TABLE usage_events(provider TEXT,identity TEXT,event_id TEXT,timestamp REAL,model TEXT,input INTEGER,output INTEGER,cache_write INTEGER,cache_read INTEGER,dollars REAL);
-            INSERT INTO usage_events VALUES('codex','\(a)','same-call',\(now.timeIntervalSince1970 - 1),'model-a',10,2,0,5,NULL);
-            INSERT INTO usage_events VALUES('codex','\(b)','same-call',\(now.timeIntervalSince1970 - 1),'model-b',100,20,0,50,0.1);
-            """
-            try assertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            try db.run("""
+                INSERT INTO usage_events VALUES('codex','\(a)','same-call',\(now.timeIntervalSince1970 - 1),'model-a',10,2,0,5,NULL);
+                INSERT INTO usage_events VALUES('codex','\(b)','same-call',\(now.timeIntervalSince1970 - 1),'model-b',100,20,0,50,0.1);
+                """)
             let activity = AccountUsageReader.recentActivity(directory: directory, now: now)
             try assertEqual(activity.count, 2)
-            try assertEqual(activity[a]?.ratio ?? -1, 12.25 / 25_000, accuracy: 1e-8)
-            try assertEqual(activity[b]?.ratio ?? -1, 122.5 / 25_000, accuracy: 1e-8)
+            try assertEqual(activity[a]?.ratio, 12.25 / 25_000, accuracy: 1e-8)
+            try assertEqual(activity[b]?.ratio, 122.5 / 25_000, accuracy: 1e-8)
             try assertTrue(AccountUsageReader.recentActivity(directory: directory, now: now, since: now).isEmpty)
             try assertEqual(AccountUsageReader.recentActivity(directory: directory, now: now,
                 since: now.addingTimeInterval(-1))[a]?.ratio, activity[a]?.ratio)
@@ -367,17 +358,14 @@ enum LocalUsageSuite {
                 != LocalUsageStore.sourceKey(provider: "codex", accountID: nil, transcriptHistory: true))
         }
         failures += await checkAsync("group activity counts a provider identity once, isolates unrelated logins and keeps unknown prices") {
-            var accounts = [String: Account]()
-            let dir = root.resolvingSymlinksInPath()
+            var accounts = [String: Account](), matches = [String: URL]()
+            let dir = root
             for key in ["a", "b", "alias", "missing"] {
-                let account = Account(id: UUID(), vendorID: "codex", label: key, credentialRef: UUID().uuidString,
-                                      sortIndex: 0, createdAt: now.addingTimeInterval(key == "alias" ? -10 : -100))
+                let account = Account.fixture(key, vendor: "codex", createdAt: now.addingTimeInterval(key == "alias" ? -10 : -100))
                 accounts[key] = account
                 if key == "missing" { continue }
                 let identity = AccountUsageReader.identity(provider: "codex", account: key == "alias" ? "a" : key)!
-                let home = dir.appendingPathComponent("accounts").appendingPathComponent(account.credentialRef)
-                try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
-                try DashboardActivity.match(account, identity).write(to: home.appendingPathComponent("usage-match"))
+                matches[key] = try writeUsageMatch(account, identity: identity, root: dir)
             }
             let result = await DashboardActivity.load(accounts: accounts, root: dir, now: now, range: .week)
             try assertEqual(result.count, 3)
@@ -396,33 +384,26 @@ enum LocalUsageSuite {
             let single = await DashboardActivity.load(accounts: ["a": accounts["a"]!], root: dir, now: now, range: .week)
             try assertEqual(single["a"]?.total.tokens, 17)
             accounts["a"]?.lastAuthenticatedAt = now
-            let oldKey = dir.appendingPathComponent("accounts").appendingPathComponent(accounts["a"]!.credentialRef)
-                .appendingPathComponent("usage-match")
-            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-30)], ofItemAtPath: oldKey.path)
+            try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-30)], ofItemAtPath: matches["a"]!.path)
             let changed = await DashboardActivity.load(accounts: accounts, root: dir, now: now, range: .week)
             try assertTrue(changed["a"] == nil)
             try assertEqual(changed["alias"]?.total.tokens, 17)
         }
         failures += check("bounded history retains model, price coverage, hour, owner and last call across DST") {
             let directory = root.appendingPathComponent("hourly")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(directory.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
-            defer { sqlite3_close(db) }
+            let db = try TestDatabase.calls(in: directory)
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = TimeZone(identifier: "America/New_York")!
             let date = ISO8601DateFormatter().date(from: "2026-11-01T07:00:00Z")!
             let t = date.timeIntervalSince1970
-            let sql = """
-            CREATE TABLE usage_events(provider TEXT,identity TEXT,event_id TEXT,timestamp REAL,model TEXT,input INTEGER,output INTEGER,cache_write INTEGER,cache_read INTEGER,dollars REAL);
-            INSERT INTO usage_events VALUES('claude','a','1',\(t-30),'x',1,2,3,4,0.25);
-            INSERT INTO usage_events VALUES('claude','a','2',\(t-45),'x',5,6,7,8,0.75);
-            INSERT INTO usage_events VALUES('claude','a','3',\(t-60),'x',2,0,0,0,NULL);
-            INSERT INTO usage_events VALUES('claude','a','4',\(t-3630),'x',7,0,0,0,0.5);
-            INSERT INTO usage_events VALUES('claude','a','5',\(t-30),'y',8,0,0,0,1.0);
-            INSERT INTO usage_events VALUES('claude','b','6',\(t-40),'x',11,2,3,4,9);
-            """
-            try assertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            try db.run("""
+                INSERT INTO usage_events VALUES('claude','a','1',\(t-30),'x',1,2,3,4,0.25);
+                INSERT INTO usage_events VALUES('claude','a','2',\(t-45),'x',5,6,7,8,0.75);
+                INSERT INTO usage_events VALUES('claude','a','3',\(t-60),'x',2,0,0,0,NULL);
+                INSERT INTO usage_events VALUES('claude','a','4',\(t-3630),'x',7,0,0,0,0.5);
+                INSERT INTO usage_events VALUES('claude','a','5',\(t-30),'y',8,0,0,0,1.0);
+                INSERT INTO usage_events VALUES('claude','b','6',\(t-40),'x',11,2,3,4,9);
+                """)
             let all = AccountUsageReader.readAccounts(provider: "claude", directory: directory, now: date)
             let compact = AccountUsageReader.hourlyAccounts(provider: "claude", directory: directory, now: date, calendar: calendar)
             try assertEqual(compact.accounts["a"]?.count, 4)
@@ -443,22 +424,17 @@ enum LocalUsageSuite {
         }
         failures += check("captured spend prices rows stored without a price from the catalog") {
             let directory = root.appendingPathComponent("tracking-unpriced")
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            var db: OpaquePointer?
-            try assertEqual(sqlite3_open(directory.appendingPathComponent("account-usage.sqlite").path, &db), SQLITE_OK)
-            defer { sqlite3_close(db) }
+            let db = try TestDatabase.calls(in: directory)
             let t = now.timeIntervalSince1970
             // Codex rows arrive with dollars NULL; the collector prices Claude rows itself.
-            let sql = """
-            CREATE TABLE usage_events(provider TEXT,identity TEXT,event_id TEXT,timestamp REAL,model TEXT,input INTEGER,output INTEGER,cache_write INTEGER,cache_read INTEGER,dollars REAL);
-            INSERT INTO usage_events VALUES('codex','a','e1',\(t - 10),'known',1000000,0,0,0,NULL);
-            INSERT INTO usage_events VALUES('codex','a','e2',\(t - 10),'known',0,500000,0,2000000,NULL);
-            INSERT INTO usage_events VALUES('codex','a','e3',\(t - 10),'known',0,0,0,0,0.25);
-            INSERT INTO usage_events VALUES('codex','a','e4',\(t - 10),'unpriced-model',1000000,0,0,0,NULL);
-            INSERT INTO usage_events VALUES('codex','b','e5',\(t - 10),'known',1000000,0,0,0,NULL);
-            INSERT INTO usage_events VALUES('codex','a','e6',\(t - 1000),'known',1000000,0,0,0,NULL);
-            """
-            try assertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK)
+            try db.run("""
+                INSERT INTO usage_events VALUES('codex','a','e1',\(t - 10),'known',1000000,0,0,0,NULL);
+                INSERT INTO usage_events VALUES('codex','a','e2',\(t - 10),'known',0,500000,0,2000000,NULL);
+                INSERT INTO usage_events VALUES('codex','a','e3',\(t - 10),'known',0,0,0,0,0.25);
+                INSERT INTO usage_events VALUES('codex','a','e4',\(t - 10),'unpriced-model',1000000,0,0,0,NULL);
+                INSERT INTO usage_events VALUES('codex','b','e5',\(t - 10),'known',1000000,0,0,0,NULL);
+                INSERT INTO usage_events VALUES('codex','a','e6',\(t - 1000),'known',1000000,0,0,0,NULL);
+                """)
             let rates = ModelPrice(displayName: nil, inputPerMillion: 1, outputPerMillion: 2,
                                    cacheCreationPerMillion: 3, cacheReadPerMillion: 0.1)
             let catalog = UsagePriceCatalog(schemaVersion: 1, generatedAt: "test", models: ["known": rates])
@@ -467,9 +443,9 @@ enum LocalUsageSuite {
                                                    to: now, directory: directory, catalog: catalog)
             }
             // 1.00 input + (1.00 output + 0.20 cache read) + 0.25 recorded; unknown model stays out.
-            try assertEqual(spend(catalog) ?? -1, 2.45, accuracy: 1e-9)
+            try assertEqual(spend(catalog), 2.45, accuracy: 1e-9)
             // Without a catalog only recorded prices count: still a lower bound, never a guess.
-            try assertEqual(spend(nil) ?? -1, 0.25, accuracy: 1e-9)
+            try assertEqual(spend(nil), 0.25, accuracy: 1e-9)
         }
 
         return failures

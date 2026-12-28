@@ -248,7 +248,6 @@
 "External" = "외부 화면";
 "notch" = "노치";
 "%@, %lld percent" = "%1$@, %2$lld퍼센트";
-"this account" = "이 계정";
 "Account tracking is not connected yet." = "계정 추적이 아직 연결되지 않았습니다.";
 "Account history could not be read. Try again shortly." = "계정 기록을 읽지 못했습니다. 잠시 뒤에 다시 시도하세요.";
 "Account history format could not be read." = "계정 기록 형식을 읽지 못했습니다.";

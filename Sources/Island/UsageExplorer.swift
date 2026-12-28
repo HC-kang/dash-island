@@ -1,24 +1,20 @@
 import SwiftUI
-import UniformTypeIdentifiers
 
 private struct ActivityBars: View {
     let data: GroupActivity
-    let services: [String]
     let money: Bool
     @Binding var interval: Int?
     @State private var hover: Int?
 
     private func stamp(_ index: Int) -> String {
-        let at = data.at.addingTimeInterval(data.range.seconds * (Double(index) / Double(data.range.bins) - 1))
-        let time = UsagePace.clock(at, now: at)
-        if data.range == .hour { return time }
-        return at.formatted(.dateTime.month(.twoDigits).day(.twoDigits).locale(.ui)) + " " + time
+        let at = data.start(of: index)
+        return data.range == .hour ? UsagePace.time(at) : UsagePace.numericStamp(at)
     }
 
     var body: some View {
         let bins = data.combined.bins
-        func amount(_ bin: DashboardActivity.Bin) -> Double { money ? bin.usd ?? 0 : Double(bin.tokens) }
-        let peak = bins.filter { !money || $0.usd != nil }.max { amount($0) < amount($1) } ?? DashboardActivity.Bin()
+        func amount(_ bin: DashboardActivity.Bin) -> Double { bin.value(money) ?? 0 }
+        let peak = bins.filter { $0.value(money) != nil }.max { amount($0) < amount($1) } ?? DashboardActivity.Bin()
         let maxValue = max(0.000001, amount(peak))
         return VStack(spacing: 6) {
             HStack {
@@ -27,24 +23,23 @@ private struct ActivityBars: View {
                     Text(stamp(hover) + " – " + stamp(hover + 1))
                     Spacer()
                     if bin.hasData {
-                        Text(ActivityFormat.tokens(bin.tokens) + " " + String(localized: "Tokens") + "    " + ActivityFormat.cost(bin))
+                        Text(ActivityFormat.tokenCount(bin.tokens) + "    " + ActivityFormat.cost(bin))
                             .foregroundStyle(.white)
                     } else { Text("No captured calls in this period") }
                 } else {
                     Text(interval == nil ? "Select a bar to inspect" : "Viewing a pinned interval")
                     Spacer()
                     Text(money && data.combined.total.unpriced ? "Priced peak" : "Peak")
-                    Text(money ? ActivityFormat.cost(peak) : ActivityFormat.tokens(peak.tokens))
+                    Text(ActivityFormat.value(peak, money: money))
                 }
             }.lineLimit(1).minimumScaleFactor(0.7)
             GeometryReader { geo in
                 let stride = geo.size.width / CGFloat(bins.count)
+                let bar = { (x: CGFloat) in min(bins.count - 1, max(0, Int(x / stride))) }
                 DashboardCanvas { ctx, size in
                     for y in [0, size.height / 2, size.height] {
-                        var line = Path()
-                        line.move(to: CGPoint(x: 0, y: y))
-                        line.addLine(to: CGPoint(x: size.width, y: y))
-                        ctx.stroke(line, color: DeskColor.rule, width: 1, dash: [3, 4])
+                        ctx.line(from: CGPoint(x: 0, y: y), to: CGPoint(x: size.width, y: y),
+                                 color: DeskColor.rule, width: 1, dash: [3, 4])
                     }
                     let chartHeight = max(0, size.height - (money && data.combined.total.unpriced ? 7 : 0))
                     for i in bins.indices {
@@ -57,8 +52,7 @@ private struct ActivityBars: View {
                                           cornerRadius: 3), color: .white.opacity(0.13))
                         }
                         if money && bins[i].unpriced {
-                            let marker = CGRect(x: x + width / 2 - 2, y: size.height - 4, width: 4, height: 4)
-                            ctx.fill(Path(ellipseIn: marker), color: IslandColor.warning)
+                            ctx.dot(CGPoint(x: x + width / 2, y: size.height - 2), radius: 2, color: IslandColor.warning)
                         }
                         if height == 0 { continue }
                         ctx.saveGState()
@@ -67,7 +61,7 @@ private struct ActivityBars: View {
                         ctx.addPath(Path(roundedRect: rect, cornerRadius: min(3, width/3)).cgPath)
                         ctx.clip()
                         ctx.setAlpha((hover ?? interval) == nil || hover == i || interval == i ? 1 : 0.36)
-                        for vendor in services {
+                        for vendor in data.activeServices {
                             guard let part = data.services[vendor]?.bins[i] else { continue }
                             let h = chartHeight * amount(part) / maxValue
                             guard h > 0 else { continue }
@@ -79,12 +73,12 @@ private struct ActivityBars: View {
                 }.contentShape(Rectangle())
                     .onTapGesture { point in
                         guard stride > 0 else { return }
-                        let i = min(bins.count - 1, max(0, Int(point.x / stride)))
+                        let i = bar(point.x)
                         interval = interval == i ? nil : i
                     }
                     .onContinuousHover { phase in
                         if case .active(let point) = phase, stride > 0 {
-                            hover = min(bins.count-1, max(0, Int(point.x / stride)))
+                            hover = bar(point.x)
                         } else { hover = nil }
                     }
             }
@@ -138,15 +132,14 @@ struct UsageExplorer<Projects: View>: View {
     var body: some View {
         let report = UsageAnalysis(data: data, rows: rows, interval: interval, money: money)
         let peak = UsageAnalysis.peak(data, money: money)
-        let services = UsageOverview.services.filter { data.services[$0] != nil }
         VStack(alignment: .leading, spacing: 10) {
             if data.combined.total.hasData {
-                ActivityBars(data: data, services: services, money: money, interval: $interval)
+                ActivityBars(data: data, money: money, interval: $interval)
                     .frame(height: open == nil ? 109 : 132)
             }
             if money && data.combined.total.unpriced {
                 Label("Rankings and shares use priced records only. Dots mark price gaps.", systemImage: "circle.fill")
-                    .font(.caption).foregroundStyle(IslandColor.warning)
+                    .warningCaption()
             }
             if let surge = snapshot.spike(money: money), interval == nil || interval == surge.index,
                let line = report.lines.first(where: { $0.id == surge.id }) {
@@ -179,25 +172,27 @@ struct UsageExplorer<Projects: View>: View {
                     if let peak {
                         Button { interval = peak } label: {
                             Label("Inspect peak", systemImage: "chart.bar.xaxis")
-                                .foregroundStyle(theme.accent.ink).padding(.horizontal, 9).frame(height: 26)
-                                .background(theme.accent.color.opacity(0.11), in: Capsule())
+                                .foregroundStyle(theme.accent.ink).pill(theme.accent.color.opacity(0.11), height: 26)
                         }.buttonStyle(.plain).fixedSize()
                     }
                 }
-                Button { export(report) } label: {
+                Button {
+                    CSVExport.save(named: example ? "Dash-Island-Example.csv" : "Dash-Island-Usage.csv") {
+                        report.csv(example: example)
+                    } failed: { failed = true }
+                } label: {
                     Image(systemName: "square.and.arrow.down").frame(width: 26, height: 26)
-                }.buttonStyle(DashboardHeaderButton()).help("Save breakdown as CSV")
-                    .accessibilityLabel("Save breakdown as CSV").disabled(report.lines.isEmpty)
+                }.buttonStyle(DashboardHeaderButton()).named("Save breakdown as CSV").disabled(report.lines.isEmpty)
             }.font(.system(size: 12, weight: .medium))
             if interval != nil {
                 if report.total.hasData {
                     HStack(spacing: 12) {
-                        Text(ActivityFormat.tokens(report.total.tokens) + " " + String(localized: "Tokens"))
+                        Text(ActivityFormat.tokenCount(report.total.tokens))
                         Text(ActivityFormat.cost(report.total))
                         Spacer(minLength: 0)
                         if let change = report.change(money: money) {
-                            Text("vs previous interval").font(.caption).foregroundStyle(DeskColor.muted)
-                            Text(change.formatted(.percent.precision(.fractionLength(0...1)).sign(strategy: .always())))
+                            Text("vs previous interval").mutedCaption()
+                            Text(ActivityFormat.change(change))
                                 .foregroundStyle(theme.accent.ink)
                         }
                     }.fontWeight(.semibold).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
@@ -211,22 +206,22 @@ struct UsageExplorer<Projects: View>: View {
                     if report.total.unpriced {
                         Text("\(ActivityFormat.tokens(report.unpricedTokens)) tokens excluded from the estimate. No price available.")
                     } else { Text("Models without prices are excluded from cost.") }
-                }.font(.caption).foregroundStyle(IslandColor.warning)
+                }.warningCaption()
             }
             if interval != nil && report.total.hasData { projects() }
             if let driver = report.largestIncrease(money: money), let prior = driver.prior {
-                let name = open == nil ? driver.model : driver.account + " / " + driver.model
-                let before = money ? ActivityFormat.cost(prior) : ActivityFormat.tokens(prior.tokens)
-                let after = money ? ActivityFormat.cost(driver.volume.amount) : ActivityFormat.tokens(driver.volume.amount.tokens)
+                let name = name(of: driver)
+                let before = ActivityFormat.value(prior, money: money)
+                let after = ActivityFormat.value(driver.volume.amount, money: money)
                 Button {
                     expanded = driver.id
-                    if let rank = report.lines.firstIndex(where: { $0.id == driver.id }) { limit = max(limit, rank + 1) }
+                    reveal(driver.id, in: report, shown: limit)
                 } label: {
                     VStack(alignment: .leading, spacing: 5) {
                         Label("Largest increase among models in both intervals", systemImage: "arrow.up.right")
                             .font(.caption).foregroundStyle(theme.accent.ink)
                         HStack {
-                            Text(name).lineLimit(1).truncationMode(.middle).help(name)
+                            Text(name).clippedName(name)
                             Spacer()
                             Text(before + " → " + after).monospacedDigit().fixedSize()
                         }.fontWeight(.medium)
@@ -246,7 +241,7 @@ struct UsageExplorer<Projects: View>: View {
                                 Text(limit >= report.lines.count ? "Show fewer" : "Show more models")
                                 if limit < report.lines.count { Text("\(limit)/\(report.lines.count)").monospacedDigit() }
                                 Image(systemName: limit >= report.lines.count ? "chevron.up" : "chevron.down")
-                            }.font(.caption).foregroundStyle(DeskColor.muted).frame(maxWidth: .infinity)
+                            }.mutedCaption().frame(maxWidth: .infinity)
                                 .frame(height: 26).contentShape(Rectangle())
                         }.buttonStyle(DashboardHeaderButton())
                     }
@@ -257,8 +252,7 @@ struct UsageExplorer<Projects: View>: View {
             expanded = inspect
             limit = 3
             if let key = inspect, let index {
-                let slice = UsageAnalysis(data: data, rows: rows, interval: index, money: money)
-                if let rank = slice.lines.firstIndex(where: { $0.id == key }) { limit = max(3, rank + 1) }
+                reveal(key, in: UsageAnalysis(data: data, rows: rows, interval: index, money: money), shown: 3)
             }
             inspect = nil
         }
@@ -269,11 +263,18 @@ struct UsageExplorer<Projects: View>: View {
         .alert("Could not save the report.", isPresented: $failed) { Button("OK") {} }
     }
 
+    private func name(of line: UsageAnalysis.Line) -> String {
+        open == nil ? line.model : line.account + " / " + line.model
+    }
+
+    /// Show enough rows to include this one.
+    private func reveal(_ key: UsageAnalysis.Key, in report: UsageAnalysis, shown: Int) {
+        if let rank = report.lines.firstIndex(where: { $0.id == key }) { limit = max(shown, rank + 1) }
+    }
+
     private func surgeButton(_ signal: UsageAnalysis.Surge, line: UsageAnalysis.Line) -> some View {
-        let name = open == nil ? line.model : line.account + " / " + line.model
-        let step = data.range.seconds / Double(data.range.bins)
-        let start = data.at.addingTimeInterval(-data.range.seconds + Double(signal.index) * step)
-        let date = start.formatted(.dateTime.month(.twoDigits).day(.twoDigits).hour().minute().locale(.ui))
+        let name = name(of: line)
+        let date = UsagePace.numericTimestamp(data.start(of: signal.index))
         func amount(_ value: Double) -> String {
             if money { return ActivityFormat.cost(.init(usd: value)) }
             return ActivityFormat.tokens(Int64(clamping: UInt64(value)))
@@ -281,8 +282,7 @@ struct UsageExplorer<Projects: View>: View {
         return Button {
             if interval == signal.index {
                 expanded = line.id
-                let slice = UsageAnalysis(data: data, rows: rows, interval: interval, money: money)
-                if let rank = slice.lines.firstIndex(where: { $0.id == line.id }) { limit = max(limit, rank + 1) }
+                reveal(line.id, in: UsageAnalysis(data: data, rows: rows, interval: interval, money: money), shown: limit)
             } else {
                 inspect = line.id
                 interval = signal.index
@@ -293,10 +293,10 @@ struct UsageExplorer<Projects: View>: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 7) {
                         Text(money ? "API estimate spike" : "Token spike").foregroundStyle(IslandColor.warning)
-                        Text(name).lineLimit(1).truncationMode(.middle).help(name)
+                        Text(name).clippedName(name)
                     }.fontWeight(.semibold)
                     Text("\(date) / median of \(signal.count) prior active intervals")
-                        .font(.caption).foregroundStyle(DeskColor.muted).fixedSize(horizontal: false, vertical: true)
+                        .mutedCaption().fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 Text(amount(signal.baseline) + " → " + amount(signal.observed))
@@ -318,12 +318,9 @@ struct UsageExplorer<Projects: View>: View {
     }
 
     private func window(_ report: UsageAnalysis) -> String {
-        func stamp(_ date: Date, day: Bool) -> String {
-            let prefix = day ? date.formatted(.dateTime.month(.twoDigits).day(.twoDigits).locale(.ui)) + " " : ""
-            return prefix + UsagePace.clock(date, now: date)
-        }
-        let crossDay = !Calendar.current.isDate(report.start, inSameDayAs: report.end)
-        return stamp(report.start, day: true) + " – " + stamp(report.end, day: crossDay)
+        let sameDay = Calendar.current.isDate(report.start, inSameDayAs: report.end)
+        return UsagePace.numericStamp(report.start) + " – " +
+            (sameDay ? UsagePace.time(report.end) : UsagePace.numericStamp(report.end))
     }
 
     private func detail(_ line: UsageAnalysis.Line, total: DashboardActivity.Bin) -> some View {
@@ -332,7 +329,6 @@ struct UsageExplorer<Projects: View>: View {
         let value = bin.value(money)
         let sum = total.value(money) ?? 0
         let fraction = value.flatMap { sum > 0 ? min(1, $0 / sum) : nil }
-        let color = VendorLogoView.markTint(for: line.vendor)
         return VStack(spacing: 5) {
             HStack(spacing: 5) {
                 Button {
@@ -345,16 +341,13 @@ struct UsageExplorer<Projects: View>: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(line.model).fontWeight(.medium).truncationMode(.middle).help(line.model)
                             if open != nil {
-                                Text(line.account).font(.caption).foregroundStyle(DeskColor.muted)
+                                Text(line.account).mutedCaption()
                                     .truncationMode(.middle).help(line.account)
                             }
                         }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         if let fraction {
-                            GeometryReader { g in
-                                Capsule().fill(DeskColor.rule).overlay(alignment: .leading) {
-                                    Capsule().fill(color).frame(width: g.size.width * fraction)
-                                }
-                            }.frame(minWidth: 28, idealWidth: 72, maxWidth: 104, minHeight: 4, maxHeight: 4)
+                            MeterBar(share: fraction, fill: VendorLogoView.markTint(for: line.vendor), height: 4)
+                                .frame(minWidth: 28, idealWidth: 72, maxWidth: 104)
                         }
                         Text(fraction.map { $0 > 0 && $0 < 0.01 ? "<1%" : $0.formatted(.percent.precision(.fractionLength(0))) } ?? "—")
                             .foregroundStyle(DeskColor.muted).frame(width: 35, alignment: .trailing)
@@ -368,8 +361,7 @@ struct UsageExplorer<Projects: View>: View {
                 if let open {
                     Button { open(line.id.account) } label: {
                         Image(systemName: "arrow.up.right").font(.caption).frame(width: 26, height: 34).contentShape(Rectangle())
-                    }.buttonStyle(DashboardHeaderButton()).help("View account in dashboard")
-                        .accessibilityLabel("View account in dashboard")
+                    }.buttonStyle(DashboardHeaderButton()).named("View account in dashboard")
                 }
             }
             if selected {
@@ -387,20 +379,8 @@ struct UsageExplorer<Projects: View>: View {
 
     private func component(_ title: LocalizedStringKey, _ value: Int64) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.caption).foregroundStyle(DeskColor.muted)
+            Text(title).mutedCaption()
             Text(ActivityFormat.tokens(value)).monospacedDigit().help(value.formatted())
         }.lineLimit(1).minimumScaleFactor(0.75).frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func export(_ report: UsageAnalysis) {
-        let panel = NSSavePanel()
-        panel.allowedContentTypes = [.commaSeparatedText]
-        panel.nameFieldStringValue = example ? "Dash-Island-Example.csv" : "Dash-Island-Usage.csv"
-        guard let window = UsageOverviewWindow.shared.window else { return }
-        panel.beginSheetModal(for: window) { result in
-            guard result == .OK, let url = panel.url else { return }
-            do { try report.csv(example: example).write(to: url, options: .atomic) }
-            catch { failed = true }
-        }
     }
 }

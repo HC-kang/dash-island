@@ -23,30 +23,30 @@ enum IslandGlanceSuite {
             try assertEqual(g.trailing, "↻ 2h 10m")
         }
         f += check("leading names the window when known") {
-            let g = IslandGlance.make(accounts: [A(title: "Dev", used: 1.0, resetAt: nil, health: .ok, window: "wk")], now: now)
+            let g = IslandGlance.make(accounts: [A(title: "Dev", used: 1.0, health: .ok, window: "wk")], now: now)
             try assertEqual(g.leading, "Dev wk 100%")
             try assertEqual(g.accessibility, "Dev wk 100%")
         }
         f += check("80% is warning, 95% is critical") {
-            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.8, resetAt: nil, health: .ok)], now: now).level, .warning)
-            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.95, resetAt: nil, health: .ok)], now: now).level, .critical)
-            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.79, resetAt: nil, health: .ok)], now: now).level, .normal)
+            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.8, health: .ok)], now: now).level, .warning)
+            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.95, health: .ok)], now: now).level, .critical)
+            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.79, health: .ok)], now: now).level, .normal)
         }
         f += check("reauth needed is critical and replaces the countdown") {
             let g = IslandGlance.make(accounts: [
                 A(title: "work", used: 0.30, resetAt: now.addingTimeInterval(600), health: .ok),
-                A(title: "side", used: nil, resetAt: nil, health: .error, needsSignIn: true),
+                A(title: "side", used: nil, health: .error, needsSignIn: true),
             ], now: now)
             try assertEqual(g.level, .critical)
             try assertEqual(g.leading, "work 30%")
             try assertEqual(g.trailing, "needs sign-in")
         }
         f += check("warn health (not awaiting first sample) is warning") {
-            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.1, resetAt: nil, health: .warn)], now: now).level, .warning)
-            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: nil, resetAt: nil, health: .warn, awaiting: true)], now: now).level, .normal)
+            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: 0.1, health: .warn)], now: now).level, .warning)
+            try assertEqual(IslandGlance.make(accounts: [A(title: "a", used: nil, health: .warn, awaiting: true)], now: now).level, .normal)
         }
         f += check("accessibility summary names the worst account") {
-            let g = IslandGlance.make(accounts: [A(title: "work", used: 0.72, resetAt: nil, health: .ok)], now: now)
+            let g = IslandGlance.make(accounts: [A(title: "work", used: 0.72, health: .ok)], now: now)
             try assertEqual(g.accessibility, "work 72%")
         }
         f += check("countdown formats minutes and days") {
@@ -56,10 +56,10 @@ enum IslandGlanceSuite {
         }
         f += check("total mode counts available accounts of selected vendors") {
             let g = IslandGlance.make(accounts: [
-                A(title: "a", used: 0.9, resetAt: nil, health: .ok, vendor: "claude"),
-                A(title: "b", used: 0.5, resetAt: nil, health: .ok, vendor: "claude"),
-                A(title: "c", used: 0.2, resetAt: nil, health: .ok, vendor: "codex"),
-                A(title: "d", used: 0.3, resetAt: nil, health: .ok, vendor: "grok"),
+                A(title: "a", used: 0.9, health: .ok, vendor: "claude"),
+                A(title: "b", used: 0.5, health: .ok, vendor: "claude"),
+                A(title: "c", used: 0.2, health: .ok, vendor: "codex"),
+                A(title: "d", used: 0.3, health: .ok, vendor: "grok"),
             ], now: now, totalVendors: ["claude", "codex"])
             try assertEqual(g.leading, "3/3 available")
             try assertEqual(g.trailing, nil)
@@ -69,8 +69,8 @@ enum IslandGlanceSuite {
         f += check("total mode: a nearly full longer window overrides an empty short one") {
             // wk 100% + 5h 0%: the account cannot be used, so it counts as full.
             let g = IslandGlance.make(accounts: [
-                A(title: "a", used: 1.0, resetAt: nil, health: .ok, vendor: "claude"),
-                A(title: "b", used: 0.6, resetAt: nil, health: .ok, vendor: "claude"),
+                A(title: "a", used: 1.0, health: .ok, vendor: "claude"),
+                A(title: "b", used: 0.6, health: .ok, vendor: "claude"),
             ], now: now, totalVendors: ["claude"])
             try assertEqual(g.leading, "1/2 available")  // a: 100 (blocked), b: 10 (wk 60% is not binding)
         }
@@ -81,26 +81,26 @@ enum IslandGlanceSuite {
             try assertEqual(IslandGlance.EarsMode.never.shows(hasNotch: false), false)
         }
         f += check("parse failures are not sign-in failures") {
-            let account = A(title: "dev", used: nil, resetAt: nil, health: .error)
+            let account = A(title: "dev", used: nil, health: .error)
             try assertEqual(IslandGlance.make(accounts: [account], now: now).trailing, "Reading failed")
         }
         f += check("total mode names unknown accounts") {
             let g = IslandGlance.make(accounts: [
-                A(title: "a", used: 0.4, resetAt: nil, health: .ok, vendor: "claude"),
-                A(title: "b", used: nil, resetAt: nil, health: .ok, vendor: "claude"),
+                A(title: "a", used: 0.4, health: .ok, vendor: "claude"),
+                A(title: "b", used: nil, health: .ok, vendor: "claude"),
             ], now: now, totalVendors: ["claude"])
             try assertEqual(g.leading, "1/2 available")
             try assertEqual(g.trailing, "1 unknown")
         }
         f += check("total mode with no matching account falls back to the worst account") {
-            let g = IslandGlance.make(accounts: [A(title: "a", used: 0.4, resetAt: nil, health: .ok, vendor: "grok")],
+            let g = IslandGlance.make(accounts: [A(title: "a", used: 0.4, health: .ok, vendor: "grok")],
                                       now: now, totalVendors: ["claude"])
             try assertEqual(g.leading, "a 40%")
         }
         f += check("total mode still shows reauth first") {
             let g = IslandGlance.make(accounts: [
-                A(title: "a", used: 0.4, resetAt: nil, health: .ok, vendor: "claude"),
-                A(title: "b", used: nil, resetAt: nil, health: .error, vendor: "claude", needsSignIn: true),
+                A(title: "a", used: 0.4, health: .ok, vendor: "claude"),
+                A(title: "b", used: nil, health: .error, vendor: "claude", needsSignIn: true),
             ], now: now, totalVendors: ["claude"])
             try assertEqual(g.trailing, "needs sign-in")
         }

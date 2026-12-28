@@ -1,5 +1,4 @@
 import Foundation
-import CryptoKit
 
 enum LocalUsageReader {
     struct Result {
@@ -11,13 +10,8 @@ enum LocalUsageReader {
 
     static func parse(_ file: URL, provider: String, now: Date = Date()) throws -> Result {
         var events: [String: LocalUsageEvent] = [:]
-        let iso = ISO8601DateFormatter()
-        iso.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let plain = ISO8601DateFormatter()
-        func date(_ value: Any?) -> Date? {
-            guard let text = value as? String else { return nil }
-            return iso.date(from: text) ?? plain.date(from: text)
-        }
+        let dates = JSONDate()
+        func date(_ value: Any?) -> Date? { (value as? String).flatMap(dates.iso) }
         var model = "Unknown model"
         var session = file.lastPathComponent
         var sessionStart: Date?
@@ -27,7 +21,7 @@ enum LocalUsageReader {
         var incomplete = false
         try UsageLogLines.streamLines(at: file) { line in
             guard line.range(of: Data((provider == "claude" ? "\"usage\"" : "\"payload\"").utf8)) != nil else { return }
-            guard let row = try? JSONSerialization.jsonObject(with: line) as? [String: Any] else {
+            guard let row = line.jsonObject else {
                 incomplete = true
                 return
             }
@@ -74,7 +68,7 @@ enum LocalUsageReader {
                    let encoded = try? JSONSerialization.data(withJSONObject: cumulative, options: [.sortedKeys]) {
                     if total < previousTotal { epoch = "\(timestamp.timeIntervalSince1970)" }
                     previousTotal = total
-                    key = "codex:\(session):\(epoch):\(digest(encoded))"
+                    key = "codex:\(session):\(epoch):\(encoded.sha256Hex)"
                 } else {
                     // Older logs: per-event timestamp + session, never a guessed model.
                     key = "codex:\(session):\(timestamp.timeIntervalSince1970)"
@@ -120,10 +114,6 @@ enum LocalUsageReader {
         let d = number.doubleValue
         guard d.isFinite, d >= 0, d <= 1_000_000_000_000, d.rounded() == d else { return nil }
         return number.int64Value
-    }
-
-    private static func digest(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -270,10 +260,8 @@ actor LocalUsageArchive {
             notice = String(localized: "Saved history could not be read. Original file preserved.")
         } else if changed && persist {
             do {
-                try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-                let file = directory.appendingPathComponent("\(key).json")
-                try JSONEncoder().encode(archive).write(to: file, options: [.atomic])
-                try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+                try CredentialStore.createOwnerOnlyFolder(directory)
+                try CredentialStore.writeOwnerOnly(JSONEncoder().encode(archive), to: directory.appendingPathComponent("\(key).json"))
             } catch { notice = String(localized: "History could not be saved. Current readings are still shown.") }
         }
         loaded[key] = archive

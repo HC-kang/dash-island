@@ -258,6 +258,8 @@ Fixes:
 
 - GitHub Actions의 macos-15 기본 환경에서 DashboardActivity.exampleEvents의 map 식을 타입 검사하지 못했다. 로컬 Swift 6.4.4에서는 통과했다. 각 항목의 토큰과 금액을 분리해 계산한다. 네 기간의 532개 입력에서 수정 전후 예시 이벤트 16,685개가 일치했다.
 - macos-26의 Swift 6.3.3도 DashboardActivity.read의 중첩 클로저에서 event의 타입을 추론하지 못했다. 계정별 이벤트를 읽는 부분은 매개변수의 타입을 명시한 지역 함수로 분리했다. 로컬과 GitHub의 macOS 버전이 같아도 Swift 버전은 다를 수 있다.
+- 2026-12-27에도 같은 문제로 PR 검사의 빌드가 실패했다. 중복을 합치면서 산술, 문자열 보간, 튜플 배열을 한 호출에 모은 식이었다. 로컬의 느린 식 측정(100ms)에는 걸리지 않았다. Swift 버전마다 추론 방식이 달라서 로컬 시간으로는 알 수 없다.
+- 푸시하기 전에 CI와 같은 Swift로 확인하는 방법: swift.org의 해당 버전 패키지를 `pkgutil --check-signature`로 확인하고 `pkgutil --expand-full`로 임시 폴더에 푼다. 그 안의 `swiftc`에 `-typecheck -enable-batch-mode -continue-building-after-errors -sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk`를 준다. 앱 전체가 1분 남짓 걸리고 모든 파일의 오류가 한 번에 나온다. CI는 첫 오류에서 멈춘다.
 
 ## 2026-12-18. 수집기 첫 실행
 
@@ -265,7 +267,7 @@ Fixes:
 
 ## Release scripts on macOS bash 3.2 (2026-12-23)
 
-- `/bin/bash` is 3.2 on macOS. A failed `[[ ]]` statement does not trip `set -e` there, so bare checks in `verify-release.sh` never stopped it. Releases now run on the maintainer's Mac, so every check ends with `|| fail`. `verify-preview.sh` and `smoke-preview.sh` still have bare checks.
+- `/bin/bash` is 3.2 on macOS. A failed `[[ ]]` statement does not trip `set -e` there, so bare checks in `verify-release.sh` never stopped it. Releases now run on the maintainer's Mac, so every check ends with `|| fail`. `verify-preview.sh` and `smoke-preview.sh` had bare checks until 2026-12-26; both now use `scripts/bundle-checks.sh`.
 - `${VAR:?}` with an EXIT trap also exits 0 in 3.2. Use `[[ -n "${VAR:-}" ]] || fail`.
 - `git status --untracked-files=no` misses new files, but `build.sh` compiles everything `find Sources` returns. Checking harder with `git status` failed review again (`status.showUntrackedFiles=no` hides them), so `release.sh` builds from a fresh clone of the commit.
 - Do not run release steps in the background. An EXIT trap kills only the background shells, so `cargo` and `swiftc` outlived `release.sh` and recreated the deleted clone. Steps run one at a time, and `trap 'exit 1' HUP INT TERM` makes bash wait for the current step before the cleanup.

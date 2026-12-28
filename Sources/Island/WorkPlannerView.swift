@@ -1,5 +1,10 @@
 import SwiftUI
 
+private enum PlannerColor {
+    static let text = Color(red: 0.97, green: 0.98, blue: 1)
+    static let muted = Color(red: 0.74, green: 0.8, blue: 0.88)
+}
+
 /// One task horizon and one selected scope. No credentials or session launches.
 struct WorkPlannerView: View {
     let widget: WidgetViewModel
@@ -12,7 +17,7 @@ struct WorkPlannerView: View {
     @State private var scope: String?
     @State private var compare = false
 
-    private let muted = Color(red: 0.74, green: 0.8, blue: 0.88)
+    private let muted = PlannerColor.muted
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { timeline in
@@ -33,11 +38,7 @@ struct WorkPlannerView: View {
                 Spacer()
                 Text(example ? "Example" : "Preview").font(.caption).foregroundStyle(muted)
             }
-            Picker("Task length", selection: $minutes) {
-                ForEach(WorkForecast.durations, id: \.self) { n in
-                    Text("\(n) min").tag(n)
-                }
-            }.pickerStyle(.segmented).labelsHidden().disabled(watching).frame(maxWidth: .infinity, alignment: .leading)
+            DurationPicker(title: "Task length", minutes: $minutes).disabled(watching).frame(maxWidth: .infinity, alignment: .leading)
             if !scopes.isEmpty {
                 Picker("Limit", selection: $scope) {
                     Text(widget.vendorID == "agy" ? "Select a model" : "Account only").tag(nil as String?)
@@ -59,7 +60,7 @@ struct WorkPlannerView: View {
                 }
             }
             if !example, let notice = monitor.events[widget.id], notice.model == scope,
-               (0...WorkForecast.maxAge).contains(now.timeIntervalSince(notice.date)), notice.event.applies(to: result) {
+               WorkForecast.isFresh(notice.date, at: now), notice.event.applies(to: result) {
                 HStack {
                     Text(notice.date, style: .time).monospacedDigit()
                     Text(notice.event == .danger ? "A limit may interrupt your task." : "Usage is below the limit again.")
@@ -70,7 +71,7 @@ struct WorkPlannerView: View {
             }
         }
         .font(.system(size: 12))
-        .foregroundStyle(Color(red: 0.97, green: 0.98, blue: 1))
+        .foregroundStyle(PlannerColor.text)
         .padding(15)
         .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color(red: 0.043, green: 0.059, blue: 0.09)))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.1)))
@@ -132,16 +133,12 @@ struct WorkTimeline: View {
     let result: WorkForecast
     let now: Date
     let end: Date
-    private let muted = Color(red: 0.74, green: 0.8, blue: 0.88)
+    private let muted = PlannerColor.muted
     private let mint = Color(red: 0.51, green: 0.87, blue: 0.80)
     private let amber = Color(red: 1, green: 0.82, blue: 0.50)
     private let coral = Color(red: 1, green: 0.60, blue: 0.53)
 
-    private func clock(_ date: Date) -> String {
-        let hm = UsagePace.clock(date, now: date)
-        if Calendar.current.isDate(date, inSameDayAs: now) { return hm }
-        return date.formatted(.dateTime.month(.abbreviated).day().locale(.ui)) + " " + hm
-    }
+    private func clock(_ date: Date) -> String { UsagePace.stamp(date, now: now) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -169,7 +166,7 @@ struct WorkTimeline: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        .foregroundStyle(Color(red: 0.97, green: 0.98, blue: 1))
+        .foregroundStyle(PlannerColor.text)
         .accessibilityElement(children: .combine)
     }
 
@@ -207,10 +204,8 @@ struct WorkTimeline: View {
                 guard stop > start else { return }
                 context.clip(to: CGRect(x: start, y: 0, width: stop - start, height: size.height))
                 for x in stride(from: start - size.height, to: stop, by: 5) {
-                    var line = Path()
-                    line.move(to: CGPoint(x: x, y: size.height))
-                    line.addLine(to: CGPoint(x: x + size.height, y: 0))
-                    context.stroke(line, color: coral, width: 2)
+                    context.line(from: CGPoint(x: x, y: size.height), to: CGPoint(x: x + size.height, y: 0),
+                                 color: coral, width: 2)
                 }
             }.frame(height: 10).accessibilityHidden(true)
             HStack {

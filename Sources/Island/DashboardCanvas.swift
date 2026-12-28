@@ -41,6 +41,11 @@ struct DashboardCanvas: View {
         let density = min(scale, 8192 / max(size.width, size.height),
                           sqrt(4_194_304 / (size.width * size.height)))
         let w = ceil(size.width * density), h = ceil(size.height * density)
+        func render(in context: CGContext) {
+            context.translateBy(x: 0, y: h)
+            context.scaleBy(x: w / size.width, y: -h / size.height)
+            draw(context, size)
+        }
         #if ISLAND_COMPARE
         Self.draws += 1
         #endif
@@ -56,9 +61,7 @@ struct DashboardCanvas: View {
                                    bytesPerRow: rep.bytesPerRow, space: Self.space,
                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
             context.clear(CGRect(x: 0, y: 0, width: w, height: h))
-            context.translateBy(x: 0, y: h)
-            context.scaleBy(x: w / size.width, y: -h / size.height)
-            draw(context, size)
+            render(in: context)
             context.flush()
             if let image = rep.cgImage?.copy(colorSpace: Self.space) {
                 #if ISLAND_COMPARE
@@ -72,9 +75,7 @@ struct DashboardCanvas: View {
               let context = CGContext(data: nil, width: Int(w), height: Int(h), bitsPerComponent: 8,
                                       bytesPerRow: 0, space: Self.space,
                                       bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
-        context.translateBy(x: 0, y: h)
-        context.scaleBy(x: w / size.width, y: -h / size.height)
-        draw(context, size)
+        render(in: context)
         return context.makeImage()
     }
 
@@ -93,6 +94,19 @@ extension CGContext {
         setLineDash(phase: 0, lengths: dash)
         addPath(path.cgPath)
         strokePath()
+    }
+
+    func line(from start: CGPoint, to end: CGPoint, color: Color, width: CGFloat,
+              cap: CGLineCap = .butt, dash: [CGFloat] = []) {
+        var path = Path()
+        path.move(to: start)
+        path.addLine(to: end)
+        stroke(path, color: color, width: width, cap: cap, dash: dash)
+    }
+
+    func dot(_ center: CGPoint, radius: CGFloat, color: Color) {
+        fill(Path(ellipseIn: CGRect(x: center.x - radius, y: center.y - radius,
+                                    width: 2 * radius, height: 2 * radius)), color: color)
     }
 
     @MainActor func label(_ string: String, at point: CGPoint, anchor: UnitPoint, color: Color) {

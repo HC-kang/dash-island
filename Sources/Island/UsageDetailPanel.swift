@@ -21,7 +21,7 @@ final class UsageDetailPanel: NSWindowController, NSWindowDelegate {
         panel.isOpaque = false
         panel.backgroundColor = .clear
         panel.hasShadow = true
-        panel.level = NSWindow.Level(rawValue: NSWindow.Level.popUpMenu.rawValue + 1)
+        panel.level = .islandDetails
         panel.collectionBehavior = [.moveToActiveSpace, .fullScreenAuxiliary]
         super.init(window: panel)
         panel.delegate = self
@@ -59,7 +59,7 @@ final class UsageDetailPanel: NSWindowController, NSWindowDelegate {
         if let screen {
             let visible = screen.visibleFrame.insetBy(dx: 12, dy: 12)
             let notch = NotchInfo.detect(from: screen)
-            let top = min(visible.maxY, screen.frame.maxY - notch.height - 136 - 8)
+            let top = min(visible.maxY, screen.frame.maxY - notch.height - IslandGeometry.expandedContentHeight - 8)
             let height = min(720, max(280, top - visible.minY))
             let width = min(400, visible.width)
             let x = min(max(notch.anchoredCenterX - width / 2, visible.minX), visible.maxX - width)
@@ -86,7 +86,7 @@ final class UsageDetailPanel: NSWindowController, NSWindowDelegate {
             }
         }
         isOpen = true
-        NotificationCenter.default.post(name: .dashIslandDetailsOpenChanged, object: true)
+        NotificationCenter.default.post(.dashIslandDetailsOpenChanged, true)
         NSApp.activate(ignoringOtherApps: true)
         guard !wasVisible, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             window.setFrame(target, display: true)
@@ -150,7 +150,7 @@ final class UsageDetailPanel: NSWindowController, NSWindowDelegate {
         globalMonitor = nil
         isOpen = false
         displayedAccountID = nil
-        NotificationCenter.default.post(name: .dashIslandDetailsOpenChanged, object: false)
+        NotificationCenter.default.post(.dashIslandDetailsOpenChanged, false)
     }
 }
 
@@ -186,11 +186,8 @@ struct UsageDetailView: View {
 
     private var model: WidgetViewModel { usage.widgets.first { $0.id == initial.id } ?? initial }
     private var provider: String { initial.vendorID }
-    private var liveTracking: Bool { ["codex", "claude"].contains(provider) }
+    private var liveTracking: Bool { OrcaPreflight.services.contains(provider) }
     private var sourceKey: String { LocalUsageStore.sourceKey(provider: provider, accountID: initial.id) }
-    private var providerName: String {
-        ["claude": "Claude", "codex": "Codex", "grok": "Grok", "agy": "Antigravity"][provider] ?? provider
-    }
     private var accent: Color {
         switch provider {
         case "claude": return IslandColor.claude
@@ -199,14 +196,11 @@ struct UsageDetailView: View {
         default: return IslandColor.codex
         }
     }
-    private var summary: LocalUsageSummary {
+    private func summary(of period: UsagePeriod) -> LocalUsageSummary {
         LocalUsageSummary.make(events: local.snapshots[sourceKey]?.events ?? [], catalog: local.catalog, period: period)
     }
-    private var windows: [WindowUsage] {
-        guard let snapshot = model.usageSnapshot else { return [] }
-        return ([snapshot.primary] + [snapshot.secondary, snapshot.tertiary].compactMap { $0 } + snapshot.extras)
-            .filter(\.isReported)
-    }
+    private var windows: [WindowUsage] { model.usageSnapshot?.allWindows.filter(\.isReported) ?? [] }
+    private static let paper = Color(white: 0.045)
 
     var body: some View {
         VStack(spacing: 0) {
@@ -243,7 +237,7 @@ struct UsageDetailView: View {
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: moreBelow)
             }
         }
-        .background(Color(white: 0.045))
+        .background(Self.paper)
         .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.white.opacity(0.14), lineWidth: 1))
         .colorScheme(.dark)
@@ -251,7 +245,7 @@ struct UsageDetailView: View {
         .onAppear {
             _ = quotaHistory.history(for: initial.id)
             #if !ISLAND_PREVIEW
-            if preferences.displayCurrency == .krw { rates.refreshIfNeeded() }
+            rates.refreshIfSelected()
             collector.updateIfOutdated()
             if let account = managedAccount { resets.load(account) }
             #endif
@@ -269,9 +263,7 @@ struct UsageDetailView: View {
         }
     }
 
-    private var managedAccount: Account? {
-        accounts.accounts.first { $0.id == initial.id }
-    }
+    private var managedAccount: Account? { accounts.account(initial.id) }
 
     /// Reset credits: count, a Use button behind a confirmation, and the last outcome.
     private var resetRow: some View {
@@ -360,7 +352,7 @@ struct UsageDetailView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(model.title).font(.system(size: 16, weight: .semibold)).lineLimit(1)
                 // Antigravity reports its vendor id ("agy") as the plan; that is not a plan name.
-                Text([providerName, model.usageSnapshot?.plan.flatMap { $0.lowercased() == provider ? nil : $0.capitalized }]
+                Text([UsageOverview.name(provider), model.usageSnapshot?.plan.flatMap { $0.lowercased() == provider ? nil : $0.capitalized }]
                         .compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
@@ -381,7 +373,7 @@ struct UsageDetailView: View {
             }
             .buttonStyle(.plain).foregroundStyle(.secondary)
             .keyboardShortcut(.cancelAction)
-            .help("Close details").accessibilityLabel("Close details")
+            .named("Close details")
         }
         .padding(24)
     }
@@ -404,7 +396,7 @@ struct UsageDetailView: View {
     private var quotas: some View {
         VStack(alignment: .leading, spacing: 15) {
             incidentBanner
-            if ["codex", "claude", "grok", "agy"].contains(provider) {
+            if UsageOverview.services.contains(provider) {
                 WorkPlannerView(widget: model, peers: usage.widgets, initialMinutes: minutes)
             }
             if windows.isEmpty {
@@ -440,7 +432,7 @@ struct UsageDetailView: View {
             }
             #endif
             if let date = model.lastSuccessAt {
-                Text("Last quota reading \(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .ui)))")
+                Text("Last quota reading \(Self.stamp(date))")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             trendChart
@@ -471,7 +463,7 @@ struct UsageDetailView: View {
         let now = Date()
         let span: TimeInterval = 7 * 86_400
         let history = quotaHistory.byAccount[initial.id] ?? QuotaHistory()
-        let own = [model.usageSnapshot?.primary, model.usageSnapshot?.secondary].compactMap { $0 }.filter(\.isReported)
+        let own = model.usageSnapshot?.ownWindows.filter(\.isReported) ?? []
         let series: [TrendSeries] = own.enumerated().compactMap { i, window in
             let points = history.series(window: window.displayLabel, days: 7, now: now)
             guard points.count >= 2 else { return nil }
@@ -628,13 +620,8 @@ struct UsageDetailView: View {
     private func shownPercent(_ window: WindowUsage) -> Int { IslandGlance.percent(shownFraction(window)) }
 
     private func quotaBar(_ window: WindowUsage) -> some View {
-        GeometryReader { proxy in
-            Capsule().fill(Color.white.opacity(0.09))
-                .overlay(alignment: .leading) {
-                    Capsule().fill((window.usedFraction >= 1 ? IslandColor.critical : window.usedFraction >= 0.8 ? IslandColor.warning : accent).opacity(0.9))
-                        .frame(width: proxy.size.width * shownFraction(window))
-                }
-        }.frame(height: 5).accessibilityHidden(true)
+        MeterBar(share: shownFraction(window), fill: IslandColor.usage(window.usedFraction, normal: accent).opacity(0.9),
+                 track: .white.opacity(0.09), height: 5)
     }
 
     private func resetLabel(_ window: WindowUsage) -> some View {
@@ -647,7 +634,7 @@ struct UsageDetailView: View {
     }
 
     private var activity: some View {
-        let summary = summary
+        let summary = self.summary(of: period)
         return VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -680,16 +667,16 @@ struct UsageDetailView: View {
                         }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(accent).padding(.top, 4)
                     }
                     if period != .month,
-                       !LocalUsageSummary.make(events: local.snapshots[sourceKey]?.events ?? [], catalog: local.catalog, period: .month).models.isEmpty {
+                       !self.summary(of: .month).models.isEmpty {
                         Button("View last 30 days") { period = .month }
                             .buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(accent).padding(.top, 4)
                     }
                 }.padding(.vertical, 8)
             } else {
                 HStack(alignment: .top) {
-                    metric(Self.tokens(summary.tokens.total), caption: liveTracking ? String(localized: "Captured tokens, incl. cache") : String(localized: "Tokens, including cache"))
+                    metric(ActivityFormat.tokens(summary.tokens.total), caption: liveTracking ? String(localized: "Captured tokens, incl. cache") : String(localized: "Tokens, including cache"))
                     Spacer()
-                    metric(summary.dollars.map(money) ?? "—", caption: (provider == "grok" ? String(localized: "Recorded API value") : String(localized: "API estimate"))
+                    metric(summary.dollars.map(ActivityFormat.money) ?? "—", caption: (provider == "grok" ? String(localized: "Recorded API value") : String(localized: "API estimate"))
                            + (summary.unpricedTokens > 0 ? String(localized: " · partial") : ""))
                 }
                 trend(summary.trend)
@@ -708,7 +695,7 @@ struct UsageDetailView: View {
                     Text(notice).foregroundStyle(IslandColor.warning)
                 }
                 if summary.unpricedTokens > 0 {
-                    Text("\(Self.tokens(summary.unpricedTokens)) tokens have no model price.").foregroundStyle(IslandColor.warning)
+                    Text("\(ActivityFormat.tokens(summary.unpricedTokens)) tokens have no model price.").foregroundStyle(IslandColor.warning)
                 }
                 Text(liveTracking ? "Attributed by the account ID reported with each call. Earlier unlinked history is excluded."
                      : "Only records in this account’s local folder. Shared CLI activity is excluded.")
@@ -736,7 +723,7 @@ struct UsageDetailView: View {
                     }
                 }
                 if liveTracking, let date = local.snapshots[sourceKey]?.events.map(\.date).max() {
-                    Text("Last captured call \(date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .ui)))")
+                    Text("Last captured call \(Self.stamp(date))")
                 }
                 Text(provider == "grok" ? "Values reported by Grok are not subscription charges."
                      : "API estimates use standard rates, not subscription charges.")
@@ -767,7 +754,7 @@ struct UsageDetailView: View {
                         .fill(point.tokens == 0 ? Color.white.opacity(0.06) : accent.opacity(0.7))
                         .frame(maxWidth: .infinity)
                         .frame(height: max(2, 42 * Double(point.tokens) / Double(peak)))
-                        .help("\(point.date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .ui))) · \(Self.tokens(point.tokens)) tokens")
+                        .help("\(Self.stamp(point.date)) · \(ActivityFormat.tokens(point.tokens)) tokens")
                 }
             }.frame(height: 42, alignment: .bottom)
             HStack {
@@ -790,20 +777,16 @@ struct UsageDetailView: View {
                         .font(.system(size: 8, weight: .semibold)).foregroundStyle(.secondary).frame(width: 8)
                     Text(row.name).font(.system(size: 12, weight: .medium)).lineLimit(1)
                     Spacer(minLength: 4)
-                    Text(Self.tokens(row.tokens.total)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                    Text(row.dollars.map { money($0) + (row.unpricedTokens > 0 ? "+" : "") } ?? String(localized: "Unpriced"))
+                    Text(ActivityFormat.tokens(row.tokens.total)).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                    Text(row.dollars.map { ActivityFormat.money($0) + (row.unpricedTokens > 0 ? "+" : "") } ?? String(localized: "Unpriced"))
                         .font(.system(size: 11)).lineLimit(1).frame(minWidth: 54, alignment: .trailing)
                 }.monospacedDigit().contentShape(Rectangle())
             }.buttonStyle(.plain)
-                .accessibilityLabel("\(row.name), \(Self.tokens(row.tokens.total)) tokens, \(row.dollars.map(money) ?? String(localized: "unpriced"))")
+                .accessibilityLabel("\(row.name), \(ActivityFormat.tokens(row.tokens.total)) tokens, \(row.dollars.map(ActivityFormat.money) ?? String(localized: "unpriced"))")
                 .accessibilityValue(expandedModels.contains(row.id) ? "Expanded" : "Collapsed")
                 .accessibilityHint("Show input, output and cache tokens")
-            GeometryReader { proxy in
-                Capsule().fill(Color.white.opacity(0.05))
-                    .overlay(alignment: .leading) {
-                        Capsule().fill(accent.opacity(0.5)).frame(width: proxy.size.width * Double(row.tokens.total) / Double(max(1, total)))
-                    }
-            }.frame(height: 3).accessibilityHidden(true)
+            MeterBar(share: Double(row.tokens.total) / Double(max(1, total)), fill: accent.opacity(0.5),
+                     track: .white.opacity(0.05), height: 3)
             if expandedModels.contains(row.id) {
                 HStack(alignment: .top, spacing: 0) {
                     tokenPart("Input", row.tokens.input)
@@ -818,15 +801,12 @@ struct UsageDetailView: View {
     private func tokenPart(_ label: LocalizedStringKey, _ value: Int64) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(label).foregroundStyle(.secondary)
-            Text(Self.tokens(value)).monospacedDigit()
+            Text(ActivityFormat.tokens(value)).monospacedDigit()
         }.font(.system(size: 10)).frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private static func tokens(_ count: Int64) -> String {
-        count.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(Locale(identifier: "en_US")))
-    }
-    private func money(_ amount: Double) -> String {
-        CurrencyDisplay.format(usd: amount, currency: preferences.displayCurrency, krwPerUSD: rates.krwPerUSD)
+    private static func stamp(_ date: Date) -> String {
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: .ui))
     }
 }
 
@@ -839,7 +819,7 @@ extension UsageDetailView {
     fileprivate func scrollCue(_ proxy: ScrollViewProxy) -> some View {
         ZStack(alignment: .bottom) {
             LinearGradient(
-                colors: [Color(white: 0.045).opacity(0), Color(white: 0.045).opacity(0.92)],
+                colors: [Self.paper.opacity(0), Self.paper.opacity(0.92)],
                 startPoint: .top,
                 endPoint: .bottom
             )

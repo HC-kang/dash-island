@@ -118,16 +118,16 @@ extension InputReview {
     /// share a window. Keep account names, provider IDs and models out.
     func csv(projects: [SessionUsage.Project], example: Bool, partial: Bool) -> Data {
         let lookup = Dictionary(uniqueKeysWithValues: projects.map { ($0.id, $0) })
-        var output = "\u{feff}source,partial,project,session_number,stream_number,start_utc,end_utc,large_calls,large_input,cache_read,large_output,calls,total_tokens,tokens_per_call,api_equivalent_usd_per_call,next_end_utc,next_calls,next_total_tokens,next_tokens_per_call,next_api_equivalent_usd_per_call,tokens_change_ratio,api_change_ratio\r\n"
+        var report = CSVReport(header: "source,partial,project,session_number,stream_number,start_utc,end_utc,large_calls,large_input,cache_read,large_output,calls,total_tokens,tokens_per_call,api_equivalent_usd_per_call,next_end_utc,next_calls,next_total_tokens,next_tokens_per_call,next_api_equivalent_usd_per_call,tokens_change_ratio,api_change_ratio")
         var streams = [SessionUsage.Key: [String: Int]]()
-        func decimal(_ value: Double?) -> String { value.map { String($0) } ?? "" }
+        let decimal = CSVReport.number
         for f in findings {
             let key = f.id.session
             guard let project = lookup[key.ref.directory], let number = project.numbers[key] else { continue }
             let index = streams[key]?[f.id.model] ?? ((streams[key]?.count ?? 0) + 1)
             streams[key, default: [:]][f.id.model] = index
             let a = f.window
-            var cells = [example ? "example" : "local", String(partial), UsageAnalysis.csvField(project.name),
+            var cells = [example ? "example" : "local", String(partial), CSVReport.field(project.name),
                          String(number), String(index), f.end.addingTimeInterval(-Self.span).ISO8601Format(), f.end.ISO8601Format()]
             cells += [String(a.large.records), String(f.input), String(f.cached), String(a.large.tokens.output),
                       String(a.all.records), String(a.all.amount.tokens), decimal(a.perCall), decimal(a.unitCost)]
@@ -136,8 +136,8 @@ extension InputReview {
                           String(b.all.amount.tokens), decimal(b.perCall), decimal(b.unitCost),
                           decimal(f.tokenChange), decimal(f.costChange)]
             } else { cells += Array(repeating: "", count: 7) }
-            output += cells.joined(separator: ",") + "\r\n"
+            report.add(cells)
         }
-        return Data(output.utf8)
+        return report.data
     }
 }

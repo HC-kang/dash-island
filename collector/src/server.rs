@@ -19,6 +19,23 @@ fn now() -> f64 {
         .as_secs_f64()
 }
 
+/// The JSON in a file, or `None` when it is missing or damaged.
+fn read_json(path: &Path) -> Option<Value> {
+    serde_json::from_slice(&fs::read(path).ok()?).ok()
+}
+
+/// Reads more of a request into `buf`, which must have room. A client that ends
+/// early or takes over five seconds sent a bad request.
+fn read_more(stream: &mut TcpStream, buf: &mut [u8], start: Instant) -> Result<usize, u16> {
+    if start.elapsed().as_secs() >= 5 {
+        return Err(400);
+    }
+    match stream.read(buf) {
+        Ok(n) if n > 0 => Ok(n),
+        _ => Err(400),
+    }
+}
+
 fn receive(stream: &mut TcpStream, auth: &[u8]) -> Result<Value, u16> {
     let mut buf = [0; 16384];
     let mut used = 0usize;
@@ -26,13 +43,10 @@ fn receive(stream: &mut TcpStream, auth: &[u8]) -> Result<Value, u16> {
     let mut req = httparse::Request::new(&mut headers);
     let start = Instant::now();
     let offset = loop {
-        if used == buf.len() || start.elapsed().as_secs() >= 5 {
+        if used == buf.len() {
             return Err(400);
         }
-        let n = stream.read(&mut buf[used..]).map_err(|_| 400u16)?;
-        if n == 0 {
-            return Err(400);
-        }
+        let n = read_more(stream, &mut buf[used..], start)?;
         let begin = used.saturating_sub(3);
         used += n;
         if buf[begin..used].windows(4).any(|s| s == b"\r\n\r\n") {
@@ -90,14 +104,7 @@ fn receive(stream: &mut TcpStream, auth: &[u8]) -> Result<Value, u16> {
     data[..n].copy_from_slice(&buf[offset..offset + n]);
     let mut filled = n;
     while filled < length {
-        if start.elapsed().as_secs() >= 5 {
-            return Err(400);
-        }
-        let n = stream.read(&mut data[filled..]).map_err(|_| 400u16)?;
-        if n == 0 {
-            return Err(400);
-        }
-        filled += n;
+        filled += read_more(stream, &mut data[filled..], start)?;
     }
     serde_json::from_slice::<Value>(&data)
         .ok()
@@ -124,9 +131,7 @@ impl Receiver {
         let stamp = fs::metadata(&self.catalog).and_then(|m| m.modified()).ok();
         if stamp != self.stamp {
             self.stamp = stamp;
-            self.rates = fs::read(&self.catalog)
-                .ok()
-                .and_then(|data| serde_json::from_slice(&data).ok())
+            self.rates = read_json(&self.catalog)
                 .and_then(|v| prices(&v))
                 .unwrap_or_default();
         }
@@ -198,9 +203,7 @@ pub fn serve(
     db.busy_timeout(Duration::from_secs(3))?;
     db.execute_batch(SCHEMA)?;
     db.prepare("SELECT provider,identity,event_id,timestamp,model,input,output,cache_write,cache_read,dollars FROM usage_events LIMIT 0")?;
-    let mut status = fs::read(directory.join("collector-status.json"))
-        .ok()
-        .and_then(|d| serde_json::from_slice::<Value>(&d).ok())
+    let mut status = read_json(&directory.join("collector-status.json"))
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     status["version"] = json!(5);

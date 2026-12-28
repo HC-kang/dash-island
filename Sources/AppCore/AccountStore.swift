@@ -28,10 +28,8 @@ final class AccountStore: ObservableObject {
     #if ISLAND_COMPARE
     // Renderer comparison must not run credential recovery or repair accounts.json.
     func readForComparison() throws {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
         let data = try Data(contentsOf: persistence.fileURL)
-        accounts = try decoder.decode([Account].self, from: data).sorted { $0.sortIndex < $1.sortIndex }
+        accounts = try JSONDecoder.iso8601.decode([Account].self, from: data).sorted { $0.sortIndex < $1.sortIndex }
     }
     #endif
 
@@ -41,11 +39,14 @@ final class AccountStore: ObservableObject {
         self.persistence = persistence
     }
 
+    func account(_ id: AccountID) -> Account? { accounts.first { $0.id == id } }
+    var ids: Set<AccountID> { Set(accounts.map(\.id)) }
+
     /// Load from disk (call on launch). Rehydrates orphan credential folders when possible.
     func load() {
         let path = persistence.fileURL.path
         do {
-            var loaded = try persistence.load().sorted { $0.sortIndex < $1.sortIndex }
+            let loaded = try persistence.load().sorted { $0.sortIndex < $1.sortIndex }
             // Only scan the live Application Support tree when this store owns it.
             // (Unit tests use temp `accounts.json` paths — never pull real orphans in.)
             if isLivePersistence && Self.preview {
@@ -61,13 +62,7 @@ final class AccountStore: ObservableObject {
                 if tightened > 0 { Log.accounts.info("permissions tightened folders=\(tightened) mode=0700") }
                 let recovered = recoverOrphans(existing: loaded)
                 if !recovered.isEmpty {
-                    loaded.append(contentsOf: recovered)
-                    if loaded.count > Self.maxAccounts {
-                        loaded = Array(loaded.prefix(Self.maxAccounts))
-                    }
-                    reindex(&loaded)
-                    accounts = loaded
-                    try? persistence.save(accounts)
+                    adopt(loaded + recovered)
                     Log.accounts.warn("recovered orphans=\(recovered.count)")
                 } else {
                     accounts = loaded
@@ -83,13 +78,7 @@ final class AccountStore: ObservableObject {
             if isLivePersistence && !Self.preview {
                 let recovered = recoverOrphans(existing: [])
                 if !recovered.isEmpty {
-                    var loaded = recovered
-                    if loaded.count > Self.maxAccounts {
-                        loaded = Array(loaded.prefix(Self.maxAccounts))
-                    }
-                    reindex(&loaded)
-                    accounts = loaded
-                    try? persistence.save(accounts)
+                    adopt(recovered)
                     Log.accounts.warn("rebuilt fromFolders=\(accounts.count)")
                 }
             }
@@ -116,9 +105,6 @@ final class AccountStore: ObservableObject {
     /// Create metadata from an adapter `beginAdd` result. Account `id` matches folder UUID when possible.
     @discardableResult
     func add(from result: AddAccountResult) throws -> Account {
-        guard accounts.count < Self.maxAccounts else {
-            throw AccountStoreError.maxAccountsReached
-        }
         #if ISLAND_PREVIEW
         let home = CredentialStore.directoryURL(for: result.credentialRef)
         guard result.vendorID == "codex", let identity = CodexAppServer.boundID(home),
@@ -137,8 +123,7 @@ final class AccountStore: ObservableObject {
             createdAt: Date(),
             lastAuthenticatedAt: Date()
         )
-        try persist(accounts + [account])
-        Log.accounts.info("add account=\(account.id.short) vendor=\(account.vendorID)")
+        try add(account)
         return account
     }
 
@@ -150,23 +135,7 @@ final class AccountStore: ObservableObject {
         // A failed metadata save must not remove the account or its credentials.
         try persist(next)
         Log.accounts.info("remove account=\(removed.id.short) vendor=\(removed.vendorID)")
-        let dir = CredentialStore.directoryURL(for: removed.credentialRef)
-        switch removed.vendorID {
-        case "claude":
-            // A background CLI ping could recreate the folder after deletion,
-            // and orphan recovery would then bring the account back.
-            ClaudeAdapter.cliPings.cancel(dir.path)
-            ClaudeAdapter.clearManagedCredentials(configDir: dir)
-        case "codex":
-            CodexAdapter.clearManagedCredentials(codexHome: dir)
-        case "grok":
-            GrokAdapter.clearManagedCredentials(grokHome: dir)
-        case "agy":
-            AgyAdapter.clearManagedCredentials(home: dir)
-        default:
-            break
-        }
-        try? CredentialStore.removeDirectory(for: removed.credentialRef)
+        VendorRegistry.discardSession(removed.credentialRef, vendorID: removed.vendorID)
         QuotaHistoryStore.shared.remove(accountID: removed.id)
         if isLivePersistence {
             PreferencesStore.shared.comparisonIDs.remove(id)
@@ -174,10 +143,7 @@ final class AccountStore: ObservableObject {
     }
 
     func rename(id: AccountID, label: String) throws {
-        guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
-        var next = accounts
-        next[index].label = label
-        try persist(next)
+        guard try update(id, { $0.label = label }) else { return }
         // Label text may be an e-mail address: log the id only.
         Log.accounts.info("rename account=\(id.short)")
     }
@@ -214,21 +180,36 @@ final class AccountStore: ObservableObject {
 
     /// After adapter `reauthenticate`, stamp auth time and optionally replace credential ref.
     func markAuthenticated(id: AccountID, credentialRef: CredentialRef? = nil) throws {
-        guard let index = accounts.firstIndex(where: { $0.id == id }) else { return }
-        var next = accounts
-        next[index].lastAuthenticatedAt = Date()
-        if let credentialRef {
-            next[index].credentialRef = credentialRef
+        try update(id) {
+            $0.lastAuthenticatedAt = Date()
+            if let credentialRef { $0.credentialRef = credentialRef }
         }
-        try persist(next)
     }
 
     // MARK: - Private
+
+    /// False when the account is gone.
+    @discardableResult
+    private func update(_ id: AccountID, _ change: (inout Account) -> Void) throws -> Bool {
+        guard let index = accounts.firstIndex(where: { $0.id == id }) else { return false }
+        var next = accounts
+        change(&next[index])
+        try persist(next)
+        return true
+    }
 
     private func reindex(_ list: inout [Account]) {
         for i in list.indices {
             list[i].sortIndex = i
         }
+    }
+
+    /// Show a recovered list even when it cannot be saved.
+    private func adopt(_ list: [Account]) {
+        var next = Array(list.prefix(Self.maxAccounts))
+        reindex(&next)
+        accounts = next
+        try? persistence.save(next)
     }
 
     private func persist(_ proposed: [Account]) throws {
@@ -248,19 +229,11 @@ final class AccountStore: ObservableObject {
             let dir = CredentialStore.directoryURL(for: ref)
             guard let vendor = CredentialStore.detectVendor(in: dir) else { continue }
             let id = UUID(uuidString: ref) ?? UUID()
-            let label: String
-            switch vendor {
-            case "claude": label = "Claude"
-            case "codex": label = "Codex"
-            case "grok": label = "Grok"
-            case "agy": label = "Antigravity"
-            default: label = vendor
-            }
             recovered.append(
                 Account(
                     id: id,
                     vendorID: vendor,
-                    label: label,
+                    label: UsageOverview.name(vendor),
                     credentialRef: ref,
                     sortIndex: existing.count + recovered.count,
                     createdAt: Date(),

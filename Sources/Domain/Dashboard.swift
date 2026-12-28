@@ -5,14 +5,22 @@ import Foundation
 enum DialActivity: Equatable {
     case quiet, call, increase
 
+    /// How long one observation marks an account as in use.
+    static let window: TimeInterval = 180
+
+    /// A time in the future is neither recent nor quiet.
+    static func isRecent(_ date: Date, at now: Date) -> Bool {
+        (0..<window).contains(now.timeIntervalSince(date))
+    }
+
     static func signal(call: Date?, increase: Date?, at now: Date) -> Self {
-        if let call, (0..<180).contains(now.timeIntervalSince(call)) { return .call }
-        if let increase, (0..<180).contains(now.timeIntervalSince(increase)) { return .increase }
+        if let call, isRecent(call, at: now) { return .call }
+        if let increase, isRecent(increase, at: now) { return .increase }
         return .quiet
     }
 
     static func quietPeer(verified: Date?, call: Date?, increase: Date?, at now: Date) -> Bool {
-        [verified, call, increase].compactMap { $0 }.allSatisfy { now.timeIntervalSince($0) >= 180 }
+        [verified, call, increase].compactMap { $0 }.allSatisfy { now.timeIntervalSince($0) >= window }
     }
 
     var label: String? {
@@ -23,6 +31,23 @@ enum DialActivity: Equatable {
         }
     }
 }
+
+/// Timestamped evidence that an account is in use.
+protocol ActivityEvidence {
+    var verifiedCallAt: Date? { get }
+    var recentCallAt: Date? { get }
+    var lastIncreaseAt: Date? { get }
+}
+
+extension ActivityEvidence {
+    /// No sign of running work, so the account can take other work.
+    func isQuiet(at now: Date) -> Bool {
+        DialActivity.quietPeer(verified: verifiedCallAt, call: recentCallAt, increase: lastIncreaseAt, at: now)
+    }
+}
+
+extension StatusExport.Account: ActivityEvidence {}
+extension WidgetViewModel: ActivityEvidence {}
 
 struct ResetPass: Codable, Equatable, Identifiable, Sendable {
     enum Scope: String, Codable, CaseIterable, Sendable {
@@ -41,9 +66,28 @@ struct ResetPass: Codable, Equatable, Identifiable, Sendable {
     var count: Int
     var expiry: Date?
     var unavailable = false
+
+    /// Codex reports a number of credits, never their scope or expiry.
+    static func credits(_ count: Int) -> [ResetPass] {
+        count > 0 ? [ResetPass(scope: .unknown, count: count)] : []
+    }
+
+    func expiresWithinDay(of now: Date) -> Bool {
+        guard let expiry else { return false }
+        return expiry > now && expiry.timeIntervalSince(now) <= 86400
+    }
 }
 
 extension StatusExport.Account {
+    /// The first row with this label.
+    func window(_ label: String) -> StatusExport.Window? { windows.first { $0.label == label } }
+
+    /// Nil when the label is missing or repeated. Two rows for one limit prove nothing.
+    func uniqueWindow(_ label: String) -> StatusExport.Window? {
+        let matches = windows.filter { $0.label == label }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     func workWindows(_ label: String) -> [StatusExport.Window] {
         windows.filter { $0.label == label || (vendor != "agy" && ["5h", "wk", "mo"].contains($0.label)) }
     }
@@ -53,12 +97,9 @@ extension StatusExport.Account {
         let relevant = workWindows(label)
         let reliable = current && relevant.contains(where: { $0.label == label }) && missingPair == nil &&
             Set(relevant.map(\.label)).count == relevant.count &&
-            relevant.allSatisfy { $0.cached != true && $0.blocked != true && ($0.resetAt ?? .distantPast) > now }
+            relevant.allSatisfy { $0.usable(at: now) }
         let full = relevant.filter { $0.usedPercent == 100 }
-        let confirmed = full.filter { w in
-            current && w.cached != true && w.blocked != true && (w.resetAt ?? .distantPast) > now &&
-                relevant.filter { $0.label == w.label }.count == 1
-        }
+        let confirmed = full.filter { current && $0.usable(at: now) && uniqueWindow($0.label) != nil }
         let state: DashboardPlan.State = !confirmed.isEmpty ? .full : reliable ? .ready : .incomplete
         return (state, confirmed)
     }
@@ -70,24 +111,24 @@ extension StatusExport.Account {
     }
 
     var missingPair: String? {
-        guard ["codex", "claude"].contains(vendor), !usesWeeklyQuotaOnly else { return nil }
+        guard UsageSnapshot.pairedVendors.contains(vendor), !usesWeeklyQuotaOnly else { return nil }
         return ["5h","wk"].first { key in !windows.contains { $0.label == key } }
     }
 
     /// The common short window may be absent on an otherwise current weekly
     /// report. This supports a conditional weekly estimate, never a work recommendation.
     func weeklyOnlyForecast(label: String, current: Bool, now: Date) -> Bool {
-        guard uniqueLogin != false, accessDenied != true, current, label == "wk", missingPair == "5h", windows.filter({ $0.label == label }).count == 1 else { return false }
+        guard uniqueLogin != false, accessDenied != true, current, label == "wk", missingPair == "5h", uniqueWindow(label) != nil else { return false }
         let known = windows.filter { ["wk", "mo"].contains($0.label) }
         return Set(known.map(\.label)).count == known.count &&
-            known.allSatisfy { $0.cached != true && $0.blocked != true && $0.usedPercent < 100 && ($0.resetAt ?? .distantPast) > now }
+            known.allSatisfy { $0.usable(at: now) && $0.usedPercent < 100 }
     }
 
     /// Measurement freshness, local activity and planning certainty are independent.
     func dialBurn(current: Bool, now: Date) -> Double {
         guard let burn, burn.isFinite else { return 0 }
         if let recentCallAt {
-            guard (0..<180).contains(now.timeIntervalSince(recentCallAt)) else { return 0 }
+            guard DialActivity.isRecent(recentCallAt, at: now) else { return 0 }
         } else if !current { return 0 }
         return BurnMotion.clampedRatio(burn)
     }
@@ -128,14 +169,26 @@ struct DashboardBook: Codable, Equatable {
     var capacities: [String: Int] = [:]
 
     typealias Row = StatusExport.Account
+    /// Saved in groups.json. Never change the format.
+    static func key(_ vendor: VendorID, _ id: AccountID) -> String { vendor + "/" + id.short }
     func profile(_ row: Row) -> Profile { profiles[row.dashboardID] ?? Profile() }
+    func folder(_ id: UUID?) -> Folder? { folders.first { $0.id == id } }
+    /// The group an account key belongs to. Nil once that group was deleted.
+    func group(of key: String) -> UUID? { folder(profiles[key]?.folder)?.id }
+    /// Passes entered by hand replace the reported ones.
+    func passes(_ key: String, reported: [ResetPass]?) -> (items: [ResetPass], manual: Bool) {
+        let manual = profiles[key]?.passes ?? []
+        return manual.isEmpty ? (reported ?? [], false) : (manual, true)
+    }
     func tier(_ row: Row) -> String? {
         let value = profile(row).tier.trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? row.plan : value
     }
-    func folderName(_ row: Row) -> String {
-        folders.first { $0.id == profile(row).folder }?.name ?? String(localized: "Unassigned")
-    }
+    /// Name of a group choice. Nil is the unfiltered one.
+    func groupName(_ id: UUID?) -> String { folder(id)?.name ?? String(localized: "All groups") }
+    func folderName(_ row: Row) -> String { folderName(profile(row).folder) }
+    /// Name of a group that accounts can be in. Nil collects the ones without a group.
+    func folderName(_ id: UUID?) -> String { folder(id)?.name ?? String(localized: "Unassigned") }
     func capacityKey(_ row: Row, _ label: String) -> String? {
         guard let folder = profile(row).folder, let tier = tier(row) else { return nil }
         return [folder.uuidString, row.vendor, tier.lowercased(), label].map { "\($0.utf8.count):" + $0 }.joined()
@@ -179,6 +232,7 @@ struct DashboardPlan {
         let capacity: Double?
         let blocked: Set<String>
         let fit: TaskFit
+        var blockedNames: String { blocked.sorted().map(WorkForecast.windowName).joined(separator: ", ") }
 
         /// Arithmetic budget for the chosen window only, independent of past speed.
         func dailyPoints(at now: Date) -> String? {
@@ -198,7 +252,7 @@ struct DashboardPlan {
     let book: DashboardBook
 
     var recommendation: Entry? {
-        entries.first { if case .likely = $0.fit { return true }; return false }
+        entries.first { $0.fit.isLikely }
     }
 
     /// A known interruption takes priority over an unknown peer's history.
@@ -221,10 +275,7 @@ struct DashboardPlan {
             $0.vendor == anchor.vendor && !(label == "5h" && $0.usesWeeklyQuotaOnly) && ($0.id == anchor.id ||
                 (folder != nil && book.profile($0).folder == folder))
         }
-        let windows = peers.map { row -> Window? in
-            let matches = row.windows.filter { $0.label == label }
-            return matches.count == 1 ? matches.first : nil
-        }
+        let windows = peers.map { $0.uniqueWindow(label) }
         let absolute = windows.map { $0?.limit.flatMap { $0 > 0 ? Double($0) : nil } }
         let relative: [Double?] = peers.map { row in
             guard let key = book.capacityKey(row, label), let units = book.capacities[key],
@@ -243,8 +294,7 @@ struct DashboardPlan {
         for (i, row) in peers.enumerated() {
             let window = windows[i]
             let current = row.uniqueLogin != false && row.current(at: now, generated: export.generatedAt)
-            if current, let w = window, w.cached != true, w.blocked != true, let reset = w.resetAt,
-               reset > now, let units = weights[i] {
+            if current, let w = window, w.usable(at: now), let units = weights[i] {
                 total += units
                 consumed += units * Double(w.usedPercent) / 100
             } else { complete = false }
@@ -280,9 +330,8 @@ struct DashboardPlan {
     }
     var tickets: [Ticket] {
         entries.flatMap { e in
-            let manual = book.profile(e.row).passes
-            let items = manual.isEmpty ? e.row.passes ?? [] : manual
-            return items.filter { $0.count > 0 }.map { Ticket(entry: e, pass: $0, manual: !manual.isEmpty) }
+            let passes = book.passes(e.row.dashboardID, reported: e.row.passes)
+            return passes.items.filter { $0.count > 0 }.map { Ticket(entry: e, pass: $0, manual: passes.manual) }
         }.sorted { ($0.pass.expiry ?? .distantFuture) < ($1.pass.expiry ?? .distantFuture) }
     }
     func advice(_ ticket: Ticket) -> String {

@@ -26,9 +26,8 @@ enum LogSuite {
         }
 
         failures += check("resolveLevel: env > defaults > info, unknown falls through") {
-            let suite = "LogTests-\(UUID().uuidString)"
-            let defaults = UserDefaults(suiteName: suite)!
-            defer { defaults.removePersistentDomain(forName: suite) }
+            let suite = TestDefaults(), defaults = suite.store
+            defer { suite.remove() }
             try assertEqual(Log.resolveLevel(env: [:], defaults: defaults), .info)
             defaults.set("warn", forKey: "DashIsland.logLevel")
             try assertEqual(Log.resolveLevel(env: [:], defaults: defaults), .warn)
@@ -36,9 +35,7 @@ enum LogSuite {
             try assertEqual(Log.resolveLevel(env: ["DASHISLAND_LOG": "loud"], defaults: defaults), .warn)
         }
 
-        failures += check("rotation keeps .1….3 and restarts .log") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("rotation keeps .1….3 and restarts .log") { dir in
             let url = dir.appendingPathComponent("t.log")
             let file = LogFile(url: url, maxBytes: 100, keep: 3)!
             // 60-byte lines: a rotation after every 2nd line (after L1, L3, L5, L7, L9).
@@ -54,9 +51,7 @@ enum LogSuite {
             try assertEqual(read(".4"), nil)
         }
 
-        failures += check("concurrent appends keep whole lines") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("concurrent appends keep whole lines") { dir in
             let url = dir.appendingPathComponent("c.log")
             let file = LogFile(url: url, maxBytes: 10_000_000, keep: 3)!
             DispatchQueue.concurrentPerform(iterations: 8) { t in
@@ -67,24 +62,17 @@ enum LogSuite {
             try assertEqual(lines.allSatisfy { $0.hasPrefix("t=") && $0.hasSuffix(" end") }, true)
         }
 
-        failures += check("rotation failure turns the sink off instead of growing") {
-            let dir = try makeTempDir()
-            defer {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
-                try? FileManager.default.removeItem(at: dir)
-            }
+        failures += checkInTempDir("rotation failure turns the sink off instead of growing") { dir in
             let url = dir.appendingPathComponent("r.log")
             let file = LogFile(url: url, maxBytes: 100, keep: 3)!
             // Read-only dir: the file stays writable but rename fails.
-            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+            try setMode(0o555, dir)
             for i in 0..<50 { file.append("L\(i)" + String(repeating: "x", count: 57)) }
             let size = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? 0
             guard size < 300 else { throw TestFailure(description: "log grew to \(size) bytes") }
         }
 
-        failures += check("two writers on one file never overwrite each other") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("two writers on one file never overwrite each other") { dir in
             let url = dir.appendingPathComponent("two.log")
             let a = LogFile(url: url, maxBytes: 10_000_000, keep: 3)!
             let b = LogFile(url: url, maxBytes: 10_000_000, keep: 3)!
@@ -96,9 +84,7 @@ enum LogSuite {
             try assertEqual(lines.count, 40)
         }
 
-        failures += check("a writer follows the path after another writer rotates") {
-            let dir = try makeTempDir()
-            defer { try? FileManager.default.removeItem(at: dir) }
+        failures += checkInTempDir("a writer follows the path after another writer rotates") { dir in
             let url = dir.appendingPathComponent("follow.log")
             let a = LogFile(url: url, maxBytes: 100, keep: 3)!
             let b = LogFile(url: url, maxBytes: 100, keep: 3)!
@@ -112,16 +98,11 @@ enum LogSuite {
             try assertTrue(previous.contains("A0") && previous.contains("B0"), "lost lines: \(previous)")
         }
 
-        failures += check("sink failure is reported once, then the sink stays off") {
-            let dir = try makeTempDir()
-            defer {
-                try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dir.path)
-                try? FileManager.default.removeItem(at: dir)
-            }
+        failures += checkInTempDir("sink failure is reported once, then the sink stays off") { dir in
             let url = dir.appendingPathComponent("off.log")
             nonisolated(unsafe) var reports: [String] = []
             let file = LogFile(url: url, maxBytes: 100, keep: 3, report: { reports.append($0) })!
-            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: dir.path)
+            try setMode(0o555, dir)
             for i in 0..<10 { file.append("L\(i)" + String(repeating: "x", count: 57)) }
             try assertEqual(reports.count, 1)
             try assertTrue(reports[0].contains("sink off"), "got \(reports)")
@@ -143,13 +124,5 @@ enum LogSuite {
         }
 
         return failures
-    }
-
-    // Same private helper pattern as the other suites (each suite owns its copy).
-    private static func makeTempDir() throws -> URL {
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("dash-island-tests-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
     }
 }
